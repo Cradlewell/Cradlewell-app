@@ -1,0 +1,8 @@
+node_modules/
+# Generated: built by `npm run app` / `npm run build:mobile` / `npm run publish:expo`
+mobile/webapp.js
+qr/
+# Local editor / tool settings
+.claude/
+mobile/.claude/
+.vscode/

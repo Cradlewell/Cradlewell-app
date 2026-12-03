@@ -1,0 +1,75 @@
+// Online consultation slot availability for experts.
+import { addDays, dow, toMin, fromMin, diffDays } from './dates.js';
+
+// ctx = { now: {date,time}, sessions: customer's sessions, external: other customers' booked slots [{proId,date,time,duration}] }
+function overlaps(aStart, aEnd, bStart, bEnd) {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+export function onLeave(pro, date) {
+  return (pro.leave || []).some((l) => date >= l.from && date <= l.to);
+}
+
+export function slotState(pro, date, time, duration, ctx) {
+  const start = toMin(time);
+  const end = start + duration;
+  if (diffDays(ctx.now.date, date) < 0) return 'Past date';
+  if (date === ctx.now.date && start <= toMin(ctx.now.time)) return 'Time has passed';
+  if (onLeave(pro, date)) return 'On leave';
+  if (!pro.schedule.workDays.includes(dow(date))) return 'Not a working day';
+  if (!pro.schedule.slots.includes(time)) return 'Outside working hours';
+  const proBusy = [
+    ...ctx.external.filter((x) => x.proId === pro.id && x.date === date),
+    ...ctx.sessions.filter((s) => s.proId === pro.id && s.date === date && s.status !== 'cancelled')
+      .map((s) => ({ time: s.start, duration: toMin(s.end) - toMin(s.start) })),
+  ];
+  if (proBusy.some((b) => overlaps(start, end, toMin(b.time), toMin(b.time) + b.duration))) return 'Booked';
+  const mine = ctx.sessions.filter((s) => s.date === date && s.status !== 'cancelled' && s.mode === 'online');
+  if (mine.some((s) => overlaps(start, end, toMin(s.start), toMin(s.end)))) return 'You have another session';
+  return null;
+}
+
+export function daySlots(pro, date, duration, ctx) {
+  return pro.schedule.slots.map((time) => {
+    const reason = slotState(pro, date, time, duration, ctx);
+    return { time, end: fromMin(toMin(time) + duration), available: !reason, reason };
+  });
+}
+
+export function dayStatus(pro, date, duration, ctx) {
+  if (diffDays(ctx.now.date, date) < 0) return 'past';
+  if (onLeave(pro, date)) return 'leave';
+  if (!pro.schedule.workDays.includes(dow(date))) return 'off';
+  return daySlots(pro, date, duration, ctx).some((s) => s.available) ? 'available' : 'full';
+}
+
+export function nextAvailableSlot(pro, duration, ctx, from = ctx.now.date, horizon = 90) {
+  for (let i = 0; i <= horizon; i++) {
+    const date = addDays(from, i);
+    const slot = daySlots(pro, date, duration, ctx).find((s) => s.available);
+    if (slot) return { date, time: slot.time, end: slot.end };
+  }
+  return null;
+}
+
+// Proposes one appointment per package session. Keeps the chosen weekday/time where
+// possible and moves a session forward only when that slot is not available.
+export function proposeProgramme(pro, option, firstDate, time, ctx) {
+  const freq = option.frequencyDays || 7;
+  const out = [{ date: firstDate, start: time, end: fromMin(toMin(time) + option.duration), moved: false }];
+  for (let i = 1; i < option.sessions; i++) {
+    const target = addDays(out[i - 1].date, freq);
+    let found = null;
+    for (let k = 0; k < 7 && !found; k++) {
+      const d = addDays(target, k);
+      if (!slotState(pro, d, time, option.duration, ctx)) found = { date: d, start: time, moved: k > 0 };
+    }
+    if (!found) {
+      const n = nextAvailableSlot(pro, option.duration, ctx, target, 30);
+      if (n) found = { date: n.date, start: n.time, moved: true };
+    }
+    if (!found) return { sessions: out, error: 'Not enough availability to schedule every session.' };
+    out.push({ ...found, end: fromMin(toMin(found.start) + option.duration) });
+  }
+  return { sessions: out, error: null };
+}

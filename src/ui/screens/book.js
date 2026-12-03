@@ -1,0 +1,305 @@
+import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
+import { useStore } from '../../store.js';
+import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, SampleTag, ProLine } from '../components.js';
+import {
+  babyAges, stageLabel, eligibleServices, getService, services, rules, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+} from '../../lib/catalog.js';
+import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
+import { expertCtx } from '../../lib/bookings.js';
+import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays } from '../../lib/dates.js';
+import { EXPERT_AVAILABILITY_WINDOW_DAYS } from '../../config.js';
+import { useStartConsult } from './pro.js';
+
+// ---------- Book Care: one page ----------
+// Two small buttons (Pregnancy / Postpartum) -> the follow-up question appears below ->
+// eligible services appear below that. Switching type or changing the answer updates the list in place.
+const lastAnswer = { pregnancy: null, postpartum: null }; // remembers each answer while switching
+export const PREGNANCY_MONTHS = [3, 4, 5, 6, 7, 8, 9];   // months offered for booking
+export const DEFAULT_MONTH = 4;
+const clampMonth = (m) => (m && m >= 3 ? m : DEFAULT_MONTH);
+
+export function BookStart() {
+  const { db, draft, setDraft } = useStore();
+  // Nothing is preselected: services appear only after the customer chooses.
+  const raw = draft.stage ?? null;
+  // Pregnancy always has a month: month 4 by default, never below month 3.
+  const stage = raw?.type === 'pregnancy' ? { type: 'pregnancy', month: clampMonth(raw.month) } : raw;
+  if (stage?.type === 'pregnancy' && stage.month) lastAnswer.pregnancy = stage.month;
+  if (stage?.type === 'postpartum' && stage.age) lastAnswer.postpartum = stage.age;
+
+  const pickType = (type) => {
+    if (stage?.type === type) return;
+    setDraft({ stage: type === 'pregnancy' ? { type, month: clampMonth(lastAnswer.pregnancy) } : { type, age: lastAnswer.postpartum } });
+  };
+  const answered = stage && (stage.type === 'pregnancy' ? stage.month : stage.age);
+  const list = answered ? eligibleServices(stage) : [];
+  const tiles = list.filter((s) => s.id !== 'free-consult');
+  const free = list.find((s) => s.id === 'free-consult');
+  // Pregnancy: also list services that open later in pregnancy (not ones that have closed, e.g. Garbha Samskar after month 4).
+  const later = stage?.type === 'pregnancy'
+    ? services.filter((s) => rules.pregnancy[s.id] && rules.pregnancy[s.id][0] > stage.month)
+      .sort((a, b) => rules.pregnancy[a.id][0] - rules.pregnancy[b.id][0])
+    : [];
+  const open = (id) => { setDraft({ stage }); navigate(`/book/service/${id}`); };
+
+  return html`<div class="page" style="padding-top:20px">
+    <div class="page-intro">
+      <h1 class="page-title">Book Care</h1>
+      <p class="sub">Tell us where you are in your journey.</p>
+    </div>
+
+    <div class="type-toggle" role="radiogroup" aria-label="Care stage">
+      ${[['pregnancy', 'Pregnancy', 'heart'], ['postpartum', 'Postpartum', 'baby']].map(([id, label, icon]) => html`
+        <button role="radio" aria-checked=${stage?.type === id} class=${stage?.type === id ? 'active' : ''} onClick=${() => pickType(id)}>
+          <${Icon} name=${icon} size=${18} />${label}
+        </button>`)}
+    </div>
+
+    ${stage?.type === 'pregnancy' && html`<section class="stack-sm">
+      <div class="q">Which month of pregnancy are you in?</div>
+      <div class="month-row">
+        ${PREGNANCY_MONTHS.map((m) => html`<button class=${`mchip ${stage.month === m ? 'selected' : ''}`} aria-pressed=${stage.month === m}
+          aria-label=${`Month ${m}`} onClick=${() => setDraft({ stage: { type: 'pregnancy', month: m } })}>${m}</button>`)}
+      </div>
+    </section>`}
+
+    ${stage?.type === 'postpartum' && html`<section class="stack-sm">
+      <div class="q">How old is your baby?</div>
+      <div class="age-row">
+        ${babyAges.map((a) => html`<button class=${`achip ${stage.age === a.id ? 'selected' : ''}`} aria-pressed=${stage.age === a.id}
+          onClick=${() => setDraft({ stage: { type: 'postpartum', age: a.id } })}>${a.label}</button>`)}
+      </div>
+    </section>`}
+
+    ${!stage && html`<p class="muted small">Choose Pregnancy or Postpartum to see the services available to you.</p>`}
+    ${stage?.type === 'postpartum' && !stage.age && html`<p class="muted small">Select your baby's age to see available services.</p>`}
+
+    ${answered && html`<section class="stack">
+      <div class="section-head">
+        <span class="section-title">Available services</span>
+        <span class="chip lav">${stageLabel(stage).split(' — ')[1]}</span>
+      </div>
+      ${stage.age === 'hospital' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Home nursing starts after discharge. You can send an advance nursing enquiry now.</span></div>`}
+      <div class="grid3">
+        ${tiles.map((s) => html`<button class="tile" onClick=${() => open(s.id)}>
+          <span class="ic"><${Icon} name=${s.icon} size=${22} /></span>
+          ${s.short}${isEnquiryOnly(s.id, stage) ? html`<span class="tiny muted">Enquiry</span>` : ''}
+        </button>`)}
+      </div>
+      ${later.length > 0 && html`<div class="section-title" style="margin-top:4px">Later in your pregnancy</div>
+      <div class="grid3">
+        ${later.map((s) => html`<div class="tile later" aria-disabled="true">
+          <span class="ic"><${Icon} name=${s.icon} size=${22} /></span>${s.short}
+          <span class="tiny muted">From month ${rules.pregnancy[s.id][0]}</span>
+        </div>`)}
+      </div>`}
+      ${free && html`<button class="card lav selectable row" onClick=${() => open('free-consult')}>
+        <span class="ic" style="color:var(--primary)"><${Icon} name="message-circle-heart" size=${26} /></span>
+        <span class="grow"><span class="strong">Not sure where to start?</span><br/><span class="small">Free care consultation with your care coordinator.</span></span>
+        <${Icon} name="chevron-right" />
+      </button>`}
+      <p class="tiny muted">Services follow Cradlewell's catalogue for your stage. Each professional also checks suitability before care begins.</p>
+    </section>`}
+  </div>`;
+}
+
+// Older step URLs all open the same single page.
+
+// Routes a chosen service to the right flow.
+export function ServiceRouter({ id }) {
+  const { db, draft, setDraft } = useStore();
+  useEffect(() => {
+    const s = getService(id);
+    const stage = draft.stage ?? db.customer.careStage;
+    if (!s) return replace('/book');
+    if (s.kind === 'nursing') {
+      if (stage && isEnquiryOnly(id, stage)) { setDraft({ kind: 'enquiry', serviceId: id }); return replace('/book/enquiry'); }
+      setDraft({ kind: 'nursing', serviceId: id });
+      return replace('/book/nursing');
+    }
+    if (s.kind === 'free') {
+      setDraft({ kind: 'consult', serviceId: id, proId: 'CW-E-001', optionId: 'free-20', date: null, time: null, sessions: [] });
+      return replace('/book/slot');
+    }
+    setDraft({ kind: 'consult', serviceId: id });
+    replace(`/book/experts/${id}`);
+  }, [id]);
+  return null;
+}
+
+// ---------- Step 4: expert selection ----------
+export function ExpertList({ serviceId }) {
+  const { db, now } = useStore();
+  const startConsult = useStartConsult();
+  const service = getService(serviceId);
+  const options = consultOptions(serviceId);
+  const duration = Math.min(...options.map((o) => o.duration));
+  const fromPrice = Math.min(...options.map((o) => o.price));
+  const ctx = expertCtx(db, now);
+  const rows = expertsForService(serviceId).map((p) => ({ p, next: nextAvailableSlot(p, duration, ctx) }));
+  const soon = (r) => r.next && diffDays(now.date, r.next.date) < EXPERT_AVAILABILITY_WINDOW_DAYS;
+  const available = rows.filter(soon).sort((a, b) => (a.next.date + a.next.time).localeCompare(b.next.date + b.next.time));
+  const later = rows.filter((r) => !soon(r));
+
+  const card = ({ p, next }, isLater) => html`<article class="card stack">
+    <div class="row top">
+      <${Avatar} person=${p} size=${64} onClick=${() => navigate(`/pro/${p.id}`)} />
+      <div class="grow stack-sm" style="gap:2px">
+        <span class="strong">${p.name}</span>
+        <span class="small">${p.designation}</span>
+        <span class="small muted">${p.qualification} · ${p.experience} yrs experience</span>
+        <span class="small muted">${p.languages.join(', ')}</span>
+        <${SampleTag} />
+      </div>
+    </div>
+    <dl class="kv">
+      <dt>Fee</dt><dd>${fromPrice === 0 ? 'Free' : `From ${rupees(fromPrice)}`}</dd>
+      <dt>Duration</dt><dd>${[...new Set(options.map((o) => o.duration))].join(' / ')} min</dd>
+      <dt>${isLater ? 'Next available date' : 'Next available'}</dt>
+      <dd class=${isLater ? '' : ''} style=${isLater ? 'color:var(--warn)' : 'color:var(--ok)'}>${next ? `${fmtDate(next.date, 'short')}, ${fmtTime(next.time)}` : 'No availability'}</dd>
+    </dl>
+    <div class="btn-row">
+      <button class="btn secondary sm" onClick=${() => navigate(`/pro/${p.id}`)}>View Profile</button>
+      <button class="btn primary sm" disabled=${!next} onClick=${() => startConsult(p, { serviceId })}>Book Session</button>
+    </div>
+  </article>`;
+
+  return html`<div>
+    <${TopBar} title=${service.name} back="/book" />
+    <div class="page">
+      ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
+      ${available.length > 0 && html`<div class="section-title">Available this week</div>`}
+      ${available.map((r) => card(r, false))}
+      ${later.length > 0 && html`<div class="section-title">No appointments this week</div>`}
+      ${later.map((r) => card(r, true))}
+      ${rows.length === 0 && html`<${Empty} title="No experts for this service yet." />`}
+    </div>
+  </div>`;
+}
+
+// ---------- Step 5: booking option ----------
+export function ConsultOptions() {
+  const { draft, setDraft } = useStore();
+  useEffect(() => { if (!draft.proId || !draft.serviceId) replace('/book'); }, []);
+  if (!draft.proId) return null;
+  const pro = getPerson(draft.proId);
+  const service = getService(draft.serviceId);
+  const options = consultOptions(draft.serviceId);
+  const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
+  return html`<div>
+    <${TopBar} title="Choose an option" />
+    <div class="page">
+      <div class="card"><${ProLine} person=${pro} sub=${service.name} /></div>
+      ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
+      <div class="stack-sm" role="radiogroup">
+        ${options.map((o) => html`<button class=${`opt ${draft.optionId === o.id ? 'selected' : ''}`} role="radio" aria-checked=${draft.optionId === o.id} onClick=${() => pick(o)}>
+          <span class="radio"></span>
+          <span class="grow">
+            <span class="strong">${o.label}</span><br/>
+            <span class="small muted">${o.sessions > 1 ? `${o.sessions} sessions × ${o.duration} min · ${rupees(Math.round(o.price / o.sessions))}/session` : `${o.duration} minutes · Online`}</span>
+          </span>
+          <span class="price">${o.price === 0 ? 'Free' : rupees(o.price)}</span>
+        </button>`)}
+      </div>
+      <p class="tiny muted">Demonstration prices.</p>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!draft.optionId} onClick=${() => navigate('/book/slot')}>Continue</button></div>
+    </div>
+  </div>`;
+}
+
+// ---------- Step 6: date & time (and programme plan for packages) ----------
+export function SlotPicker() {
+  const { db, now, draft, setDraft } = useStore();
+  const [showCal, setShowCal] = useState(false);
+  useEffect(() => { if (!draft.proId || !draft.optionId) replace('/book'); }, []);
+  if (!draft.proId || !draft.optionId) return null;
+  const pro = getPerson(draft.proId);
+  const option = getConsultOption(draft.serviceId, draft.optionId);
+  const service = getService(draft.serviceId);
+  const ctx = expertCtx(db, now);
+  const statusOf = (d) => dayStatus(pro, d, option.duration, ctx);
+  // Keep earlier selections when returning to this screen, if still valid.
+  const date = draft.date && statusOf(draft.date) !== 'past' ? draft.date : null;
+  const time = date && draft.time && !slotState(pro, date, draft.time, option.duration, ctx) ? draft.time : null;
+  const slots = date ? daySlots(pro, date, option.duration, ctx) : [];
+  const isPackage = option.sessions > 1;
+  const plan = isPackage && date && time ? proposeProgramme(pro, option, date, time, ctx) : null;
+
+  const pickDate = (d) => { setDraft({ date: d, time: null, sessions: [] }); setShowCal(false); };
+  const cont = () => {
+    setDraft({ date, time, sessions: plan ? plan.sessions : [] });
+    navigate('/book/review');
+  };
+  const calStatus = (d) => { const s = statusOf(d); return s === 'past' ? 'past' : s === 'available' ? 'available' : s === 'full' ? 'booked' : 'off'; };
+
+  return html`<div>
+    <${TopBar} title="Select date & time" />
+    <div class="page">
+      <div class="card"><${ProLine} person=${pro} sub=${`${service.name} · ${option.label} · ${option.duration} min`} /></div>
+      <div class="section-head">
+        <span class="section-title">${isPackage ? 'First session date' : 'Date'}</span>
+        <button class="link-btn" onClick=${() => setShowCal(!showCal)}><${Icon} name="calendar" size=${16} /> ${showCal ? 'Hide calendar' : 'Calendar'}</button>
+      </div>
+      ${showCal
+        ? html`<div class="card"><${MonthCalendar} initialMonth=${(date ?? now.date).slice(0, 7)} selectedDates=${date ? [date] : []} statusOf=${calStatus} onPick=${pickDate}
+            legend=${[['available', 'Available'], ['booked', 'Fully booked'], ['off', 'Leave / not working']]} /></div>`
+        : html`<${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${pickDate} statusOf=${statusOf} />`}
+      ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
+        <div class="slots">
+          ${slots.map((s) => html`<button class=${`slot ${time === s.time ? 'selected' : ''}`} disabled=${!s.available}
+            aria-label=${`${fmtTime(s.time)}${s.reason ? `, unavailable: ${s.reason}` : ''}`} title=${s.reason || ''}
+            onClick=${() => setDraft({ time: s.time, sessions: [] })}>${fmtTime(s.time)}</button>`)}
+        </div>
+        ${slots.some((s) => !s.available) && html`<p class="tiny muted">Greyed-out times are booked, already passed, or clash with another of your sessions.</p>`}`}
+      ${!date && html`<p class="muted small">Choose a date to see available times.</p>`}
+
+      ${plan && html`<div class="card stack">
+        <div class="section-title">Your programme plan</div>
+        <dl class="kv">
+          <dt>Programme start</dt><dd>${fmtDate(plan.sessions[0].date, 'full')}</dd>
+          <dt>Frequency</dt><dd>${option.frequencyDays === 7 ? 'Weekly' : `Every ${option.frequencyDays} days`}</dd>
+          <dt>Number of sessions</dt><dd>${option.sessions}</dd>
+          <dt>Programme end</dt><dd>${fmtDate(plan.sessions[plan.sessions.length - 1].date, 'full')}</dd>
+          <dt>Package validity</dt><dd>${option.validityDays} days (until ${fmtDate(addDays(plan.sessions[0].date, option.validityDays), 'short')})</dd>
+          <dt>Total</dt><dd class="strong">${rupees(option.price)}</dd>
+        </dl>
+        <div class="strong small">Proposed session dates</div>
+        <div class="list">
+          ${plan.sessions.map((s, i) => html`<div class="list-row" style="min-height:48px">
+            <span class="grow small"><span class="strong">Session ${i + 1}</span> · ${fmtDate(s.date)} · ${fmtTimeRange(s.start, s.end)}</span>
+            ${s.moved && html`<span class="chip warn">Adjusted</span>`}
+          </div>`)}
+        </div>
+        ${plan.sessions.some((s) => s.moved) && html`<p class="tiny muted">"Adjusted" sessions were moved to the nearest available slot.</p>`}
+        ${plan.error && html`<div class="alert bad small">${plan.error}</div>`}
+      </div>`}
+      <div class="sticky-cta">
+        <button class="btn primary block" disabled=${!time || (plan && plan.error)} onClick=${cont}>${option.price === 0 ? 'Continue' : 'Continue to Payment'}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---------- Baby in hospital: advance nursing enquiry ----------
+export function Enquiry() {
+  const { db, enquire } = useStore();
+  const [form, setForm] = useState({ hospital: '', discharge: '', notes: '' });
+  const [sent, setSent] = useState(false);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const submit = (e) => { e.preventDefault(); enquire({ type: 'nursing', ...form, customerId: db.customer.id }); setSent(true); };
+  if (sent) {
+    return html`<div><${TopBar} title="Nursing enquiry" back="/book" />
+      <div class="page"><${Empty} icon="circle-check" title="Enquiry received" body="Your care coordinator will call you to plan nursing care for after discharge.">
+        <button class="btn primary" onClick=${() => navigate('/home')}>Back to Home</button><//></div></div>`;
+  }
+  return html`<div>
+    <${TopBar} title="Advance nursing enquiry" back="/book" />
+    <form class="page" onSubmit=${submit}>
+      <div class="alert info small"><${Icon} name="info" size=${18} /><span>Home nursing can start once your baby is discharged. Tell us about your plans and we will reserve the right care.</span></div>
+      <div class="field"><label for="hosp">Hospital name</label><input id="hosp" class="input" required value=${form.hospital} onInput=${set('hospital')} /></div>
+      <div class="field"><label for="dis">Expected discharge date</label><input id="dis" type="date" class="input" value=${form.discharge} onInput=${set('discharge')} /></div>
+      <div class="field"><label for="notes">Anything we should know?</label><textarea id="notes" class="input" rows="3" value=${form.notes} onInput=${set('notes')}></textarea></div>
+      <button class="btn primary block" type="submit">Send enquiry</button>
+    </form>
+  </div>`;
+}
