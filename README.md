@@ -1,6 +1,6 @@
 # Cradlewell — interactive mobile demo
 
-A mobile-first, fully clickable prototype of the Cradlewell customer app. It covers the schedule, care team, professional profiles, service eligibility, consultation and nursing booking, simulated payment, receipts and notifications. It runs on fixed demo data and needs no backend or API keys.
+A mobile-first, fully clickable prototype of the Cradlewell customer app. It covers the schedule, care team, professional profiles, service eligibility, consultation and nursing booking, simulated payment, receipts and notifications. On its own it runs on fixed demo data with no backend. With MySQL running, it saves bookings to the database and an **admin dashboard** manages nurses, experts, availability and backup nurses.
 
 ## Run
 
@@ -8,6 +8,24 @@ A mobile-first, fully clickable prototype of the Cradlewell customer app. It cov
 npm install      # dev-only: htm/preact, Inter font, Lucide icons (copied into vendor/ by `npm run vendor`)
 npm start        # http://localhost:5173  (open in a phone-sized browser window)
 ```
+
+## Admin dashboard (MySQL)
+
+```bash
+npm run db       # terminal 1: private MySQL on 127.0.0.1:3307 (data in %LOCALAPPDATA%Cradlewellmysql-data)
+npm start        # terminal 2: app http://localhost:5173  ·  dashboard http://localhost:5173/admin
+```
+
+- On first start the server creates the `cradlewell` database, its tables and the demo data. Sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD` from `.env.local`. That file is not committed; if the password is missing, a random one is created there.
+- To use another MySQL server, set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD` and `MYSQL_DATABASE` in `.env.local`.
+- `npm run db:reset` deletes the database. The next `npm start` loads the demo data again.
+- **Overview:** today's sessions and home visits, items that need action (absent nurses, replacement requests, enquiries, care ending soon, reschedules), and charts.
+- **Nurse availability:** a 14-day board. Booked days are blocked automatically, and the database refuses to book a nurse twice on one day. Click a day to mark a nurse absent. The dashboard lists every nurse, free ones first (nurses work anywhere in Bengaluru), and you can send one or use **Auto-assign all**. The family is notified in the app.
+- **Expert calendar:** a demo calendar with working days and slot times. Each expert has a Cal.com link field ready for the later Cal.com sync.
+- **Nurses & experts:** add or edit with a profile photo and every field the app shows. Changes reach the app within a few seconds.
+- **Bookings, Payments:** every booking, including those made in the app.
+
+The app syncs when the server is reachable. `npm run app` points the Expo build at this PC's server over Wi-Fi. Without the server, the app falls back to its offline demo data.
 
 There is no build step. The browser loads plain ES modules from `src/`, and `vendor/` and `assets/fonts/` are already committed. `npm install` is only needed to re-vendor them.
 
@@ -38,8 +56,9 @@ You only need these steps the first time. After that, publish each change with `
 ## Test
 
 ```bash
-npm test                      # logic tests (eligibility, dates, nurse availability, bookings)
-node scripts/e2e.mjs [dir]    # 72-check acceptance walkthrough in headless Chrome (server must be running)
+npm test                      # logic tests (eligibility, dates, nurse availability, bookings, backup nurses)
+node scripts/e2e.mjs [dir]    # 105-check app walkthrough in headless Chrome (server must be running; uses offline data)
+npm run test:admin [dir]      # 27-check dashboard walkthrough (MySQL + server running; changes data, then npm run db:reset)
 ```
 
 ## Demo controls (Profile → Demo tools)
@@ -52,7 +71,7 @@ Demo data persists in `localStorage` under its own key (`cradlewell:demo:v1`), s
 
 ## Photos (must be provided)
 
-Profile photos load from `assets/profiles/expert-001.jpg` … `expert-009.jpg` and `nurse-001.jpg` … `nurse-007.jpg`, and the welcome card photo from `assets/care/welcome-mother.png`. Replace them with licensed or real staff photos before publishing; a missing profile photo falls back to initials. Every profile is labelled "Sample profile".
+Profile photos load from `assets/profiles/expert-001.jpg` … `expert-009.jpg` and `nurse-001.jpg` … `nurse-007.jpg`, and the Home photos from `assets/home/` (`hero.jpg`, `pregnancy.jpg`, `postpartum.jpg`, `nursing.jpg`; a missing one shows a soft placeholder). Replace them with licensed or real staff photos before publishing; a missing profile photo falls back to initials. Every profile is labelled "Sample profile".
 
 ## Where things live
 
@@ -62,13 +81,18 @@ Profile photos load from `assets/profiles/expert-001.jpg` … `expert-009.jpg` a
 | `src/data/*.js` | Fixed datasets (JSON content): professionals, nurses, services, eligibility rules, prices and packages |
 | `src/lib/` | Pure logic: dates (IST), eligibility, expert slots, nurse availability, bookings, seed data |
 | `src/ui/` | Screens and components (Preact + htm) |
-| `src/store.js` | State and persistence. **In production, replace this with the backend.** |
+| `src/store.js`, `src/lib/sync.js` | State, local persistence and optional sync with the server |
+| `src/lib/cover.js` | Backup and replacement nurse matching (shared by the server and the tests) |
+| `server/` | MySQL schema and demo data (`db.mjs`), data access (`repo.mjs`), REST API (`api.mjs`) |
+| `admin/` | Admin dashboard (Preact + htm, no build step) |
+| `scripts/mysql.mjs` | Starts the private development MySQL server |
 
 ## Production notes
 
 The demo deliberately simplifies the following. Replace each before going live:
 
-- **Backend.** Move `src/lib/bookings.js` and the availability checks server-side (Supabase with row-level security, so customers only see their own bookings).
+- **Backend.** The demo server trusts the app. Before going live: customer login, booking checks and payments must run on the server (the app must not send its whole state), and each customer must see only their own data. Run the dashboard behind HTTPS, with one login per staff member instead of a shared password.
+- **Cal.com.** Expert calendars are demo calendars. The Cal.com link is stored for each professional, ready for the sync.
 - **Payments.** Integrate a payment gateway and confirm bookings only from a verified webhook. Demo payments are simulated and collect nothing.
 - **Nurse availability.** Use real shift timestamps instead of whole-day blocking. Make reservations atomic with expiry, and require assignment approval before confirming.
 - **Meetings.** Generate Google Meet links through Google Calendar. The demo uses the Meet homepage as a labelled test link.

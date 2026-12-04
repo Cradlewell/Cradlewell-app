@@ -79,7 +79,6 @@ export function eligibilityReasons(nurse, req) {
   const reasons = [];
   if (!nurse.active) reasons.push('Not currently active');
   if (!nurse.skills.includes('newborn-nursing')) reasons.push('Not qualified for newborn nursing');
-  if (req.area && !nurse.serviceAreas.includes(req.area)) reasons.push(`Does not serve ${req.area}`);
   if (!nurse.shiftTypes.includes(req.shiftType)) reasons.push(`Does not work ${req.shiftType} shifts`);
   return reasons;
 }
@@ -138,7 +137,6 @@ export function validateNurseBooking(nurse, req, ctx) {
   return [
     { label: 'Nurse is active', ok: nurse.active },
     { label: 'Qualified for newborn nursing', ok: nurse.skills.includes('newborn-nursing') },
-    { label: 'Serves your location', ok: !req.area || nurse.serviceAreas.includes(req.area) },
     { label: `Works ${req.shiftType} shifts`, ok: nurse.shiftTypes.includes(req.shiftType) },
     { label: 'Not on leave', ok: !has('On leave') },
     { label: 'No conflicting bookings', ok: !has('Booked') && !has('Temporarily reserved') },

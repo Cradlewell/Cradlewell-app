@@ -1,11 +1,12 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, StatusChip, SampleTag } from '../components.js';
+import { Avatar, TopBar, Empty, StatusChip, SampleTag, Steps } from '../components.js';
+import { EXTEND_STEPS } from './nursing-care.js';
 import { getPerson, getService, getConsultOption, getNursingPackage } from '../../lib/catalog.js';
 import { nursingRequest, nurseCtx, priceSummary } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
-import { fmtDate, fmtTime, fmtTimeRange, fmtRange, scheduleBucket } from '../../lib/dates.js';
-import { setHomeTab } from './home.js';
+import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
+import { setBookingsTab } from './bookings.js';
 
 const METHODS = [
   { id: 'UPI', icon: 'smartphone', label: 'UPI' },
@@ -14,12 +15,10 @@ const METHODS = [
 ];
 
 export function Review() {
-  const { db, now, nowMs, draft, setDb, pay, releaseHold } = useStore();
+  const { db, now, nowMs, draft, pay, releaseHold } = useStore();
   const [method, setMethod] = useState('UPI');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [editing, setEditing] = useState(false);
-  const [contact, setContact] = useState({ name: db.customer.name, mobile: db.customer.mobile, email: db.customer.email });
 
   const isNursing = draft.kind === 'nursing';
   const ready = isNursing ? draft.nursing && draft.nurseId : draft.proId && draft.optionId && draft.time;
@@ -36,7 +35,7 @@ export function Review() {
     expired = !hold || hold.status !== 'active' || hold.expiresAt <= nowMs;
     secondsLeft = hold ? Math.max(0, Math.round((hold.expiresAt - nowMs) / 1000)) : 0;
     checks = validateNurseBooking(pro, req, nurseCtx(db, nowMs, draft.reservationId));
-    amount = pkg.price;
+    amount = req.price;
     summary = html`<dl class="kv">
       <dt>Package</dt><dd>${pkg.name}</dd>
       <dt>Care start</dt><dd>${fmtDate(req.start, 'full')}</dd>
@@ -75,15 +74,15 @@ export function Review() {
       else replace(`/book/confirmed/${out.booking.id}`);
     }, 900);
   };
-  const saveContact = () => { setDb((d) => ({ ...d, customer: { ...d.customer, ...contact } })); setEditing(false); };
 
   return html`<div>
-    <${TopBar} title="Review & pay" onBack=${back} />
+    <${TopBar} title=${amount > 0 ? 'Review & pay' : 'Review & confirm'} onBack=${back} />
     <div class="page">
+      ${draft.extendsBookingId && html`<${Steps} steps=${EXTEND_STEPS} current=${2} />`}
       <div class="card stack">
         <div class="row">
           <${Avatar} person=${pro} size=${56} onClick=${() => navigate(`/pro/${pro.id}`)} />
-          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} /></div>
+          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} person=${pro} /></div>
         </div>
         ${summary}
       </div>
@@ -96,20 +95,7 @@ export function Review() {
         <div class="check-list">${checks.map((c) => html`<div style=${`color:${c.ok ? 'var(--ok)' : 'var(--bad)'}`}><${Icon} name=${c.ok ? 'check' : 'x'} size=${16} />${c.label}</div>`)}</div></div>`}
       ${isNursing && !checks.some((c) => !c.ok) && html`<div class="row small" style="color:var(--ok);gap:6px"><${Icon} name="shield-check" size=${18} />Availability verified for all ${nursingRequest(db, draft.nursing).dates.length} shifts.</div>`}
 
-      <div class="card stack">
-        <div class="row between"><span class="section-title">Your details</span>
-          ${!editing && html`<button class="link-btn" onClick=${() => setEditing(true)}><${Icon} name="pencil" size=${15} /> Edit</button>`}</div>
-        ${editing
-          ? html`<div class="stack-sm">
-              <div class="field"><label for="cn">Name</label><input id="cn" class="input" value=${contact.name} onInput=${(e) => setContact({ ...contact, name: e.target.value })} /></div>
-              <div class="field"><label for="cm">Mobile</label><input id="cm" class="input" inputmode="tel" value=${contact.mobile} onInput=${(e) => setContact({ ...contact, mobile: e.target.value })} /></div>
-              <div class="field"><label for="ce">Email</label><input id="ce" class="input" type="email" value=${contact.email} onInput=${(e) => setContact({ ...contact, email: e.target.value })} /></div>
-              <button class="btn soft" onClick=${saveContact}>Save details</button>
-            </div>`
-          : html`<dl class="kv"><dt>Name</dt><dd>${db.customer.name}</dd><dt>Mobile</dt><dd>+91 ${db.customer.mobile}</dd><dt>Email</dt><dd>${db.customer.email}</dd></dl>`}
-      </div>
-
-      <div class="card stack">
+      ${amount > 0 && html`<div class="card stack">
         <div class="section-title">Payment summary</div>
         <dl class="kv">
           <dt>Service fee</dt><dd>${rupees(price.fee)}</dd>
@@ -119,7 +105,7 @@ export function Review() {
         </dl>
         <div class="divider"></div>
         <div class="row between"><span class="strong">Total payable</span><span class="price">${rupees(price.total)}</span></div>
-      </div>
+      </div>`}
 
       ${price.total > 0 && html`<div class="stack-sm">
         <div class="section-title">Payment method</div>
@@ -150,9 +136,8 @@ export function Confirmed({ id }) {
   const title = booking.type === 'nursing' ? getNursingPackage(booking.packageId).name : getService(booking.serviceId).name;
   const first = sessions[0];
   const viewSchedule = () => {
-    const bucket = scheduleBucket(first.date, db.demoClock.date);
-    if (first.mode === 'home' && bucket === 'upcoming') { navigate(`/care/plan/${booking.id}`); return; } // nursing is not listed under Upcoming
-    setHomeTab(bucket === 'past' ? 'today' : bucket); navigate('/home');
+    if (first.mode === 'home') { setBookingsTab('upcoming'); navigate('/bookings'); return; } // nursing shows as one card in My Bookings
+    setBookingsTab('upcoming'); navigate('/bookings');
   };
   return html`<div class="page" style="padding-top:28px">
     <div class="center stack-sm">
@@ -176,7 +161,7 @@ export function Confirmed({ id }) {
       </dl>
     </div>
     <div class="stack-sm">
-      <button class="btn primary block" onClick=${viewSchedule}>View My Schedule</button>
+      <button class="btn primary block" onClick=${viewSchedule}>View My Bookings</button>
       <button class="btn secondary block" onClick=${() => navigate('/care')}>View My Care Team</button>
       ${payment && html`<button class="btn soft block" onClick=${() => navigate(`/receipt/${payment.id}`)}>View Receipt</button>`}
     </div>

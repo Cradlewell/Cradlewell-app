@@ -10,6 +10,7 @@ export const DEMO_CLOCK = { date: '2026-12-03', time: '15:52' };
 
 // Join button becomes active this many minutes before an online session.
 export const JOIN_WINDOW_MIN = 10;
+export const RESCHEDULE_CUTOFF_MIN = 60; // online sessions can be rescheduled until 1 hour before they start
 
 // Temporary nurse reservation during checkout.
 export const RESERVATION_MINUTES = 10;

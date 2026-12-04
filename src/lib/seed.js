@@ -79,7 +79,8 @@ function existingCustomer() {
     S('CW-S-1004', 'CW-B-1003', 'CW-E-003', 'mental-wellness', 'Mental Wellness Consultation', '2026-12-04', '11:00', '11:45', 'confirmed', 2, 4),
     S('CW-S-1005', 'CW-B-1003', 'CW-E-003', 'mental-wellness', 'Mental Wellness Consultation', '2026-12-11', '11:00', '11:45', 'confirmed', 3, 4),
     S('CW-S-1006', 'CW-B-1003', 'CW-E-003', 'mental-wellness', 'Mental Wellness Consultation', '2026-12-18', '11:00', '11:45', 'confirmed', 4, 4),
-    S('CW-S-1007', 'CW-B-1004', 'CW-E-006', 'nutrition', 'Nutrition Consultation', '2026-12-05', '10:00', '10:30', 'confirmed'),
+    { ...S('CW-S-1007', 'CW-B-1004', 'CW-E-006', 'nutrition', 'Nutrition Consultation', '2026-12-05', '10:00', '10:30', 'confirmed'),
+      rescheduledFrom: { date: '2026-12-04', start: '16:00', end: '16:30' }, rescheduledAt: '2026-12-02' },
     S('CW-S-1008', 'CW-B-1005', 'CW-E-005', 'physiotherapy', 'Physiotherapy Consultation', '2026-12-07', '15:00', '15:45', 'confirmed'),
     S('CW-S-1009', 'CW-B-1006', 'CW-E-005', 'physiotherapy', 'Physiotherapy Consultation', '2026-12-09', '11:00', '11:45', 'cancelled'),
   ];
@@ -134,6 +135,7 @@ export function buildSeed(persona = 'existing') {
     nurseLeaves: structuredClone(nurseLeaves),
     externalExpertSlots: structuredClone(externalExpertSlots),
     reservations: [],
+    replacementRequests: [],
     enquiries: [],
     settings: { reminders: true, sessionAlerts: true, payments: true, offers: false },
     counter: 2000,

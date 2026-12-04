@@ -1,11 +1,15 @@
 // App state: demo database + booking draft, persisted to localStorage so a reload keeps
-// bookings and nurse availability. Production replaces this with the Cradlewell backend.
+// bookings and nurse availability. When the Cradlewell server (MySQL) is reachable, the
+// customer's data is also saved there and refreshed from it (see lib/sync.js), so the
+// admin dashboard sees new bookings and the app sees backup nurses and new team members.
 import { html, createContext, useState, useEffect, useRef, useContext } from './ui/core.js';
 import { buildSeed } from './lib/seed.js';
 import { DEMO_MODE, STORAGE_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
+import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState } from './lib/sync.js';
 import {
-  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, submitEnquiry, nursingRequest,
+  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, submitEnquiry, nursingRequest, rescheduleSession,
+  requestReplacement,
 } from './lib/bookings.js';
 
 const Ctx = createContext(null);
@@ -13,7 +17,7 @@ export const useStore = () => useContext(Ctx);
 
 const emptyDraft = (stage = null) => ({
   stage, serviceId: null, proId: null, optionId: null, date: null, time: null, sessions: [],
-  nursing: null, nurseId: null, reservationId: null, preferredNurseId: null,
+  nursing: null, nurseId: null, reservationId: null, preferredNurseId: null, extendsBookingId: null,
 });
 
 function load() {
@@ -37,6 +41,58 @@ export function StoreProvider({ children }) {
   useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); }, [toastMsg]);
 
   const commit = (next) => { ref.current = next; setState(next); };
+
+  // ---- server sync (optional) ----
+  const sync = useRef({ base: apiBase(), on: false, customerVersion: null, lastKey: null, version: 0, timer: null, busy: false, force: false });
+  const applyServer = (server) => {
+    const S = sync.current;
+    const out = adopt(ref.current.db, server, S.base);
+    S.customerVersion = out.customerVersion;
+    S.lastKey = ownKey(out.db);
+    if (server.version) S.version = server.version;
+    commit({ ...ref.current, db: out.db });
+  };
+  useEffect(() => {
+    const S = sync.current;
+    if (S.base === null) return undefined;
+    let stopped = false;
+    const id = () => ref.current.db.customer.id;
+    const connect = async () => {
+      try {
+        let st = await fetchState(S.base, id());
+        if (!st.customer) { await pushState(S.base, ref.current.db, null, true); st = await fetchState(S.base, id()); }
+        if (stopped) return;
+        S.on = true;
+        applyServer(st);
+      } catch { S.on = false; /* no server yet: offline demo data, try again shortly */ }
+    };
+    connect();
+    const poll = setInterval(async () => {
+      if (!S.on) { if (!S.busy) { S.busy = true; await connect(); S.busy = false; } return; }
+      if (S.busy || S.timer) return;
+      try {
+        const v = await fetchVersion(S.base);
+        if (v !== S.version && !S.busy && !S.timer) applyServer(await fetchState(S.base, id()));
+      } catch { /* server unreachable for now */ }
+    }, 4000);
+    return () => { stopped = true; clearInterval(poll); };
+  }, []);
+  useEffect(() => {
+    const S = sync.current;
+    if (!S.on || ownKey(state.db) === S.lastKey) return;
+    clearTimeout(S.timer);
+    S.timer = setTimeout(async () => {
+      S.timer = null; S.busy = true;
+      const db = ref.current.db;
+      try {
+        const wasReset = S.force;
+        const r = await pushState(S.base, db, S.customerVersion, S.force);
+        S.force = false;
+        if (r.conflict) { applyServer(r); setToast(r.conflict); } else if (wasReset) applyServer(await fetchState(S.base, db.customer.id));
+        else { S.customerVersion = r.customerVersion; S.lastKey = ownKey(db); S.version = r.version; }
+      } catch { /* kept locally; saved with the next change */ } finally { S.busy = false; }
+    }, 400);
+  }, [state.db]);
   const update = (fn) => commit(fn(ref.current));
   const now = DEMO_MODE ? state.db.demoClock : realNowIST();
 
@@ -76,12 +132,24 @@ export function StoreProvider({ children }) {
       commit({ db: out.db, draft: emptyDraft(s.draft.stage) });
       return { booking: out.booking };
     },
+    requestReplacement(planId, data) {
+      const s = ref.current;
+      const out = requestReplacement(s.db, planId, data, nowRef(s));
+      if (!out.error) commit({ ...s, db: out.db });
+      return out;
+    },
+    reschedule(sessionId, date, time) {
+      const s = ref.current;
+      const out = rescheduleSession(s.db, sessionId, date, time, nowRef(s));
+      if (!out.error) commit({ ...s, db: out.db });
+      return out;
+    },
     enquire(data) { update((s) => ({ ...s, db: submitEnquiry(s.db, data, nowRef(s)) })); },
     markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) } })),
     markAllRead: () => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => ({ ...n, read: true })) } })),
     setClock: (time) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time } } })),
     shiftClock: (mins) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time: fromMin(Math.min(1439, Math.max(0, toMin(s.db.demoClock.time) + mins))) } } })),
-    resetDemo: (persona = 'new') => commit({ db: buildSeed(persona), draft: emptyDraft() }),
+    resetDemo: (persona = 'new') => { sync.current.force = true; commit({ db: buildSeed(persona), draft: emptyDraft() }); },
     logout: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: false } })),
     login: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: true } })),
   };

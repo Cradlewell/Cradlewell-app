@@ -1,7 +1,11 @@
-// Tiny static server for the demo (no dependencies). Usage: npm start  ->  http://localhost:5173
+// Demo server. Usage: npm start  ->  app: http://localhost:5173   admin dashboard: http://localhost:5173/admin
+// Serves the static app and the dashboard, plus the MySQL-backed API (server/api.mjs).
+// Without MySQL running the app still works on its own (offline demo data).
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve, relative, sep } from 'node:path';
+import { handleApi, startAutoCover } from './server/api.mjs';
+import { connect, config } from './server/db.mjs';
 
 const root = resolve('.');
 const port = Number(process.env.PORT) || 5173;
@@ -10,11 +14,14 @@ const types = {
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
-const allowed = ['index.html', 'src', 'vendor', 'assets'];
+const allowed = ['index.html', 'src', 'vendor', 'assets', 'admin'];
 
 createServer(async (req, res) => {
-  let path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);
+  let path = decodeURIComponent(url.pathname);
   if (path === '/') path = '/index.html';
+  if (path === '/admin' || path === '/admin/') path = '/admin/index.html';
   const file = normalize(join(root, path));
   const rel = relative(root, file);
   const top = rel.split(sep)[0];
@@ -26,4 +33,9 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end('Not found');
   }
-}).listen(port, () => console.log(`Cradlewell demo running at http://localhost:${port}`));
+}).listen(port, async () => {
+  console.log(`Cradlewell app:   http://localhost:${port}
+Admin dashboard: http://localhost:${port}/admin  (password in .env.local)`);
+  try { await connect(); console.log(`MySQL connected: ${config.host}:${config.port}/${config.database}`); startAutoCover(); }
+  catch (e) { console.log(`MySQL not connected (${e.code ?? e.message}). The app runs offline; start MySQL with: npm run db`); }
+});

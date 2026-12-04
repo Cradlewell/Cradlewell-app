@@ -16,25 +16,45 @@ const activeTab = () => p.evaluate('document.querySelector(".seg .active").inner
 const split = (x) => { const [a, b = ''] = x.split('Unavailable for your dates'); return [a, b]; };
 
 await p.goto(BASE);
-await p.evaluate('localStorage.clear()');
+await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off")'); // fixed offline demo data
+await p.reload();
 await p.goto(`${BASE}#/home`);
-check('00 Fresh start has no sessions', (await t()).includes('No sessions scheduled.') && !(await t()).includes('Meera S.'));
+check('00 Fresh start: new Home design', (await t()).includes('A little care makes a big difference.'));
+await p.hash('/bookings');
+check('    Fresh start has no sessions in My Bookings', (await t()).includes('No upcoming sessions.') && !(await t()).includes('Meera S.'));
 await p.evaluate('window.confirm = () => true');
 await p.hash('/profile'); await p.click('Load sample bookings'); await sleep(300);
 await p.hash('/home');
 
 await step('home', async () => {
-  check('01 Home opens with Upcoming selected (first tab)', (await activeTab()) === 'Upcoming' && (await p.evaluate('document.querySelector(".seg button").innerText')) === 'Upcoming');
-  await p.click('Today'); const x = await t();
-  check('    Today shows Meera + Neha only', x.includes('Meera S.') && x.includes('Neha R.') && !x.includes('Kavya'));
+  await p.hash('/home'); const h = await t();
+  check('01 Same Home for every customer (hero, care, experts, nursing, help)', ['Good afternoon, Priya!', 'A little care makes a big difference.', 'Talk to an expert', 'Explore your care options', 'Prepare for motherhood with confidence.', 'Find your nurse', 'Find feeding support', 'Explore wellness care', 'How can we care for you?', 'Pregnancy care', 'Postpartum care', 'Meet your care experts', 'Professional care at home', 'Newborn nursing care', 'View packages', '3-day trial · ₹10,000', "We're always here to help.", 'Contact care team'].every((x) => h.includes(x)) && !h.includes('Upcoming'));
+  check('    Bottom bar has My Bookings tab', (await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map(b => b.innerText.trim()).join("|")')) === 'Home|My Care|My Bookings|Book Care|Profile');
   await shot('01-home');
-  await p.click('Tomorrow'); const y = await t();
-  check('02 Tomorrow shows tomorrow only', y.includes('Kavya M.') && !y.includes('Meera') && !y.includes('Anjali'));
-  await p.click('Upcoming'); const z = await t();
+  const ex = await p.evaluate('(() => { const r = document.querySelector(".expert-row"); return { n: r.children.length, scrolls: r.scrollWidth > r.clientWidth, first: r.children[0].innerText.split("\\n")[0] }; })()');
+  check('    Experts row scrolls sideways (all 8 experts, Meera first)', ex.n === 8 && ex.scrolls && ex.first === 'Meera', JSON.stringify(ex));
+  await p.click('Next experts'); await sleep(700);
+  check('    Next arrow scrolls the experts row', (await p.evaluate('document.querySelector(".expert-row").scrollLeft')) > 0);
+  await p.click('Previous experts'); await sleep(700);
+  check('    Previous arrow scrolls back', (await p.evaluate('document.querySelector(".expert-row").scrollLeft')) === 0);
+  const imgs = await p.evaluate('[...document.querySelectorAll("img.photo")].map(i => i.naturalWidth > 0).join(",")');
+  check('    All Home photos load (6 banners, 2 care, 1 nursing)', imgs === Array(9).fill('true').join(','), imgs);
+});
+
+await step('my bookings', async () => {
+  await p.hash('/bookings');
+  check('02 My Bookings opens on Upcoming (Upcoming / Completed / Rescheduled)', (await activeTab()).startsWith('Upcoming') && (await p.evaluate('[...document.querySelectorAll(".seg button")].map(b => b.innerText.split(" ")[0].trim()).join("|")')) === 'Upcoming|Completed|Rescheduled');
+  const z = await t();
   const heads = await p.evaluate('[...document.querySelectorAll(".page > .strong.muted.small")].map(e => e.innerText)');
   check('    Upcoming shows expert sessions only (no nurse shifts)', !z.includes('View Nurse Details') && !z.includes('Newborn Nurse'), z.slice(0, 300));
   check('03 Upcoming lists all sessions still to come (today, tomorrow, later)', z.includes('Meera S.') && z.includes('Kavya M.') && z.includes('Anjali') && heads[0] === 'Thursday, 3 December' && heads.includes('Friday, 4 December') && heads.includes('Saturday, 5 December'), JSON.stringify(heads));
-  await p.click('Today');
+  await shot('02-bookings-upcoming');
+  await p.click('Completed'); const c = await t();
+  check('    Completed tab lists finished sessions', c.includes('Lactation Consultation') && c.includes('Mental Wellness Consultation') && !c.includes('Anjali'));
+  await p.click('Rescheduled'); const r = await t();
+  check('    Rescheduled tab shows moved session with original time', r.includes('Anjali') && r.includes('Moved from Fri, 4 Dec 2026 · 4:00 PM'), r.slice(0, 300));
+  await shot('02-bookings-rescheduled');
+  await p.click('Upcoming');
   await p.click("View Meera S.'s profile", 'button.avatar');
   const pr = await t();
   check('04 Photo opens the correct profile', pr.includes('Lactation Consultant') && pr.includes('IBCLC'));
@@ -103,7 +123,7 @@ await step('nursing booking', async () => {
   await shot('11-nurse-availability');
   await p.click('Select Nurse');
   const r = await t();
-  check('    Review shows hold + address', r.includes('Priya R.') && r.includes('held for you') && r.includes('Care address'));
+  check('    Review shows hold + address, no "Your details" card', r.includes('Priya R.') && r.includes('held for you') && r.includes('Care address') && !r.includes('Your details') && r.includes('Payment summary'));
   await shot('19-review-nursing');
   await p.click('Pay'); await sleep(1500);
   const c = await t();
@@ -154,8 +174,8 @@ await step('consult booking', async () => {
   await p.click('Continue to Payment');
   await p.click('Pay'); await sleep(1500);
   check('    Consultation confirmed', (await t()).includes('Booking Confirmed!'));
-  await p.click('View My Schedule');
-  check('20 Booking appears in correct Home tab', (await activeTab()) === 'Tomorrow' && (await t()).includes('2:00 PM – 2:45 PM'));
+  await p.click('View My Bookings');
+  check('20 Booking appears in My Bookings > Upcoming', (await activeTab()).startsWith('Upcoming') && (await t()).includes('2:00 PM – 2:45 PM'));
 });
 
 await step('package booking', async () => {
@@ -189,11 +209,46 @@ await step('failed payment', async () => {
   check('    Reservation released', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 0);
 });
 
+await step('nursing in my bookings', async () => {
+  const cards = () => p.evaluate('document.querySelectorAll(".care-card-n").length');
+  await p.hash('/bookings'); const b = await t();
+  check('35 My Bookings shows one Newborn Nursing card (not one per day)', (await cards()) === 1 && ['Newborn Nursing', 'Priya R.', 'Assigned nurse', '9 December 2026', '3 days', 'Replace nurse', 'Extend care'].every((x) => b.includes(x)), b.slice(0, 400));
+  await shot('35-bookings-nursing');
+  await p.click('Extend care');
+  const e = await t();
+  check('36 Extend care: step 1 with current nurse and 4 options', e.includes('Extend your care') && e.toLowerCase().includes('your current nurse') && ['3 additional days', '1 week', '2 weeks', '1 month'].every((x) => e.includes(x)) && e.includes('₹50,000'));
+  check('    Starts on the next service day after care ends', (await p.evaluate('document.getElementById("ext-start").value')) === '2026-12-10');
+  await p.click('3 additional days', 'button.ext-opt');
+  const e2 = await t();
+  check('    3 days: new end 12 December, ₹10,000', e2.includes('12 December 2026') && e2.includes('₹10,000'));
+  await shot('36-extend');
+  await p.click('Check nurse availability');
+  const nl = await t();
+  check('37 Step 2: current nurse available and marked', nl.includes('Select nurse') && nl.includes('Current nurse') && split(nl)[0].includes('Priya R.'));
+  await shot('37-extend-nurse');
+  await p.click('Select Nurse');
+  const rv = await t();
+  check('    Step 3: payment for the extension', rv.includes('Review & pay') && rv.includes('₹10,000') && (await p.evaluate('document.querySelectorAll(".steps .done").length')) === 3);
+  await p.click('Pay'); await sleep(1500);
+  check('    Extension paid', (await t()).includes('Booking Confirmed!'));
+  await p.click('View My Bookings');
+  const b2 = await t();
+  check('38 Same card now shows extended care (ends 12 December, 6 days left)', (await cards()) === 1 && b2.includes('12 December 2026') && b2.includes('6 days') && b2.includes('+ extension'), b2.slice(0, 400));
+  await p.click('Replace nurse');
+  check('39 Replace: Submit disabled until a reason is chosen', await p.evaluate('[...document.querySelectorAll("button")].find(b => b.innerText.trim() === "Submit request").disabled'));
+  await p.click('Punctuality or attendance');
+  await shot('39-replace');
+  await p.click('Submit request');
+  check('    Request received', (await t()).includes('Request received'));
+  await p.click('Back to My Bookings');
+  check('    Card shows the replacement request', (await t()).includes('Replacement requested') && (await t()).includes('Requested'));
+});
+
 await step('persistence', async () => {
   await p.hash('/care'); await p.reload();
   check('23 Bookings persist after reload', (await t()).includes('3-Day Trial'));
-  await p.hash('/home');
-  check('    Home opens on Upcoming after reload', (await activeTab()) === 'Upcoming');
+  await p.hash('/bookings');
+  check('    My Bookings opens on Upcoming after reload', (await activeTab()).startsWith('Upcoming'));
 });
 
 await step('back navigation', async () => {
@@ -206,14 +261,39 @@ await step('back navigation', async () => {
 });
 
 await step('join window', async () => {
-  await p.hash('/profile'); await p.click('3:45 PM'); await p.hash('/home'); await p.click('Today');
+  await p.hash('/profile'); await p.click('3:45 PM'); await p.hash('/appointment/CW-S-1001');
   check('    Join disabled before window ("Join at 3:50 PM")', (await t()).includes('Join at 3:50 PM'));
-  await p.hash('/profile'); await p.click('3:52 PM'); await p.hash('/home'); await p.click('Today');
-  check('    Join active within 10 min', (await t()).includes('Join session'));
+  await p.hash('/profile'); await p.click('3:52 PM'); await p.hash('/bookings');
+  check('    Join active within 10 min (card: Join + View details)', (await t()).includes('Join session') && (await t()).includes('View details'));
   check('29 Meet test link labelled', (await t()).includes('Demo test link'));
-  await p.hash('/profile'); await p.click('7:00 PM'); await p.hash('/home'); await p.click('Today');
+  await p.hash('/appointment/CW-S-1001');
+  check('    Details: Join and Reschedule side by side', await p.evaluate('(() => { const b = [...document.querySelectorAll(".btn-pair > *")].map(e => e.innerText.trim()); return b.length === 2 && b[0].includes("Join session") && b[1].includes("Reschedule"); })()'));
+  await shot('29-details-join-reschedule');
+  await p.hash('/profile'); await p.click('7:00 PM'); await p.hash('/appointment/CW-S-1001');
   check('    Completed after end time', (await t()).includes('Completed'));
   await p.hash('/profile'); await p.click('3:52 PM');
+});
+
+await step('reschedule', async () => {
+  const btn = () => p.evaluate('[...document.querySelectorAll(".btn-pair button")].find(b => b.innerText.includes("Reschedule"))?.disabled');
+  await p.hash('/appointment/CW-S-1001');
+  check('31 Reschedule closed within 1 hour (4 PM session at 3:52 PM)', (await btn()) === true && (await t()).includes('Rescheduling closes 1 hour'));
+  await p.hash('/appointment/CW-S-1002');
+  check('    6 PM session: Reschedule active until 5:00 PM', (await btn()) === false && (await t()).includes('reschedule until 5:00 PM today'));
+  await p.hash('/profile'); await p.click('5:55 PM'); await p.hash('/appointment/CW-S-1002');
+  check('    6 PM session: Reschedule disabled at 5:55 PM', (await btn()) === true);
+  await p.hash('/profile'); await p.click('3:52 PM');
+  await p.hash('/appointment/CW-S-1008'); await p.click('Reschedule', '.btn-pair button');
+  check('    Reschedule screen shows current time', (await t()).includes('Currently:') && (await t()).includes('Monday, 7 December'));
+  await p.evaluate('[...document.querySelectorAll("button.datechip:not([disabled])")].find(b => !b.getAttribute("aria-label").includes("7 December")).click()'); await sleep(200);
+  const picked = await p.evaluate('(() => { const b = document.querySelector("button.slot:not([disabled])"); b.click(); return b.innerText; })()'); await sleep(200);
+  await shot('31-reschedule');
+  await p.evaluate('document.querySelector(".sticky-cta .btn.primary").click()'); await sleep(300);
+  const d = await t();
+  check('32 Rescheduled: details show new time and original', d.includes('Originally') && d.includes('Mon, 7 Dec 2026 · 3:00 PM') && d.includes(picked), picked);
+  await p.hash('/bookings'); await p.click('Rescheduled');
+  check('    Appears under Rescheduled', (await t()).includes('Divya K.') && (await t()).includes('Moved from Mon, 7 Dec 2026 · 3:00 PM'));
+  await p.click('Upcoming');
 });
 
 await step('notifications', async () => {
@@ -226,21 +306,32 @@ await step('reset + new customer', async () => {
   await p.evaluate('window.confirm = () => true');
   await p.hash('/profile'); await shot('21-profile');
   await p.click('Reset Demo Data (no sessions)'); await sleep(300);
-  const x = await t();
-  check('25 New customer welcome Home (empty state + free consultation)', x.includes('Welcome, Priya!') && x.includes('No sessions scheduled.') && x.includes('Find the right care') && x.includes('Book free care consultation') && x.includes('Motherhood, made simpler.') && x.includes('Where are you in your journey?'));
-  await shot('25-welcome');
-  await p.click('Postpartum', '.type-toggle button'); await p.click('1–3 months', 'button.achip');
-  await p.hash('/home');
-  check('    Welcome Home recommends services for chosen stage', (await t()).includes('Recommended for you') && (await t()).includes('Yoga'));
-  await shot('25-welcome-stage');
+  await p.hash('/home'); const x = await t();
+  check('25 New customer sees the same Home', x.includes('Good afternoon, Priya!') && x.includes('A little care makes a big difference.') && x.includes('Meet your care experts'));
+  await p.click('Pregnancy care', 'button.care-card');
+  check('    Pregnancy care opens Book Care with month 4', (await p.evaluate('location.hash')) === '#/book' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText.trim()')) === '4');
+  await p.hash('/bookings');
+  check('    New customer: no bookings yet', (await t()).includes('No upcoming sessions.'));
   await p.hash('/care'); const c = await t();
   check('    New customer: coordinator + Book Care', c.includes('Ananya') && !c.includes('Meera') && c.includes('Book Care'));
+  await p.hash('/home'); await p.click('Talk to an expert'); await sleep(200);
+  await p.click('Friday, 4 December', 'button.datechip');
+  await p.evaluate('document.querySelector("button.slot:not([disabled])").click()'); await sleep(100);
+  await p.click('Continue'); await sleep(200);
+  const rv = await t();
+  check('34 Free consultation review: no "Your details" or "Payment summary"', rv.includes('Review & confirm') && !rv.includes('Your details') && !rv.includes('Payment summary') && rv.includes('Confirm free consultation'), rv.slice(0, 300));
+  await shot('34-free-review');
+  await p.click('Confirm free consultation'); await sleep(1500);
+  check('    Free consultation confirmed', (await t()).includes('Booking Confirmed!'));
   await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Load sample bookings'); await sleep(300);
   await p.hash('/care');
   check('30 Sample bookings restore demo data', (await t()).includes('Meera') && !(await t()).includes('3-Day Trial'));
 });
 
 await step('images', async () => {
+  await p.hash('/home'); await sleep(500);
+  const brokenHome = await p.evaluate('[...document.images].filter(i => i.complete && i.naturalWidth === 0).length');
+  check('    Home: no broken images (missing photos show a placeholder)', brokenHome === 0, brokenHome);
   await p.hash('/care'); await sleep(500);
   const broken = await p.evaluate('[...document.images].filter(i => i.complete && i.naturalWidth === 0).length');
   check('26 No broken images (initials fallback)', broken === 0, broken);
@@ -253,7 +344,7 @@ await step('no tracking', async () => {
 
 await step('320px', async () => {
   await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 2, mobile: true });
-  for (const h of ['/home', '/care', '/book', '/book/services', '/book/nursing', '/pro/CW-N-001', '/pro/CW-E-002', '/profile', '/notifications']) {
+  for (const h of ['/home', '/bookings', '/care', '/book', '/book/services', '/book/nursing', '/pro/CW-N-001', '/pro/CW-E-002', '/profile', '/notifications']) {
     await p.hash(h);
     check(`    320px: no horizontal overflow ${h}`, !(await p.evaluate('document.documentElement.scrollWidth > window.innerWidth')));
   }
@@ -263,7 +354,7 @@ await step('320px', async () => {
 });
 
 console.log(results.join('\n'));
-const errs = p.errors.filter((e) => !e.includes('/assets/profiles/') && !e.includes('/assets/care/'));
+const errs = p.errors.filter((e) => !e.includes('/assets/profiles/') && !e.includes('/assets/home/'));
 console.log(`\n${results.filter((r) => r.startsWith('PASS')).length} passed, ${results.filter((r) => !r.startsWith('PASS')).length} failed`);
 console.log('JS errors:', errs.length ? errs : 'none');
 p.close();

@@ -149,7 +149,7 @@ export function ExpertList({ serviceId }) {
         <span class="small">${p.designation}</span>
         <span class="small muted">${p.qualification} · ${p.experience} yrs experience</span>
         <span class="small muted">${p.languages.join(', ')}</span>
-        <${SampleTag} />
+        <${SampleTag} person=${p} />
       </div>
     </div>
     <dl class="kv">

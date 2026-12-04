@@ -1,19 +1,39 @@
 import { html, useState, Icon, navigate, goBack } from './core.js';
 import { useStore } from '../store.js';
-import { getPerson, getNursingPackage } from '../lib/catalog.js';
-import { fmtTime, fmtTimeRange, fmtDate, fmtRange, addDays, absMin, monthGrid, fromMin } from '../lib/dates.js';
+import { getPerson } from '../lib/catalog.js';
+import { fmtTime, fmtTimeRange, fmtDate, addDays, absMin, monthGrid, fromMin } from '../lib/dates.js';
 import { displayStatus } from '../lib/bookings.js';
 import { JOIN_WINDOW_MIN } from '../config.js';
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
 // Circular professional photo with initials fallback. Same file per person on every screen.
+// Demo photos for nurses and experts who have no photo yet (or whose photo cannot be loaded).
+// A photo uploaded in the admin dashboard always wins. Paths are written out in full so the phone build packs them.
+const DEMO_PHOTOS = {
+  nurse: ['assets/profiles/nurse-001.jpg', 'assets/profiles/nurse-002.jpg', 'assets/profiles/nurse-003.jpg', 'assets/profiles/nurse-004.jpg',
+    'assets/profiles/nurse-005.jpg', 'assets/profiles/nurse-006.jpg', 'assets/profiles/nurse-007.jpg'],
+  expert: ['assets/profiles/expert-001.jpg', 'assets/profiles/expert-002.jpg', 'assets/profiles/expert-003.jpg', 'assets/profiles/expert-004.jpg',
+    'assets/profiles/expert-005.jpg', 'assets/profiles/expert-006.jpg', 'assets/profiles/expert-007.jpg', 'assets/profiles/expert-008.jpg',
+    'assets/profiles/expert-009.jpg'],
+};
+// Same demo photo for the same person every time (picked from their id). Customers and removed people get initials.
+export function demoPhoto(person) {
+  if (!person?.id || person.removed || !['nurse', 'consultant', 'coordinator'].includes(person.role)) return null;
+  const pool = person.role === 'nurse' ? DEMO_PHOTOS.nurse : DEMO_PHOTOS.expert;
+  // A sample person whose own photo is one of these never gets someone else's face: initials instead.
+  if ([...DEMO_PHOTOS.nurse, ...DEMO_PHOTOS.expert].some((x) => person.photo?.endsWith(x))) return null;
+  const n = [...person.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  return pool[n % pool.length];
+}
+
 export function Avatar({ person, size = 48, onClick, name }) {
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(0); // 0: own photo, 1: own photo failed (use demo), 2: demo failed too (initials)
   const label = person?.name ?? name ?? '';
   const style = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.36)}px`;
-  const inner = person?.photo && !failed
-    ? html`<img src=${person.photo} alt="" loading="lazy" onError=${() => setFailed(true)} />`
+  const src = [person?.photo && !failed ? person.photo : null, failed < 2 ? demoPhoto(person) : null].find(Boolean);
+  const inner = src
+    ? html`<img src=${src} alt="" loading="lazy" onError=${() => setFailed(src === person?.photo ? 1 : 2)} />`
     : html`<span aria-hidden="true">${initials(label)}</span>`;
   if (onClick) return html`<button class="avatar" style=${style} onClick=${onClick} aria-label=${`View ${label}'s profile`}>${inner}</button>`;
   return html`<div class="avatar" style=${style} role="img" aria-label=${label}>${inner}</div>`;
@@ -27,7 +47,9 @@ export function TopBar({ title, back = '/home', right, onBack }) {
   </header>`;
 }
 
-export const SampleTag = () => html`<span class="demo-tag" title="Fictional demonstration profile">Sample profile</span>`;
+// Built-in sample people are fictional; people added in the admin dashboard have sample: false.
+export const isSample = (person) => person?.sample !== false;
+export const SampleTag = ({ person }) => (isSample(person) ? html`<span class="demo-tag" title="Fictional demonstration profile">Sample profile</span>` : null);
 
 export function StatusChip({ status }) {
   const map = {
@@ -52,12 +74,13 @@ export function joinState(session, now) {
   return { state: 'waiting', openTime, sameDay: session.date === now.date };
 }
 
-export function JoinButton({ session, block = true }) {
+export function JoinButton({ session, block = true, note = true }) {
   const { now } = useStore();
   const j = joinState(session, now);
   if (j.state === 'open') {
-    return html`<div class="stack-sm">
-      <a class=${`btn primary ${block ? 'block' : ''}`} href=${session.meetUrl} target="_blank" rel="noopener noreferrer"><${Icon} name="video" /> Join session</a>
+    const link = html`<a class=${`btn primary ${block ? 'block' : ''}`} href=${session.meetUrl} target="_blank" rel="noopener noreferrer"><${Icon} name="video" /> Join session</a>`;
+    if (!note) return link;
+    return html`<div class="stack-sm">${link}
       <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>
     </div>`;
   }
@@ -69,7 +92,7 @@ export function JoinButton({ session, block = true }) {
   return null;
 }
 
-export function AppointmentCard({ session }) {
+export function AppointmentCard({ session, note }) {
   const { now } = useStore();
   const pro = getPerson(session.proId);
   const status = displayStatus(session, now);
@@ -82,6 +105,7 @@ export function AppointmentCard({ session }) {
       <span class="time">${fmtTimeRange(session.start, session.end)}</span>
       <${StatusChip} status=${status} />
     </div>
+    ${note && html`<div class="moved-note"><${Icon} name="calendar" size=${15} />${note}</div>`}
     <div class="who">
       <${Avatar} person=${pro} size=${52} onClick=${openPro} />
       <div class="grow">
@@ -98,34 +122,17 @@ export function AppointmentCard({ session }) {
         ? html`<button class="btn soft block" onClick=${details}>Cancelled · View details</button>`
         : status === 'completed'
           ? html`<button class="btn soft block" onClick=${details}>Completed · View details</button>`
-          : j.state === 'open' || j.sameDay
-            ? html`<${JoinButton} session=${session} />`
+          : j.state === 'open'
+            ? html`<div class="btn-pair"><${JoinButton} session=${session} note=${false} /><button class="btn secondary" onClick=${details}>View details</button></div>
+                <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>`
             : html`<button class="btn secondary block" onClick=${details}>View details</button>`}
   </article>`;
 }
 
-// One card per nursing service day, for an active nursing package.
-export function NursingShiftCard({ session, booking }) {
-  const { now } = useStore();
-  const nurse = getPerson(session.proId);
-  const pkg = getNursingPackage(booking.packageId);
-  const status = displayStatus(session, now);
-  const openNurse = () => navigate(`/pro/${nurse.id}`);
-  return html`<article class="card appt">
-    <div class="row between">
-      <span class="time">${fmtTimeRange(session.start, session.end)}</span>
-      <${StatusChip} status=${status} />
-    </div>
-    <div class="who">
-      <${Avatar} person=${nurse} size=${52} onClick=${openNurse} />
-      <div class="grow">
-        <div class="svc">${session.title}</div>
-        <button class="name-link" onClick=${openNurse}>${nurse.name}</button><span class="muted"> — Newborn Nurse</span>
-        <div class="meta" style="margin-top:4px"><${Icon} name="calendar" size=${15} />${pkg.name} · ${fmtRange(booking.start, booking.end)} · Day ${session.seq} of ${session.of}</div>
-      </div>
-    </div>
-    <button class="btn secondary block" onClick=${openNurse}>View Nurse Details</button>
-  </article>`;
+export function Steps({ steps, current }) {
+  return html`<ol class="steps" aria-label=${`Step ${current + 1} of ${steps.length}`}>
+    ${steps.map((s, i) => html`<li class=${i <= current ? 'done' : ''} aria-current=${i === current ? 'step' : undefined}><span class="bar"></span><span class="lbl">${s}</span></li>`)}
+  </ol>`;
 }
 
 export function Empty({ icon = 'calendar', title, body, children }) {

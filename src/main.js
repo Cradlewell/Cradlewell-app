@@ -1,6 +1,8 @@
 import { html, render, useRoute, match, navigate, Icon, useRef } from './ui/core.js';
 import { StoreProvider, useStore } from './store.js';
-import { Home, Notifications, AppointmentDetail } from './ui/screens/home.js';
+import { Home, AllExperts, Notifications, AppointmentDetail } from './ui/screens/home.js';
+import { MyBookings, Reschedule } from './ui/screens/bookings.js';
+import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
 import { MyCare, PlanDetail } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { BookStart, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
@@ -10,8 +12,13 @@ import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 
 const ROUTES = [
   ['/home', Home, 'home'],
+  ['/experts', AllExperts, 'home'],
   ['/notifications', Notifications, 'home'],
-  ['/appointment/:id', AppointmentDetail, 'home'],
+  ['/bookings', MyBookings, 'bookings'],
+  ['/bookings/extend/:id', ExtendCare, 'bookings'],
+  ['/bookings/replace/:id', ReplaceNurse, 'bookings'],
+  ['/appointment/:id/reschedule', Reschedule, 'bookings'],
+  ['/appointment/:id', AppointmentDetail, 'bookings'],
   ['/care', MyCare, 'care'],
   ['/care/plan/:id', PlanDetail, 'care'],
   ['/pro/:id', ProProfile, null],
@@ -35,6 +42,7 @@ const ROUTES = [
 const TABS = [
   ['home', '/home', 'house', 'Home'],
   ['care', '/care', 'users', 'My Care'],
+  ['bookings', '/bookings', 'calendar-clock', 'My Bookings'],
   ['book', '/book', 'calendar-plus', 'Book Care'],
   ['profile', '/profile', 'user', 'Profile'],
 ];

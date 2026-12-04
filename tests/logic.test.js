@@ -1,13 +1,14 @@
 import { describe, it } from 'node:test';
 import { expect } from './expect.js';
 import { buildSeed } from '../src/lib/seed.js';
-import { scheduleBucket, fmtDate } from '../src/lib/dates.js';
-import { eligibleServices, isEnquiryOnly, nurses, getNursingPackage, getPerson } from '../src/lib/catalog.js';
+import { fmtDate } from '../src/lib/dates.js';
+import { eligibleServices, isEnquiryOnly, nurses, getNursingPackage, getPerson, packagePrice, nursingPackages as nursingPackagesList } from '../src/lib/catalog.js';
 import { serviceDates, searchNurses, validateRange, nextAvailableStart, calendarStatus, dateConflict } from '../src/lib/nursing.js';
 import {
-  nursingRequest, nurseCtx, reserveNurse, confirmNursingBooking, confirmConsultBooking, expertCtx, displayStatus, releaseReservation,
+  nursingRequest, nurseCtx, reserveNurse, confirmNursingBooking, confirmConsultBooking, expertCtx, displayStatus, releaseReservation, canReschedule, rescheduleSession,
+  nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement,
 } from '../src/lib/bookings.js';
-import { daySlots, proposeProgramme } from '../src/lib/slots.js';
+import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
 
 const NOW = { date: '2026-12-03', time: '15:52' };
@@ -19,19 +20,7 @@ function search(db, start, end, packageId = 'trial-3', shiftType = 'day', shiftI
   return searchNurses(nurses, req, nurseCtx(db, nowMs), req.pkg);
 }
 
-describe('home schedule buckets', () => {
-  const db = buildSeed();
-  const byBucket = (b) => db.sessions.filter((s) => scheduleBucket(s.date, NOW.date) === b);
-  it('today has Meera and Neha', () => {
-    expect(byBucket('today').map((s) => s.proId).sort()).toEqual(['CW-E-002', 'CW-E-004']);
-  });
-  it('tomorrow only has tomorrow', () => {
-    expect(byBucket('tomorrow').every((s) => s.date === '2026-12-04')).toBe(true);
-    expect(byBucket('tomorrow').map((s) => s.proId)).toEqual(['CW-E-003']);
-  });
-  it('upcoming excludes today and tomorrow', () => {
-    expect(byBucket('upcoming').every((s) => s.date >= '2026-12-05')).toBe(true);
-  });
+describe('dates', () => {
   it('header date', () => expect(fmtDate(NOW.date, 'long')).toBe('Thursday, 3 December'));
 });
 
@@ -166,15 +155,68 @@ describe('consultations', () => {
     expect(out.db.sessions.filter((s) => s.bookingId === out.booking.id)).toHaveLength(3);
     expect(out.db.payments.at(-1).amount).toBe(2100);
   });
-  it('booking appears in correct bucket and the pro joins the team', () => {
+  it('booking is saved on the chosen date and the pro joins the team', () => {
     const out = confirmConsultBooking(db, { serviceId: 'pediatric', proId: 'CW-E-009', optionId: 'ped-single', date: '2026-12-14', time: '10:00' }, { now: NOW, method: 'UPI' });
     expect(out.db.careTeam).toContain('CW-E-009');
     const s = out.db.sessions.at(-1);
-    expect(scheduleBucket(s.date, NOW.date)).toBe('upcoming');
+    expect([s.date, s.start]).toEqual(['2026-12-14', '10:00']);
   });
   it('display status follows the clock', () => {
     const s = db.sessions.find((x) => x.id === 'CW-S-1001');
     expect(displayStatus(s, NOW)).toBe('confirmed');
     expect(displayStatus(s, { date: '2026-12-03', time: '16:31' })).toBe('completed');
+  });
+});
+
+describe('rescheduling', () => {
+  const db = buildSeed('existing');
+  it('closes 1 hour before the session starts', () => {
+    const s = db.sessions.find((x) => x.id === 'CW-S-1001'); // today 4:00 PM, clock 3:52 PM
+    expect(canReschedule(s, NOW)).toBe(false);
+    expect(canReschedule(s, { date: '2026-12-03', time: '14:59' })).toBe(true);
+    expect(canReschedule(s, { date: '2026-12-03', time: '15:00' })).toBe(false);
+  });
+  it('moves the session to a free slot and remembers the original time', () => {
+    const s = db.sessions.find((x) => x.id === 'CW-S-1008'); // Divya, 7 Dec 3:00 PM
+    const slot = nextAvailableSlot(getPerson(s.proId), 45, expertCtx(db, NOW), '2026-12-08');
+    const out = rescheduleSession(db, s.id, slot.date, slot.time, NOW);
+    expect(out.error).toBe(undefined);
+    const moved = out.db.sessions.find((x) => x.id === s.id);
+    expect([moved.date, moved.start]).toEqual([slot.date, slot.time]);
+    expect(moved.rescheduledFrom).toEqual({ date: '2026-12-07', start: '15:00', end: '15:45' });
+    expect(out.db.notifications[0].type).toBe('rescheduled');
+  });
+  it('refuses a late change or an unavailable time', () => {
+    expect(rescheduleSession(db, 'CW-S-1001', '2026-12-10', '10:00', NOW).error).toContain('1 hour');
+    const s = db.sessions.find((x) => x.id === 'CW-S-1008');
+    expect(rescheduleSession(db, s.id, '2026-12-02', '10:00', NOW).error).toContain('not available');
+  });
+});
+
+describe('nursing care: extend and replace', () => {
+  const base = buildSeed('new');
+  const plan = { id: 'CW-B-9', type: 'nursing', proId: 'CW-N-001', status: 'confirmed', dates: ['2026-12-07', '2026-12-08', '2026-12-09'] };
+  const ext = { id: 'CW-B-10', type: 'nursing', proId: 'CW-N-001', status: 'confirmed', extendsBookingId: 'CW-B-9', dates: ['2026-12-10', '2026-12-11', '2026-12-12'] };
+  const db = { ...base, bookings: [plan, ext] };
+  it('one plan covers the booking and its extensions', () => {
+    expect(nursingPlans(db).map((b) => b.id)).toEqual(['CW-B-9']);
+    const s = careSummary(db, plan, NOW);
+    expect([s.start, s.end, s.remaining, s.extended]).toEqual(['2026-12-07', '2026-12-12', 6, true]);
+    expect(careSummary(db, plan, { date: '2026-12-11', time: '10:00' }).remaining).toBe(2);
+  });
+  it('extension starts on the next service day (Sunday off)', () => {
+    expect(extensionStart(db, plan, NOW)).toBe('2026-12-14'); // care ends Sat 12 Dec
+    expect(extensionStart({ ...base, bookings: [plan] }, plan, NOW)).toBe('2026-12-10');
+  });
+  it('night extensions use night prices', () => {
+    expect(packagePrice(getNursingPackage('ext-1m'), 'day')).toBe(50000);
+    expect(packagePrice(getNursingPackage('ext-1m'), 'night')).toBe(75000);
+    expect(nursingPackagesList().some((p) => p.extension)).toBe(false);
+  });
+  it('replacement request needs a reason and is recorded discreetly', () => {
+    expect(requestReplacement(db, 'CW-B-9', { when: 'asap' }, NOW).error).toContain('reason');
+    const out = requestReplacement(db, 'CW-B-9', { reason: 'Punctuality or attendance', when: 'asap' }, NOW);
+    expect(pendingReplacement(out.db, 'CW-B-9').nurseId).toBe('CW-N-001');
+    expect(out.db.notifications[0].title).toBe('Replacement request received');
   });
 });

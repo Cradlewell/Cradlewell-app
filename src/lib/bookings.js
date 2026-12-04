@@ -1,10 +1,10 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, nurses } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, nurses, packagePrice } from './catalog.js';
 import { slotState } from './slots.js';
 import { checkNurse, countServiceDays } from './nursing.js';
-import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin } from './dates.js';
-import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS } from '../config.js';
+import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin } from './dates.js';
+import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN } from '../config.js';
 
 export const expertCtx = (db, now) => ({ now, sessions: db.sessions, external: db.externalExpertSlots });
 
@@ -23,7 +23,7 @@ export function nursingRequest(db, nursing) {
   const dates = [];
   for (let d = nursing.start; d && d <= nursing.end; d = addDays(d, 1)) if (!pkg.weeklyOff.includes(dow(d))) dates.push(d);
   return {
-    pkg, start: nursing.start, end: nursing.end, dates,
+    pkg, price: packagePrice(pkg, nursing.shiftType), start: nursing.start, end: nursing.end, dates,
     shiftType: nursing.shiftType, shiftStart: shift.start, shiftEnd: shift.end,
     area: address?.area, address,
   };
@@ -138,7 +138,8 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
   }));
   const booking = {
     id: bookingId, type: 'nursing', customerId: db.customer.id, serviceId: 'newborn-nursing', proId: nurse.id,
-    packageId: req.pkg.id, optionLabel: req.pkg.name, sessionsTotal: req.dates.length, amount: req.pkg.price,
+    packageId: req.pkg.id, optionLabel: req.pkg.name, sessionsTotal: req.dates.length, amount: req.price,
+    ...(draft.extendsBookingId ? { extendsBookingId: draft.extendsBookingId } : {}),
     start: req.start, end: req.end, dates: req.dates, shiftType: req.shiftType, shiftStart: req.shiftStart, shiftEnd: req.shiftEnd,
     address: req.address,
     // Demo auto-approves assignment. Production waits for verified payment + assignment approval.
@@ -150,12 +151,14 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
     bookings: [...next.bookings, booking],
     sessions: [...next.sessions, ...sessions],
     nurseShifts: [...next.nurseShifts, ...shifts],
-    payments: [...next.payments, { id: paymentId, bookingId, amount: req.pkg.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }],
+    payments: [...next.payments, { id: paymentId, bookingId, amount: req.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }],
   };
   next = releaseReservation(next, reservation.id, 'converted');
   next = addToTeam(next, nurse.id);
-  next = note(next, n, 'booking', 'Booking confirmed', `${req.pkg.name} with ${nurse.name}, ${fmtRange(req.start, req.end)}.`, `/care/plan/${bookingId}`, now);
-  next = note(next, n, 'payment', 'Payment successful', `₹${req.pkg.price.toLocaleString('en-IN')} received for ${req.pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
+  next = draft.extendsBookingId
+    ? note(next, n, 'booking', 'Care extended', `Newborn nursing with ${nurse.name} now continues ${fmtRange(req.start, req.end)}.`, `/care/plan/${bookingId}`, now)
+    : note(next, n, 'booking', 'Booking confirmed', `${req.pkg.name} with ${nurse.name}, ${fmtRange(req.start, req.end)}.`, `/care/plan/${bookingId}`, now);
+  next = note(next, n, 'payment', 'Payment successful', `₹${req.price.toLocaleString('en-IN')} received for ${req.pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
   next = note(next, n, 'nurse_assigned', 'Nurse assigned', `${nurse.name} will care for your baby from ${fmtDate(req.start)} (${fmtTime(req.shiftStart)} – ${fmtTime(req.shiftEnd)}).`, `/pro/${nurse.id}`, now);
   return { db: next, booking };
 }
@@ -174,6 +177,74 @@ export function displayStatus(session, now) {
   const endDate = toMin(session.end) <= toMin(session.start) ? addDays(session.date, 1) : session.date;
   if (endDate < now.date || (endDate === now.date && toMin(session.end) <= toMin(now.time))) return 'completed';
   return 'confirmed';
+}
+
+// --- Home nursing care: one plan = the first booking plus its extensions ------------------
+
+export const nursingPlans = (db) => db.bookings.filter((b) => b.type === 'nursing' && !b.extendsBookingId && b.status !== 'cancelled');
+
+export function careSummary(db, plan, now) {
+  const group = db.bookings.filter((b) => (b.id === plan.id || b.extendsBookingId === plan.id) && b.status !== 'cancelled');
+  const dates = group.flatMap((b) => b.dates).sort();
+  const current = group.find((b) => b.dates.some((d) => d >= now.date)) ?? group[group.length - 1];
+  return {
+    group, dates, start: dates[0], end: dates[dates.length - 1], current,
+    remaining: dates.filter((d) => d >= now.date).length, started: dates[0] <= now.date, extended: group.length > 1,
+  };
+}
+
+// First possible extension day: the next service day after care ends (never today or earlier).
+export function extensionStart(db, plan, now, weeklyOff = [0]) {
+  const { end } = careSummary(db, plan, now);
+  let d = addDays(end > now.date ? end : now.date, 1);
+  while (weeklyOff.includes(dow(d))) d = addDays(d, 1);
+  return d;
+}
+
+export const pendingReplacement = (db, planId) => (db.replacementRequests ?? []).find((r) => r.bookingId === planId && r.status === 'received');
+
+export function requestReplacement(db, planId, { reason, details, when, date }, now) {
+  const plan = db.bookings.find((b) => b.id === planId);
+  if (!plan) return { db, error: 'Booking not found.' };
+  if (!reason) return { db, error: 'Choose a reason for the replacement.' };
+  if (when === 'date' && !date) return { db, error: 'Choose the date you need the replacement from.' };
+  const nurseId = careSummary(db, plan, now).current.proId;
+  let [next, n] = bump(db);
+  const request = { id: `CW-R-${n}`, bookingId: planId, nurseId, reason, details: details?.trim() || '', when, date: when === 'date' ? date : null, status: 'received', createdAt: now.date };
+  next = { ...next, replacementRequests: [...(next.replacementRequests ?? []), request] };
+  next = note(next, n, 'nurse_changed', 'Replacement request received',
+    `Ananya S. will review your request and arrange a suitable nurse${when === 'date' ? ` from ${fmtDate(date)}` : ' as soon as possible'}.`, '/bookings', now);
+  return { db: next, request };
+}
+
+// --- Rescheduling an online consultation ---------------------------------------------
+
+// Last moment (absolute minutes) the session can be rescheduled: 1 hour before it starts.
+export const rescheduleDeadline = (session) => absMin(session.date, session.start) - RESCHEDULE_CUTOFF_MIN;
+
+export function canReschedule(session, now) {
+  return session.mode === 'online' && displayStatus(session, now) === 'confirmed'
+    && absMin(now.date, now.time) < rescheduleDeadline(session);
+}
+
+// Moves one session to a new date/time with the same expert. Keeps where it was originally booked.
+export function rescheduleSession(db, sessionId, date, time, now) {
+  const s = db.sessions.find((x) => x.id === sessionId);
+  if (!s) return { db, error: 'Appointment not found.' };
+  if (!canReschedule(s, now)) return { db, error: 'This session can no longer be rescheduled. Changes close 1 hour before the start time.' };
+  const pro = getPerson(s.proId);
+  const duration = toMin(s.end) - toMin(s.start);
+  const others = { now, sessions: db.sessions.filter((x) => x.id !== s.id), external: db.externalExpertSlots };
+  const reason = slotState(pro, date, time, duration, others);
+  if (reason) return { db, error: `That time is not available (${reason.toLowerCase()}). Choose another time.` };
+  if (date === s.date && time === s.start) return { db, error: 'Choose a different date or time.' };
+  const moved = { ...s, date, start: time, end: fromMin(toMin(time) + duration),
+    rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date };
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? moved : x)) };
+  next = note(next, n, 'rescheduled', 'Appointment rescheduled',
+    `Your ${s.title} with ${pro.name} moved to ${fmtDate(date)} at ${fmtTime(time)}.`, `/appointment/${s.id}`, now);
+  return { db: next, session: moved };
 }
 
 export function remainingServiceDays(booking, now) {

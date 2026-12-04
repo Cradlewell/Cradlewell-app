@@ -72,6 +72,22 @@ export default {
     {
       "id": "monthly-night", "name": "Monthly Night Care", "price": 75000, "serviceDays": 26, "durationLabel": "Monthly · 26 service days",
       "shiftTypes": ["night"], "hoursLabel": "9 hours per night", "weeklyOff": [0], "enabled": true
+    },
+    {
+      "id": "ext-3", "name": "Care extension · 3 days", "short": "3 additional days", "price": 10000, "serviceDays": 3,
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+    },
+    {
+      "id": "ext-1w", "name": "Care extension · 1 week", "short": "1 week", "price": 15000, "nightPrice": 22500, "serviceDays": 6,
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+    },
+    {
+      "id": "ext-2w", "name": "Care extension · 2 weeks", "short": "2 weeks", "price": 27500, "nightPrice": 41250, "serviceDays": 13,
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+    },
+    {
+      "id": "ext-1m", "name": "Care extension · 1 month", "short": "1 month", "price": 50000, "nightPrice": 75000, "serviceDays": 26,
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
     }
   ]
 }

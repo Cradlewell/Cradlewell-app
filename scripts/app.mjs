@@ -15,8 +15,11 @@ function lanIp() {
   return (v4.find((a) => /wi-?fi|wlan/i.test(a.name)) ?? v4.find((a) => /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))/.test(a.address)) ?? v4[0])?.address;
 }
 
-// 1. Build the demo into the Expo app
-const build = spawnSync(process.execPath, ['scripts/build-mobile.mjs'], { stdio: 'inherit' });
+// 1. Build the demo into the Expo app. On Wi-Fi it syncs with this PC's server (npm start + npm run db),
+//    so bookings show in the admin dashboard; without the server it runs on its own demo data.
+const apiIp = tunnel ? null : lanIp();
+const buildEnv = { ...process.env, ...(apiIp && !process.env.CRADLEWELL_API ? { CRADLEWELL_API: `http://${apiIp}:5173` } : {}) };
+const build = spawnSync(process.execPath, ['scripts/build-mobile.mjs'], { stdio: 'inherit', env: buildEnv });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
 // 2. Install Expo app dependencies on first run

@@ -1,6 +1,7 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, SampleTag } from '../components.js';
+import { Avatar, TopBar, SampleTag, Steps } from '../components.js';
+import { EXTEND_STEPS } from './nursing-care.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption } from '../../lib/bookings.js';
@@ -16,13 +17,14 @@ export function NursingPackages() {
   const { db, now, draft, setDraft } = useStore();
   const current = draft.nursing?.packageId;
   const pick = (pkg) => {
-    const prev = draft.nursing ?? {};
+    const prev = (!draft.extendsBookingId && draft.nursing) || {};
     const start = prev.start && !validateRange({ ...pkg }, prev.start, serviceDates(prev.start, pkg.serviceDays, pkg.weeklyOff).at(-1), now.date) ? prev.start : defaultStart(now.date);
     const shiftType = pkg.shiftTypes.includes(prev.shiftType) ? prev.shiftType : pkg.shiftTypes[0];
     setDraft({
       kind: 'nursing',
       serviceId: draft.serviceId ?? 'newborn-nursing',
       nurseId: null,
+      extendsBookingId: null, // a new package, not an extension
       nursing: {
         packageId: pkg.id, start, end: serviceDates(start, pkg.serviceDays, pkg.weeklyOff).at(-1),
         shiftType, shiftId: SHIFT_OPTIONS[shiftType].some((s) => s.id === prev.shiftId) ? prev.shiftId : (shiftType === 'day' ? 'd-0900' : 'n-2100'),
@@ -158,15 +160,19 @@ export function NurseList() {
     const out = reserve(nurse.id);
     if (out.error) toast(out.error); else navigate('/book/review');
   };
-  const changeTo = (next) => { setNursing({ start: next.start, end: next.end }); navigate('/book/nursing/dates'); };
+  // Extending care: step 2 of 3, back goes to the extension screen.
+  const ext = draft.extendsBookingId;
+  const datesPage = ext ? `/bookings/extend/${ext}` : '/book/nursing/dates';
+  const changeTo = (next) => { setNursing({ start: next.start, end: next.end }); navigate(datesPage); };
   const meta = (x) => html`<span class="small muted">${x.qualification} · ${x.experience} years of experience</span>`;
 
   return html`<div>
-    <${TopBar} title="Choose your nurse" back="/book/nursing/dates" />
+    <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} back=${datesPage} />
     <div class="page">
+      ${ext && html`<${Steps} steps=${EXTEND_STEPS} current=${1} />`}
       <div class="stage-bar" style="flex-wrap:wrap">
         <span class="small">${pkg.name} · ${fmtRange(n.start, n.end)} · ${fmtTimeRange(req.shiftStart, req.shiftEnd)}</span>
-        <button class="link-btn" onClick=${() => navigate('/book/nursing/dates')}>Change</button>
+        <button class="link-btn" onClick=${() => navigate(datesPage)}>Change</button>
       </div>
 
       <div class="section-title">Available nurses (${available.length})</div>
@@ -175,11 +181,11 @@ export function NurseList() {
         <div class="row top">
           <${Avatar} person=${nurse} size=${64} onClick=${() => navigate(`/pro/${nurse.id}`)} />
           <div class="grow stack-sm" style="gap:2px">
-            <span class="strong">${nurse.name}${nurse.id === pref ? html` <span class="chip lav">Your pick</span>` : ''}</span>
+            <span class="strong">${nurse.name}${nurse.id === pref ? html` <span class="chip lav">${ext ? 'Current nurse' : 'Your pick'}</span>` : ''}</span>
             ${meta(nurse)}
             <span class="small muted">${nurse.languages.join(', ')}</span>
             <span class="small">${nurse.specialisations.slice(0, 2).join(' · ')}</span>
-            <${SampleTag} />
+            <${SampleTag} person=${nurse} />
           </div>
         </div>
         <span class="chip ok" style="align-self:flex-start"><${Icon} name="circle-check" size=${14} /> Available for all ${req.dates.length} requested days</span>

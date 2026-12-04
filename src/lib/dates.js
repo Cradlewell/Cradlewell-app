@@ -89,14 +89,6 @@ export function realNowIST() {
 }
 
 // Schedule tab bucket relative to "today".
-export function scheduleBucket(date, today) {
-  const delta = diffDays(today, date);
-  if (delta < 0) return 'past';
-  if (delta === 0) return 'today';
-  if (delta === 1) return 'tomorrow';
-  return 'upcoming';
-}
-
 // Absolute minute index, used to compare times across days (night shifts cross midnight).
 export const absMin = (date, time) => diffDays('2000-01-01', date) * 1440 + toMin(time);
 

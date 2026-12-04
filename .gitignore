@@ -6,3 +6,6 @@ qr/
 .claude/
 mobile/.claude/
 .vscode/
+# Local secrets and uploaded profile photos (dashboard)
+.env.local
+assets/uploads/

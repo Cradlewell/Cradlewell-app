@@ -1,12 +1,12 @@
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Pills, DateStrip, MonthCalendar, nurseLegend, SampleTag, Empty } from '../components.js';
+import { Avatar, TopBar, Pills, DateStrip, MonthCalendar, nurseLegend, SampleTag, isSample, Empty } from '../components.js';
 import { getPerson, getService, consultOptions, isEligible, getNursingPackage } from '../../lib/catalog.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { calendarStatus, validateRange } from '../../lib/nursing.js';
 import { expertCtx, nurseCtx, nursingRequest } from '../../lib/bookings.js';
-import { fmtTime, fmtTimeRange, addDays } from '../../lib/dates.js';
-import { SUPPORT, SHIFT_OPTIONS } from '../../config.js';
+import { fmtTime, addDays } from '../../lib/dates.js';
+import { SUPPORT } from '../../config.js';
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -27,6 +27,7 @@ export function useStartConsult() {
 export function ProProfile({ id }) {
   const person = getPerson(id);
   if (!person) return html`<div><${TopBar} title="Profile" /><div class="page"><${Empty} title="Profile not found." /></div></div>`;
+  if (person.removed) return html`<div><${TopBar} title=${person.name} /><div class="page"><${Empty} title=${`${person.name} is no longer with Cradlewell.`} body="Your past sessions stay in My Bookings. For help, contact the care team." /></div></div>`;
   return html`<div>
     <${TopBar} title=${person.name} />
     <div class="page">
@@ -35,11 +36,11 @@ export function ProProfile({ id }) {
         <h1 class="page-title" style="font-size:22px">${person.name}</h1>
         <div class="muted">${person.designation} · ${person.experience} years of experience</div>
         <div class="row" style="gap:6px;justify-content:center">
-          <${SampleTag} />
+          <${SampleTag} person=${person} />
           ${person.verified && html`<span class="chip ok"><${Icon} name="shield-check" size=${14} /> Verified</span>`}
         </div>
       </div>
-      <div class="alert warn small"><${Icon} name="info" size=${18} /><span>Fictional demonstration profile. Name, photo and qualifications are sample data, not a real Cradlewell employee.</span></div>
+      ${isSample(person) && html`<div class="alert warn small"><${Icon} name="info" size=${18} /><span>Fictional demonstration profile. Name, photo and qualifications are sample data, not a real Cradlewell employee.</span></div>`}
       ${person.role === 'nurse' ? html`<${NurseSections} nurse=${person} />` : html`<${ExpertSections} pro=${person} />`}
     </div>
   </div>`;
@@ -132,21 +133,9 @@ function NurseSections({ nurse }) {
     else navigate('/book/review');
   };
   const viewPackages = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', preferredNurseId: nurse.id }); navigate('/book/nursing'); };
-  const shifts = nurse.shiftTypes.map((t) => `${t === 'day' ? 'Day' : 'Night'} (${SHIFT_OPTIONS[t].map((s) => fmtTimeRange(s.start, s.end)).join(' / ')})`);
 
   return html`
     <${InfoSections} p=${nurse} />
-    <section class="card stack">
-      <div class="section-title">Working schedule</div>
-      <dl class="kv">
-        <dt>Shift preferences</dt><dd>${nurse.shiftTypes.map((t) => (t === 'day' ? 'Day' : 'Night')).join(', ')}</dd>
-        <dt>Weekly off</dt><dd>${nurse.weeklyOff.map((d) => WEEKDAYS[d]).join(', ')}</dd>
-        <dt>Service mode</dt><dd>Home visits</dd>
-      </dl>
-      <div class="small muted">${shifts.join(' · ')}</div>
-      <div class="strong small">Service areas</div>
-      <${Pills} items=${nurse.serviceAreas} />
-    </section>
     <section class="card stack" id="availability">
       <div class="section-title">Availability calendar</div>
       ${hasDates && html`<div class="small muted">Your requested dates are outlined in purple.</div>`}

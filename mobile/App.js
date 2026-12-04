@@ -7,8 +7,10 @@ import { WebView } from 'react-native-webview';
 import APP_HTML from './webapp';
 
 // Private origin for the embedded page, so its saved demo data (localStorage) persists between launches.
-// ".invalid" is a reserved domain: nothing is ever loaded from the network.
-const BASE_URL = 'https://cradlewell-demo.invalid/';
+// ".invalid" is a reserved domain: nothing is ever loaded from it. It is http, not https, because the
+// page talks to the Cradlewell server on this PC (http://<PC IP>:5173): an https page may not call an
+// http server ("mixed content"), which kept new nurses, experts and photos out of the app.
+const BASE_URL = 'http://cradlewell-demo.invalid/';
 
 export default function App() {
   const web = useRef(null);
@@ -39,6 +41,7 @@ export default function App() {
         source={{ html: APP_HTML, baseUrl: BASE_URL }}
         style={styles.web}
         originWhitelist={['*']}
+        mixedContentMode="always"
         javaScriptEnabled
         domStorageEnabled
         setSupportMultipleWindows={false}
