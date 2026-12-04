@@ -1,13 +1,14 @@
-import { html, useState, useRef, useEffect, Icon, navigate, rupees } from '../core.js';
+import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, SampleTag } from '../components.js';
-import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin } from '../../lib/dates.js';
-import { getPerson, getService, nursingPackages, professionals } from '../../lib/catalog.js';
+import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin } from '../../lib/dates.js';
+import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule } from '../../lib/bookings.js';
-import { RESCHEDULE_CUTOFF_MIN } from '../../config.js';
+import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN } from '../../config.js';
+import { setBookingsTab } from './bookings.js';
 
 export const Logo = () => html`<div class="logo">
-  <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#F0E8F7"/><path d="M10 17.5c0-3.6 2.7-6.5 6-6.5 2 0 3.7 1 4.8 2.6M22 14.5c0 3.6-2.7 6.5-6 6.5-2 0-3.7-1-4.8-2.6" fill="none" stroke="#79549E" stroke-width="2.2" stroke-linecap="round"/></svg>
+  <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#E8ECF7"/><path d="M10 17.5c0-3.6 2.7-6.5 6-6.5 2 0 3.7 1 4.8 2.6M22 14.5c0 3.6-2.7 6.5-6 6.5-2 0-3.7-1-4.8-2.6" fill="none" stroke="#5878DF" stroke-width="2.2" stroke-linecap="round"/></svg>
   Cradlewell
 </div>`;
 
@@ -18,23 +19,127 @@ function Photo({ src, alt, icon, cls = '' }) {
   return html`<img class=${`photo ${cls}`} src=${src} alt=${alt} onError=${() => setFailed(true)} />`;
 }
 
-const greeting = (time) => {
-  const m = toMin(time);
-  return m < 12 * 60 ? 'Good morning' : m < 17 * 60 ? 'Good afternoon' : 'Good evening';
-};
-
 // Experts on Home, in this order, with short labels. Swipe or use the arrows to see the rest.
 const FEATURED = [
   ['CW-E-002', 'Lactation'], ['CW-E-004', 'Yoga expert'], ['CW-E-003', 'Mental wellness'], ['CW-E-005', 'Physiotherapy'],
   ['CW-E-006', 'Nutrition'], ['CW-E-008', 'Childbirth education'], ['CW-E-007', 'Garbha Samskar'], ['CW-E-009', 'Paediatrics'],
 ];
 
-// Featured experts first, then any expert added later in the admin dashboard.
-const homeExperts = () => {
-  const listed = FEATURED.map(([id, label]) => [getPerson(id), label]).filter(([p]) => p && p.active !== false);
-  const extra = professionals.filter((p) => p.role === 'consultant' && p.active !== false && !FEATURED.some(([id]) => id === p.id));
-  return [...listed, ...extra.map((p) => [p, p.designation])];
+// Experts this customer has booked (not cancelled), newest booking first; labels as on the experts list.
+// The care coordinator is left out (she is reached from Profile > Help and the My Bookings headset button).
+const bookedExperts = (db) => {
+  const ids = [...new Set(db.bookings.filter((b) => b.type === 'consult' && b.status !== 'cancelled').reverse().map((b) => b.proId))];
+  return ids.map(getPerson).filter((p) => p && p.role === 'consultant' && !p.removed)
+    .map((p) => [p, FEATURED.find(([id]) => id === p.id)?.[1] ?? p.designation]);
 };
+
+// Home nursing visits for Home: today's and tomorrow's, plus a night shift from yesterday that is still going on.
+// Each visit shows the nurse who is actually coming (a backup nurse when one was arranged).
+function nurseVisits(db, now) {
+  const tomorrow = addDays(now.date, 1);
+  const yesterday = addDays(now.date, -1);
+  const overnight = (s) => toMin(s.end) <= toMin(s.start);
+  const visits = db.sessions.filter((s) => s.mode === 'home' && s.status !== 'cancelled' && (
+    s.date === now.date || s.date === tomorrow || (s.date === yesterday && overnight(s) && now.time < s.end)));
+  const next = visits.length ? null : db.sessions.filter((s) => s.mode === 'home' && s.status !== 'cancelled' && s.date > tomorrow)
+    .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0] ?? null;
+  return { visits: visits.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)), next };
+}
+
+// "Today", "Tonight", "Tomorrow", "Tomorrow night", and how the visit stands right now.
+function visitInfo(db, s, now) {
+  const night = toMin(s.end) <= toMin(s.start);
+  const today = s.date === now.date;
+  const started = s.date < now.date || (today && now.time >= s.start);
+  const over = today && !night && now.time >= s.end;
+  const when = s.date < now.date ? 'Tonight' : today ? (night ? 'Tonight' : 'Today') : (night ? 'Tomorrow night' : 'Tomorrow');
+  const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
+  const status = onLeave ? ['warn', 'Arranging a backup nurse'] : over ? ['grey', 'Visit done'] : started ? ['ok', 'With you now']
+    : s.coverFor ? ['lav', 'Backup nurse'] : null;
+  return { when, night, status };
+}
+
+function NurseVisits({ db, now }) {
+  const { visits, next } = nurseVisits(db, now);
+  if (!visits.length && !next) return null; // no home nursing booked: nothing to show
+  const planOf = (s) => { const b = db.bookings.find((x) => x.id === s.bookingId); return b?.extendsBookingId ?? b?.id; };
+  const first = visits[0] ?? next;
+  return html`<section class="stack-sm nurse-visits">
+    <div class="section-head">
+      <h2 class="section-title">Nurse visits</h2>
+      ${planOf(first) && html`<button class="link-btn small" onClick=${() => navigate(`/care/plan/${planOf(first)}`)}>View plan</button>`}
+    </div>
+    ${visits.length > 0 ? html`<div class="card-grid">
+      ${visits.map((s) => {
+        const nurse = getPerson(s.proId);
+        const { when, night, status } = visitInfo(db, s, now);
+        const usual = s.coverFor && getPerson(s.coverFor);
+        return html`<button class="card visit" onClick=${() => navigate(`/visit/${s.id}`)} aria-label=${`${when}: ${nurse?.name ?? 'Nurse'}, ${fmtTimeRange(s.start, s.end)}`}>
+          <${Avatar} person=${nurse} size=${56} />
+          <span class="grow stack-sm" style="gap:2px">
+            <span class="visit-when"><${Icon} name=${night ? 'moon' : 'sun'} size=${14} stroke=${2} />${when}</span>
+            <span class="strong">${nurse?.name ?? 'Nurse'}</span>
+            <span class="small muted">${night ? 'Night shift' : 'Day shift'} · ${fmtTimeRange(s.start, s.end)}</span>
+            ${usual && html`<span class="tiny muted">Covering for ${usual.name}</span>`}
+            ${status && html`<span class=${`chip ${status[0]}`} style="align-self:flex-start;margin-top:4px">${status[1]}</span>`}
+          </span>
+          <${Icon} name="chevron-right" size=${18} />
+        </button>`;
+      })}
+    </div>` : html`<div class="card visit empty-visit">
+      <span class="ic"><${Icon} name="calendar-clock" size=${22} /></span>
+      <span class="grow stack-sm" style="gap:2px">
+        <span class="strong">No nurse visit today or tomorrow</span>
+        <span class="small muted">Next visit: ${fmtDate(next.date)}, ${fmtTimeRange(next.start, next.end)} with ${getPerson(next.proId)?.name ?? 'your nurse'}</span>
+      </span>
+    </div>`}
+  </section>`;
+}
+
+// Home > Expert sessions: the next 2 upcoming online sessions (same list as My Bookings > Upcoming).
+function expertSessions(db, now) {
+  return db.sessions.filter((s) => s.customerId === db.customer.id && s.mode === 'online' && displayStatus(s, now) === 'confirmed')
+    .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+}
+
+// "Live now" / "Join now" / "In 25 min" / "In 2 hrs" (today only).
+function sessionChip(s, now) {
+  const left = absMin(s.date, s.start) - absMin(now.date, now.time);
+  if (left <= 0) return ['ok', 'Live now'];
+  if (left <= JOIN_WINDOW_MIN) return ['ok', 'Join now'];
+  if (s.date !== now.date) return null;
+  return ['lav', left < 60 ? `In ${left} min` : `In ${Math.round(left / 60)} hr${Math.round(left / 60) === 1 ? '' : 's'}`];
+}
+
+function ExpertSessions({ db, now }) {
+  const all = expertSessions(db, now);
+  if (!all.length) return null; // nothing booked: nothing to show
+  const tomorrow = addDays(now.date, 1);
+  const day = (d) => (d === now.date ? 'Today' : d === tomorrow ? 'Tomorrow' : fmtDate(d).replace(/ \d{4}$/, ''));
+  return html`<section class="stack-sm expert-sessions">
+    <div class="section-head">
+      <h2 class="section-title">Expert sessions</h2>
+      <button class="link-btn small" onClick=${() => { setBookingsTab('upcoming'); navigate('/bookings'); }}>View all${all.length > 2 ? ` (${all.length})` : ''}</button>
+    </div>
+    <div class="card-grid">
+      ${all.slice(0, 2).map((s) => {
+        const pro = getPerson(s.proId);
+        const chip = sessionChip(s, now);
+        return html`<button class="card visit" onClick=${() => navigate(`/appointment/${s.id}`)} aria-label=${`${day(s.date)} ${fmtTime(s.start)}: ${s.title} with ${pro?.name ?? 'your expert'}`}>
+          <${Avatar} person=${pro} size=${56} />
+          <span class="grow stack-sm" style="gap:2px">
+            <span class="visit-when"><${Icon} name="video" size=${14} stroke=${2} />${day(s.date)} · ${fmtTime(s.start)}</span>
+            <span class="strong">${s.title}</span>
+            <span class="small muted">${pro?.name ?? 'Expert'} · ${fmtTimeRange(s.start, s.end)}</span>
+            ${s.of > 1 && html`<span class="tiny muted">Session ${s.seq} of ${s.of}</span>`}
+            ${chip && html`<span class=${`chip ${chip[0]}`} style="align-self:flex-start;margin-top:4px">${chip[1]}</span>`}
+          </span>
+          <${Icon} name="chevron-right" size=${18} />
+        </button>`;
+      })}
+    </div>
+  </section>`;
+}
 
 // Home banners: swipe, or they move on by themselves every few seconds; after the last one they go back to the first.
 // Photos live in assets/home/banners/ (replace a file with a sharper copy under the same name).
@@ -88,41 +193,29 @@ function Banners({ actions }) {
 
 // One Home for every customer, new or returning. Bookings and sessions live in the My Bookings tab.
 export function Home() {
-  const { db, now, setDraft } = useStore();
-  const expertsRef = useRef(null);
-  const scrollExperts = (dir) => { const el = expertsRef.current; if (el) el.scrollBy({ left: dir * el.clientWidth, behavior: 'smooth' }); };
+  const { db, setDraft, now } = useStore();
   const unread = db.notifications.filter((n) => !n.read).length;
   const first = db.customer.name.split(' ')[0];
-  const trial = nursingPackages()[0];
   const careStage = db.customer.careStage;
-  const coordinator = getPerson('CW-E-001');
 
   const exploreCare = (type) => {
     const stage = type === 'pregnancy'
-      ? { type, month: careStage?.type === 'pregnancy' && careStage.month >= 3 ? careStage.month : 4 }
-      : { type, age: careStage?.type === 'postpartum' ? careStage.age : null };
-    setDraft({ stage });
+      ? { type, month: careStage?.type === 'pregnancy' && careStage.month >= 3 ? careStage.month : 3 }
+      : { type, age: careStage?.type === 'postpartum' && careStage.age ? careStage.age : '0-7d' };
+    setDraft({ stage, focus: type }); // Book Care shows only this stage (no Pregnancy / Postpartum switch)
     navigate('/book');
   };
   const viewPlans = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing' }); navigate('/book/nursing'); };
 
   return html`<div class="home">
-    <div class="home-top">
-      <div class="row between">
-        <span class="wordmark">cradlewell</span>
-        <button class="icon-btn round" aria-label=${`Notifications${unread ? `, ${unread} unread` : ''}`} onClick=${() => navigate('/notifications')}>
-          <${Icon} name="bell" size=${20} />${unread > 0 && html`<span class="dot"></span>`}
-        </button>
-      </div>
-      <div class="row between top">
-        <div>
-          <div class="date-line">${fmtDate(now.date, 'long')}</div>
-          <h1 class="greet">${greeting(now.time)}, ${first}!</h1>
-          <p class="sub">Here for you, every step of the way.</p>
-        </div>
-        <${Avatar} name=${db.customer.name} size=${48} onClick=${() => navigate('/profile')} />
-      </div>
-    </div>
+    <header class="home-bar">
+      <button class="me" aria-label=${`${db.customer.name}, view profile`} onClick=${() => navigate('/profile')}>
+        <${Avatar} name=${db.customer.name} size=${44} /><span class="me-name">${first}</span>
+      </button>
+      <button class="icon-btn round" aria-label=${`Notifications${unread ? `, ${unread} unread` : ''}`} onClick=${() => navigate('/notifications')}>
+        <${Icon} name="bell" size=${20} />${unread > 0 && html`<span class="dot"></span>`}
+      </button>
+    </header>
 
     <div class="page">
       <${Banners} actions=${{
@@ -135,67 +228,32 @@ export function Home() {
       }} />
 
       <section class="stack-sm">
-        <div class="section-head"><h2 class="section-title">How can we care for you?</h2><button class="link-btn small" onClick=${() => navigate('/book')}>View all</button></div>
-        <div class="care-grid">
-          ${[['pregnancy', 'Pregnancy care', 'Prepare with confidence', 'Pregnant woman smiling in a garden', 'heart', 'assets/home/pregnancy.jpg'],
-             ['postpartum', 'Postpartum care', 'Support after birth', 'Mother holding her sleeping newborn', 'baby', 'assets/home/postpartum.jpg']].map(([type, title, sub, alt, icon, photo]) =>
-            html`<button class="care-card" onClick=${() => exploreCare(type)}>
-              <${Photo} src=${photo} alt=${alt} icon=${icon} cls="care-photo" />
-              <span class="care-text">
-                <span class="strong">${title}</span>
-                <span class="small muted">${sub}</span>
-                <span class="explore">Explore care →</span>
-              </span>
+        <h2 class="section-title">How can we care for you?</h2>
+        <div class="care-circles">
+          ${[['Pregnancy Care', 'assets/home/illustrations/pregnancy.jpg', 'heart', () => exploreCare('pregnancy')],
+             ['Postpartum Care', 'assets/home/illustrations/postpartum.jpg', 'baby', () => exploreCare('postpartum')],
+             ['Book a Nurse', 'assets/home/illustrations/nurse.jpg', 'heart-handshake', viewPlans]].map(([label, photo, icon, go]) =>
+            html`<button class="care-circle" onClick=${go}>
+              <${Photo} src=${photo} alt="" icon=${icon} cls="circle-photo" />
+              <span>${label}</span>
             </button>`)}
         </div>
       </section>
 
-      <section class="stack-sm">
-        <div class="section-head">
-          <h2 class="section-title">Meet your care experts</h2>
-          <div class="row" style="gap:2px">
-            <button class="icon-btn scroll-btn" aria-label="Previous experts" onClick=${() => scrollExperts(-1)}><${Icon} name="chevron-left" size=${18} /></button>
-            <button class="icon-btn scroll-btn" aria-label="Next experts" onClick=${() => scrollExperts(1)}><${Icon} name="chevron-right" size=${18} /></button>
-            <button class="link-btn small" onClick=${() => navigate('/experts')}>View all</button>
-          </div>
-        </div>
-        <div class="expert-row" ref=${expertsRef}>
-          ${homeExperts().map(([p, label]) => html`<button class="expert-item" onClick=${() => navigate(`/pro/${p.id}`)}>
-            <${Avatar} person=${p} size=${72} /><span class="strong">${p.name.split(' ')[0]}</span><span class="small muted">${label}</span>
-          </button>`)}
-        </div>
-      </section>
-
-      <section class="stack-sm">
-        <h2 class="section-title">Professional care at home</h2>
-        <div class="nurse-card">
-          <${Photo} src="assets/home/nursing.jpg" alt="Newborn nurse helping a mother at home" icon="heart-handshake" cls="nurse-photo" />
-          <div class="nurse-body">
-            <div class="strong">Newborn nursing care</div>
-            <div class="small muted">Dedicated day and night care for mother and baby.</div>
-            <span class="trial">${trial.name.replace('Day Trial', 'day trial')} · ${rupees(trial.price)}</span>
-            <button class="btn outline sm block" onClick=${viewPlans}>View packages</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="help-card">
-        <div class="row" style="gap:14px">
-          <${Avatar} person=${coordinator} size=${56} />
-          <div><div class="strong">We're always here to help.</div><div class="small muted">Speak with our care coordinator.</div></div>
-        </div>
-        <button class="btn outline block" onClick=${() => navigate('/profile/help')}><${Icon} name="message-circle" size=${18} /> Contact care team</button>
-      </section>
+      <${NurseVisits} db=${db} now=${now} />
+      <${ExpertSessions} db=${db} now=${now} />
     </div>
   </div>`;
 }
 
-// All consultants, from Home's "View all".
+// Home's "View all": only the experts this customer has booked.
 export function AllExperts() {
-  const experts = professionals.filter((p) => p.role === 'consultant' && p.active !== false);
+  const { db } = useStore();
+  const experts = bookedExperts(db).map(([p]) => p);
   return html`<div>
-    <${TopBar} title="Our care experts" />
+    <${TopBar} title="Your care experts" />
     <div class="page">
+      ${experts.length === 0 && html`<${Empty} icon="users" title="No experts booked yet." body="Experts you book appear here." />`}
       <div class="list">
         ${experts.map((p) => html`<button class="list-row" onClick=${() => navigate(`/pro/${p.id}`)}>
           <${Avatar} person=${p} size=${48} />
@@ -236,6 +294,23 @@ export function Notifications() {
   </div>`;
 }
 
+// The meeting, inside the app (web). Some meeting sites refuse to show inside another page, so a
+// plain link to open it in a browser tab is kept underneath.
+export function MeetingView({ id }) {
+  const { db } = useStore();
+  const s = db.sessions.find((x) => x.id === id);
+  const back = `/appointment/${id}`;
+  if (!s?.meetUrl) return html`<div><${TopBar} title="Session" back=${back} /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
+  return html`<div class="meeting">
+    <div class="meeting-bar">
+      <span class="strong grow">${s.title}</span>
+      <button class="btn secondary" onClick=${() => navigate(back)}>Close</button>
+    </div>
+    <iframe src=${s.meetUrl} title=${s.title} allow="camera; microphone; fullscreen; display-capture; autoplay"></iframe>
+    <a class="tiny muted center" href=${s.meetUrl} target="_blank" rel="noopener noreferrer">Not loading? Open in a browser tab</a>
+  </div>`;
+}
+
 export function AppointmentDetail({ id }) {
   const { db, now } = useStore();
   const s = db.sessions.find((x) => x.id === id);
@@ -264,7 +339,7 @@ export function AppointmentDetail({ id }) {
         <dl class="kv">
           <dt>Date</dt><dd>${fmtDate(s.date, 'long')}</dd>
           <dt>Time</dt><dd>${fmtTimeRange(s.start, s.end)}</dd>
-          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : 'Online consultation · Google Meet'}</dd>
+          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : s.calUid ? 'Online consultation · link also emailed' : 'Online consultation · Google Meet'}</dd>
           ${s.rescheduledFrom && html`<dt>Originally</dt><dd>${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}</dd>`}
           ${s.of > 1 && html`<dt>Session</dt><dd>${s.seq} of ${s.of}</dd>`}
           ${booking && html`<dt>Booking ID</dt><dd>${booking.id}</dd>`}

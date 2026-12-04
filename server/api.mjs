@@ -5,10 +5,11 @@ import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
 import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, changeCustomer, sharedFor, currentVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK } from '../src/config.js';
-import { addDays, dow, toMin, datesBetween } from '../src/lib/dates.js';
+import { addDays, dow, toMin, datesBetween, realNowIST } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 
-const now = () => ({ ...DEMO_CLOCK }); // the dashboard runs on the same demo clock as the app
+// Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
+const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
 const nurseCtx = (shifts, leaves) => ({ shifts, leaves, reservations: [], nowMs: 0 });
 
 // --- helpers --------------------------------------------------------------------------------
@@ -53,7 +54,7 @@ const PUBLIC = /^\/api\/(app\/|version$|health$)/;
 export async function handleApi(req, res, url) {
   if (PUBLIC.test(url.pathname)) {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
   }
@@ -107,6 +108,92 @@ route('PUT', '/api/app/state', async ({ body }) => {
     if (e.status === 409) return { conflict: e.message, version: await currentVersion(), customer: await loadCustomer(id), shared: await sharedFor(id) };
     throw e;
   }
+}, { admin: false });
+
+// ===== Cal.com (experts with a Cal.com link) ===================================================
+// The app shows the expert's real Cal.com free times and books inside the app: the server books on
+// Cal.com with the signed-in customer's own name, email and phone (from the database, never typed
+// again). Cal.com then emails the confirmation to the customer and the expert. No API key is needed:
+// these Cal.com endpoints are public for public event types.
+const CAL_API = 'https://api.cal.com/v2';
+const IST = 'Asia/Kolkata';
+
+async function calExpert(proId) {
+  const [[r]] = await db().query('SELECT id, name, cal_url FROM professionals WHERE id = ?', [proId]);
+  const m = r?.cal_url && /^https:\/\/(?:app\.)?cal\.com\/([^/?#]+)\/([^/?#]+)/i.exec(r.cal_url);
+  if (!m) throw fail(400, 'This expert has no Cal.com booking link.');
+  return { id: r.id, name: r.name, username: m[1], slug: m[2] };
+}
+
+async function calFetch(path, { method = 'GET', body, version } = {}) {
+  let r;
+  try {
+    r = await fetch(`${CAL_API}${path}`, { method, headers: { 'cal-api-version': version, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+  } catch { throw fail(502, 'Could not reach Cal.com. Check the internet connection and try again.'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.status === 'error') {
+    const msg = data.error?.message ?? data.message ?? `Cal.com error ${r.status}`;
+    throw fail(r.status >= 500 ? 502 : 400, `Cal.com: ${String(msg).trim()}`);
+  }
+  return data.data;
+}
+
+// "2026-12-05T09:30:00.000+05:30" or a UTC time -> { date: '2026-12-05', time: '09:30' } in India time.
+const istParts = (iso) => {
+  const d = new Date(new Date(iso).getTime() + 330 * 60000).toISOString();
+  return { date: d.slice(0, 10), time: d.slice(11, 16) };
+};
+// India date and time -> UTC ISO, as Cal.com wants it.
+const istToUtc = (date, time) => new Date(`${date}T${time}:00+05:30`).toISOString();
+
+// Customer's contact details for Cal.com, from the database.
+async function calAttendee(customerId) {
+  const [[row]] = await db().query('SELECT state FROM customers WHERE id = ?', [customerId]);
+  const state = typeof row?.state === 'string' ? JSON.parse(row.state) : row?.state;
+  const me = state?.customer;
+  if (!me?.name) throw fail(400, 'Customer not found.');
+  const email = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(me.email ?? '') && !/@example\.(com|org)$/i.test(me.email) ? me.email : null;
+  const digits = String(me.mobile ?? '').replace(/\D/g, '');
+  const phone = digits.length === 10 ? `+91${digits}` : digits.length === 12 && digits.startsWith('91') ? `+${digits}` : null;
+  if (!email && !phone) throw fail(400, 'Add your email or mobile number in Profile before booking.');
+  return { name: me.name, timeZone: IST, language: 'en', ...(email && { email }), ...(phone && { phoneNumber: phone }) };
+}
+
+const calBookingOut = (b) => {
+  const s = istParts(b.start); const e = istParts(b.end);
+  return { uid: b.uid, date: s.date, start: s.time, end: e.time, status: b.status, location: typeof b.location === 'string' ? b.location : null };
+};
+
+route('GET', '/api/app/cal/slots', noDb(async ({ query }) => {
+  await connect();
+  const pro = await calExpert(query.get('pro'));
+  const start = query.get('start'); const end = query.get('end');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(end ?? '')) throw fail(400, 'start and end dates are required.');
+  const qs = new URLSearchParams({ eventTypeSlug: pro.slug, username: pro.username, start, end, timeZone: IST });
+  const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04' });
+  const slots = {};
+  for (const list of Object.values(data ?? {})) for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
+  return { slots };
+}), { admin: false });
+
+route('POST', '/api/app/cal/book', async ({ body }) => {
+  const pro = await calExpert(body.pro);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? '') || !/^\d{2}:\d{2}$/.test(body.time ?? '')) throw fail(400, 'date and time are required.');
+  const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', body: {
+    eventTypeSlug: pro.slug, username: pro.username, start: istToUtc(body.date, body.time),
+    attendee: await calAttendee(body.customer),
+    metadata: { cradlewellCustomer: String(body.customer), ...(body.title && { service: String(body.title).slice(0, 200) }) },
+  } });
+  return calBookingOut(Array.isArray(b) ? b[0] : b);
+}, { admin: false });
+
+route('POST', '/api/app/cal/reschedule', async ({ body }) => {
+  if (!body.uid) throw fail(400, 'uid is required.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? '') || !/^\d{2}:\d{2}$/.test(body.time ?? '')) throw fail(400, 'date and time are required.');
+  const b = await calFetch(`/bookings/${encodeURIComponent(body.uid)}/reschedule`, { method: 'POST', version: '2026-02-25',
+    body: { start: istToUtc(body.date, body.time), reschedulingReason: 'Rescheduled in the Cradlewell app' } });
+  return calBookingOut(b);
 }, { admin: false });
 
 // ===== Admin: login ============================================================================
@@ -215,7 +302,7 @@ async function alertNoCover(missing) {
 }
 
 let ticking = false;
-export async function autoCoverTick() {
+async function autoCoverTick() {
   if (ticking) return;
   ticking = true;
   try {

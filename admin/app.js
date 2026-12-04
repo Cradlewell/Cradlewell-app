@@ -1,7 +1,7 @@
 // Cradlewell admin dashboard (Preact + htm, no build step). Data comes from the MySQL API.
 import { h, html, render, useState, useEffect, useRef } from '../vendor/preact-htm.js';
 import ICONS from './icons.js';
-import { fmtDate, fmtTime, fmtTimeRange, fmtDateRuns, addDays, dow } from '../src/lib/dates.js';
+import { fmtDate, fmtTime, fmtTimeRange, fmtDateRuns, addDays, dow, realNowIST } from '../src/lib/dates.js';
 
 // ---------- small helpers ----------
 const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
@@ -81,6 +81,13 @@ function useHash() {
 }
 
 // =================================================================================================
+// Real current date and time (IST), refreshed every 15 seconds.
+function LiveClock() {
+  const [t, setT] = useState(realNowIST);
+  useEffect(() => { const id = setInterval(() => setT(realNowIST()), 15000); return () => clearInterval(id); }, []);
+  return html`<div class="clock" title="Current date and time (IST)"><${Icon} name="clock" size=${16} /> ${fmtDate(t.date, 'long')} · ${fmtTime(t.time)}</div>`;
+}
+
 function App() {
   const [auth, setAuth] = useState(null);
   const [msg, setMsg] = useState(null);
@@ -105,7 +112,7 @@ function App() {
     <main class="main">
       <header class="top">
         <h1>${page[1]}</h1>
-        <div class="clock" title="The dashboard uses the same demo clock as the app"><${Icon} name="clock" size=${16} /> Demo clock · Thu, 3 Dec 2026 · 3:52 PM</div>
+        <${LiveClock} />
       </header>
       <div class="content"><${View} /></div>
     </main>
@@ -353,7 +360,7 @@ function NurseBoard() {
       <button class="icon-btn" aria-label="Next 2 weeks" onClick=${() => setFrom(addDays(from, 14))}><${Icon} name="chevron-right" size=${16} /></button>
       <span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 13), 'short')}</span>
       <div class="board-legend" style="margin-left:auto">
-        <span><i style="background:#fff;border:1px dashed #DCD5E3"></i>Free</span><span><i style="background:var(--lavender)"></i>Booked</span>
+        <span><i style="background:#fff;border:1px dashed #D5D9E3"></i>Free</span><span><i style="background:var(--lavender)"></i>Booked</span>
         <span><i style="background:var(--teal-bg)"></i>Backup</span><span><i style="background:var(--bad)"></i>Needs cover</span>
         <span><i style="background:var(--warn-bg)"></i>Leave</span><span><i style="background:var(--bad-bg)"></i>Absent</span><span><i style="background:var(--grey-bg)"></i>Off</span>
       </div>
@@ -422,7 +429,7 @@ function ExpertCalendar() {
       <button class="btn sm" onClick=${() => setFrom('2026-12-03')}>Today</button>
       <button class="icon-btn" aria-label="Next week" onClick=${() => setFrom(addDays(from, 7))}><${Icon} name="chevron-right" size=${16} /></button>
       <span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 6), 'short')}</span>
-      <div class="board-legend" style="margin-left:auto"><span><i style="background:var(--primary)"></i>Booked</span><span><i style="background:#fff;border:1px solid #DCD5E3"></i>Open slot</span><span><i style="background:var(--warn-bg)"></i>Leave</span></div>
+      <div class="board-legend" style="margin-left:auto"><span><i style="background:var(--primary)"></i>Booked</span><span><i style="background:#fff;border:1px solid #D5D9E3"></i>Open slot</span><span><i style="background:var(--warn-bg)"></i>Leave</span></div>
     </div>
     <div class="alert info" style="margin-bottom:14px"><${Icon} name="info" /><div>Demo calendar: each expert's working days and slot times are set here. Add their Cal.com link now; when Cal.com sync is switched on, availability will come from Cal.com instead.</div></div>
     ${!d ? html`<${Loading} state=${state} />` : html`<div class="card table-wrap"><table class="board">

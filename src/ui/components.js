@@ -1,8 +1,8 @@
 import { html, useState, Icon, navigate, goBack } from './core.js';
 import { useStore } from '../store.js';
 import { getPerson } from '../lib/catalog.js';
-import { fmtTime, fmtTimeRange, fmtDate, addDays, absMin, monthGrid, fromMin } from '../lib/dates.js';
-import { displayStatus } from '../lib/bookings.js';
+import { fmtTimeRange, fmtDate, fmtTime, addDays, absMin, fromMin, toMin, monthGrid } from '../lib/dates.js';
+import { displayStatus, canReschedule } from '../lib/bookings.js';
 import { JOIN_WINDOW_MIN } from '../config.js';
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
@@ -18,7 +18,7 @@ const DEMO_PHOTOS = {
     'assets/profiles/expert-009.jpg'],
 };
 // Same demo photo for the same person every time (picked from their id). Customers and removed people get initials.
-export function demoPhoto(person) {
+function demoPhoto(person) {
   if (!person?.id || person.removed || !['nurse', 'consultant', 'coordinator'].includes(person.role)) return null;
   const pool = person.role === 'nurse' ? DEMO_PHOTOS.nurse : DEMO_PHOTOS.expert;
   // A sample person whose own photo is one of these never gets someone else's face: initials instead.
@@ -40,7 +40,8 @@ export function Avatar({ person, size = 48, onClick, name }) {
 }
 
 export function TopBar({ title, back = '/home', right, onBack }) {
-  return html`<header class="topbar">
+  // No title: no bar background, only a floating back button (the page scrolls under it, nothing covers it).
+  return html`<header class=${title ? 'topbar' : 'topbar bare'}>
     <button class="icon-btn" aria-label="Back" onClick=${() => (onBack ? onBack() : goBack(back))}><${Icon} name="chevron-left" size=${24} /></button>
     <h1>${title}</h1>
     ${right}
@@ -62,34 +63,35 @@ export function StatusChip({ status }) {
 }
 
 // Join button state for an online appointment.
-export function joinState(session, now) {
+function joinState(session, now) {
   const st = displayStatus(session, now);
   if (st !== 'confirmed' || session.mode !== 'online') return { state: st };
   const start = absMin(session.date, session.start);
   const end = absMin(session.date, session.end);
   const n = absMin(now.date, now.time);
   const opens = start - JOIN_WINDOW_MIN;
-  if (n >= opens && n < end) return { state: 'open' };
-  const openTime = fmtTime(fromMin(opens));
-  return { state: 'waiting', openTime, sameDay: session.date === now.date };
+  return { state: n >= opens && n < end ? 'open' : 'waiting' };
+}
+
+// Opens the meeting inside the app: the phone app shows it full screen (see mobile/App.js),
+// the web app on its own page with a Close button.
+export function openMeeting(session) {
+  if (window.ReactNativeWebView) {
+    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open', url: session.meetUrl, back: `/appointment/${session.id}` }));
+  } else navigate(`/appointment/${session.id}/join`);
 }
 
 export function JoinButton({ session, block = true, note = true }) {
   const { now } = useStore();
   const j = joinState(session, now);
-  if (j.state === 'open') {
-    const link = html`<a class=${`btn primary ${block ? 'block' : ''}`} href=${session.meetUrl} target="_blank" rel="noopener noreferrer"><${Icon} name="video" /> Join session</a>`;
-    if (!note) return link;
-    return html`<div class="stack-sm">${link}
-      <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>
-    </div>`;
-  }
-  if (j.state === 'waiting') {
-    return html`<button class=${`btn ${block ? 'block' : ''}`} disabled>
-      <${Icon} name="clock" /> ${j.sameDay ? `Join at ${j.openTime}` : `Join on ${fmtDate(session.date, 'short')} at ${j.openTime}`}
-    </button>`;
-  }
-  return null;
+  if (j.state !== 'open' && j.state !== 'waiting') return null;
+  // Always just "Join session": it can be tapped once the join window opens.
+  const btn = html`<button class=${`btn primary ${block ? 'block' : ''}`} disabled=${j.state !== 'open'} onClick=${() => openMeeting(session)}>
+    <${Icon} name="video" /> Join session</button>`;
+  if (!note || j.state !== 'open' || session.calUid) return btn;
+  return html`<div class="stack-sm">${btn}
+    <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>
+  </div>`;
 }
 
 export function AppointmentCard({ session, note }) {
@@ -102,30 +104,38 @@ export function AppointmentCard({ session, note }) {
   const j = joinState(session, now);
   return html`<article class="card appt">
     <div class="row between">
-      <span class="time">${fmtTimeRange(session.start, session.end)}</span>
-      <${StatusChip} status=${status} />
+      <span class="eyebrow">${fmtDate(session.date, 'short')} · ${fmtDate(session.date, 'long').split(',')[0]}</span>
+      ${status === 'confirmed' ? html`<span class="small muted">Confirmed</span>` : html`<${StatusChip} status=${status} />`}
     </div>
     ${note && html`<div class="moved-note"><${Icon} name="calendar" size=${15} />${note}</div>`}
     <div class="who">
-      <${Avatar} person=${pro} size=${52} onClick=${openPro} />
+      <${Avatar} person=${pro} size=${56} onClick=${openPro} />
       <div class="grow">
         <div class="svc">${session.title}${session.of > 1 && !isHome ? html` <span class="muted small">· ${session.seq} of ${session.of}</span>` : ''}</div>
-        <button class="name-link" onClick=${openPro}>${pro.name}</button><span class="muted"> — ${pro.designation}</span>
-        <div class="meta" style="margin-top:4px">
-          <${Icon} name=${isHome ? 'house' : 'video'} size=${15} />${isHome ? 'Home nursing visit' : 'Online · Google Meet'}
+        <button class="name-link" onClick=${openPro}>${pro.name}</button>
+        <div class="meta" style="margin-top:2px">
+          <${Icon} name=${isHome ? 'house' : 'video'} size=${14} />${isHome ? 'Home nursing visit' : 'Online consultation'}
         </div>
       </div>
     </div>
+    <div class="meta-line"><${Icon} name="clock" size=${16} />${fmtTimeRange(session.start, session.end)}</div>
     ${isHome
       ? html`<button class="btn secondary block" onClick=${openPro}>View Nurse Details</button>`
       : status === 'cancelled'
         ? html`<button class="btn soft block" onClick=${details}>Cancelled · View details</button>`
         : status === 'completed'
           ? html`<button class="btn soft block" onClick=${details}>Completed · View details</button>`
-          : j.state === 'open'
-            ? html`<div class="btn-pair"><${JoinButton} session=${session} note=${false} /><button class="btn secondary" onClick=${details}>View details</button></div>
-                <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>`
-            : html`<button class="btn secondary block" onClick=${details}>View details</button>`}
+          : html`
+            ${session.date === now.date && (j.state === 'open'
+              ? html`<${JoinButton} session=${session} note=${false} />
+                  ${!session.calUid && html`<span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>`}`
+              : html`<button class="btn join-wait block" disabled>Join at ${fmtTime(fromMin(toMin(session.start) - JOIN_WINDOW_MIN))}</button>`)}
+            ${canReschedule(session, now)
+              ? html`<div class="btn-pair">
+                  <button class="btn outline" onClick=${() => navigate(`/appointment/${session.id}/reschedule`)}>Reschedule</button>
+                  <button class="btn outline" onClick=${details}>View details</button>
+                </div>`
+              : html`<button class="btn outline block" onClick=${details}>View details</button>`}`}
   </article>`;
 }
 
@@ -169,7 +179,7 @@ export function DateStrip({ start, days = 14, selected, onSelect, statusOf }) {
   </div>`;
 }
 
-// Month calendar. statusOf(date) -> css class; selectedDates outlined in purple.
+// Month calendar. statusOf(date) -> css class; selectedDates outlined in the brand colour.
 export function MonthCalendar({ initialMonth, statusOf, selectedDates = [], onPick, legend }) {
   const [ym, setYm] = useState(initialMonth); // 'YYYY-MM'
   const [y, m] = ym.split('-').map(Number);
@@ -196,11 +206,6 @@ export function MonthCalendar({ initialMonth, statusOf, selectedDates = [], onPi
     ${legend && html`<div class="legend">${legend.map(([cls, label, style]) => html`<span><i class=${`cal-day ${cls}`} style=${style || ''}></i>${label}</span>`)}</div>`}
   </div>`;
 }
-
-export const nurseLegend = [
-  ['available', 'Available'], ['booked', 'Booked'], ['off', 'Weekly off / unavailable'], ['reserved', 'Temporarily reserved'],
-  ['', 'Your selected dates', 'border:2px solid var(--primary);background:#fff'],
-];
 
 export function ProLine({ person, sub }) {
   return html`<div class="row">

@@ -16,7 +16,7 @@ let js = (await bundle.generate({ format: 'iife' })).output[0].code;
 
 // 2. Photos -> data URIs (same file per person on every screen)
 let photos = 0;
-for (const dir of ['assets/profiles', 'assets/home', 'assets/home/banners']) {
+for (const dir of ['assets/profiles', 'assets/home', 'assets/home/banners', 'assets/home/illustrations', 'assets/services']) {
   if (!existsSync(dir)) continue;
   for (const f of readdirSync(dir).filter((x) => /\.(jpe?g|png|webp)$/i.test(x))) {
     const path = `${dir}/${f}`;
@@ -38,10 +38,10 @@ const html = `<!DOCTYPE html>
 <title>Cradlewell</title>
 <style>${css}
 /* In the app the frame fills the screen */
-body { background: #FAF9FC; } .app { box-shadow: none !important; }
+body { background: #F9FAFC; } .app { box-shadow: none !important; }
 </style>
 </head><body><div id="root"></div>
-${api ? `<script>window.CRADLEWELL_API = ${JSON.stringify(api)};</script>` : ''}
+${api ? `<script>window.CRADLEWELL_API = window.CRADLEWELL_API || ${JSON.stringify(api)}; // the Expo app may set the PC's current address first</script>` : ''}
 <script>${js.replace(/<\/script/gi, '<\\/script')}</script>
 </body></html>`;
 

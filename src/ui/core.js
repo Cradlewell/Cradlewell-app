@@ -17,23 +17,40 @@ export function Icon({ name, size = 20, stroke = 1.75, label }) {
 }
 
 // ---------- Hash router ----------
-let navCount = 0;
+// The app keeps its own list of the pages visited, so Back always goes exactly one page back.
+// (Browser history is not used for this: inside the phone app it can be empty, which sent Back to Home.)
+const readPath = () => (location.hash.replace(/^#/, '') || '/home');
+const trail = [readPath()];
+let replacing = false;
+addEventListener('hashchange', () => {
+  const path = readPath();
+  if (replacing) { replacing = false; trail[trail.length - 1] = path; return; }
+  if (path === trail[trail.length - 1]) return;
+  if (path === trail[trail.length - 2]) trail.pop(); // browser Back button
+  else trail.push(path);
+  if (trail.length > 50) trail.shift();
+});
+
 export function useRoute() {
-  const read = () => (location.hash.replace(/^#/, '') || '/home');
-  const [path, setPath] = useState(read);
+  const [path, setPath] = useState(readPath);
   useEffect(() => {
-    const onChange = () => { navCount++; setPath(read()); window.scrollTo(0, 0); };
+    const onChange = () => { setPath(readPath()); window.scrollTo(0, 0); };
     addEventListener('hashchange', onChange);
     return () => removeEventListener('hashchange', onChange);
   }, []);
   return path;
 }
 export const navigate = (path) => { if (location.hash !== `#${path}`) location.hash = path; };
-export const replace = (path) => { history.replaceState(null, '', `#${path}`); dispatchEvent(new HashChangeEvent('hashchange')); };
+export const replace = (path) => { replacing = true; history.replaceState(null, '', `#${path}`); dispatchEvent(new HashChangeEvent('hashchange')); };
+// One page back; with no earlier page, go to the fallback. Returns false when already on Home with nowhere to go.
 export function goBack(fallback = '/home') {
-  if (navCount > 0 && history.length > 1) history.back();
-  else navigate(fallback);
+  if (trail.length > 1) { trail.pop(); navigate(trail[trail.length - 1]); return true; }
+  if (readPath() === '/home') return false;
+  trail.length = 0; navigate(fallback); trail.length = 0; trail.push(fallback);
+  return true;
 }
+// The phone's own Back button (mobile/App.js) calls this; it closes the app when there is nowhere to go.
+window.cradlewellBack = () => goBack();
 
 export function match(pattern, path) {
   const a = pattern.split('/'); const b = path.split('?')[0].split('/');

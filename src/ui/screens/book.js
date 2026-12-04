@@ -3,26 +3,37 @@ import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, SampleTag, ProLine } from '../components.js';
 import {
   babyAges, stageLabel, eligibleServices, getService, services, rules, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+  professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
 import { expertCtx } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays } from '../../lib/dates.js';
 import { EXPERT_AVAILABILITY_WINDOW_DAYS } from '../../config.js';
 import { useStartConsult } from './pro.js';
+import { useCalSlots, calDayStatus } from '../cal.js';
 
 // ---------- Book Care: one page ----------
 // Two small buttons (Pregnancy / Postpartum) -> the follow-up question appears below ->
 // eligible services appear below that. Switching type or changing the answer updates the list in place.
-const lastAnswer = { pregnancy: null, postpartum: null }; // remembers each answer while switching
-export const PREGNANCY_MONTHS = [3, 4, 5, 6, 7, 8, 9];   // months offered for booking
-export const DEFAULT_MONTH = 4;
+// Service picture on a tile: its illustration (assets/services/), or its icon if it has none or the file is missing.
+function ServiceArt({ service }) {
+  const [failed, setFailed] = useState(false);
+  if (!service.image || failed) return html`<span class="ic"><${Icon} name=${service.icon} size=${22} /></span>`;
+  return html`<img class="tile-art" src=${service.image} alt="" loading="lazy" onError=${() => setFailed(true)} />`;
+}
+
+const lastAnswer = { pregnancy: null, postpartum: '0-7d' }; // remembers each answer while switching
+const PREGNANCY_MONTHS = [3, 4, 5, 6, 7, 8, 9];   // months offered for booking
+const DEFAULT_MONTH = 3;
 const clampMonth = (m) => (m && m >= 3 ? m : DEFAULT_MONTH);
 
 export function BookStart() {
   const { db, draft, setDraft } = useStore();
   // Nothing is preselected: services appear only after the customer chooses.
+  // focus: opened from Home's Pregnancy Care / Postpartum Care, so only that stage is shown.
+  const focus = draft.focus ?? null;
   const raw = draft.stage ?? null;
-  // Pregnancy always has a month: month 4 by default, never below month 3.
+  // Pregnancy always has a month: month 3 by default, never below month 3.
   const stage = raw?.type === 'pregnancy' ? { type: 'pregnancy', month: clampMonth(raw.month) } : raw;
   if (stage?.type === 'pregnancy' && stage.month) lastAnswer.pregnancy = stage.month;
   if (stage?.type === 'postpartum' && stage.age) lastAnswer.postpartum = stage.age;
@@ -44,16 +55,16 @@ export function BookStart() {
 
   return html`<div class="page" style="padding-top:20px">
     <div class="page-intro">
-      <h1 class="page-title">Book Care</h1>
-      <p class="sub">Tell us where you are in your journey.</p>
+      <h1 class="page-title">${focus === 'pregnancy' ? 'Pregnancy Care' : focus === 'postpartum' ? 'Postpartum Care' : 'Book Care'}</h1>
+      <p class="sub">${focus === 'pregnancy' ? 'Care for you and your baby during pregnancy.' : focus === 'postpartum' ? 'Care for you and your newborn after birth.' : 'Tell us where you are in your journey.'}</p>
     </div>
 
-    <div class="type-toggle" role="radiogroup" aria-label="Care stage">
+    ${!focus && html`<div class="type-toggle" role="radiogroup" aria-label="Care stage">
       ${[['pregnancy', 'Pregnancy', 'heart'], ['postpartum', 'Postpartum', 'baby']].map(([id, label, icon]) => html`
         <button role="radio" aria-checked=${stage?.type === id} class=${stage?.type === id ? 'active' : ''} onClick=${() => pickType(id)}>
           <${Icon} name=${icon} size=${18} />${label}
         </button>`)}
-    </div>
+    </div>`}
 
     ${stage?.type === 'pregnancy' && html`<section class="stack-sm">
       <div class="q">Which month of pregnancy are you in?</div>
@@ -82,14 +93,14 @@ export function BookStart() {
       ${stage.age === 'hospital' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Home nursing starts after discharge. You can send an advance nursing enquiry now.</span></div>`}
       <div class="grid3">
         ${tiles.map((s) => html`<button class="tile" onClick=${() => open(s.id)}>
-          <span class="ic"><${Icon} name=${s.icon} size=${22} /></span>
+          <${ServiceArt} service=${s} />
           ${s.short}${isEnquiryOnly(s.id, stage) ? html`<span class="tiny muted">Enquiry</span>` : ''}
         </button>`)}
       </div>
       ${later.length > 0 && html`<div class="section-title" style="margin-top:4px">Later in your pregnancy</div>
       <div class="grid3">
         ${later.map((s) => html`<div class="tile later" aria-disabled="true">
-          <span class="ic"><${Icon} name=${s.icon} size=${22} /></span>${s.short}
+          <${ServiceArt} service=${s} />${s.short}
           <span class="tiny muted">From month ${rules.pregnancy[s.id][0]}</span>
         </div>`)}
       </div>`}
@@ -100,7 +111,27 @@ export function BookStart() {
       </button>`}
       <p class="tiny muted">Services follow Cradlewell's catalogue for your stage. Each professional also checks suitability before care begins.</p>
     </section>`}
+
+    <${OurExperts} type=${focus} />
   </div>`;
+}
+
+// Every active expert, including ones the care team adds in the dashboard. Tap to see the profile and book.
+// type 'pregnancy' / 'postpartum': only experts (and services) for that stage. The free consultation counts for neither.
+function OurExperts({ type = null }) {
+  const fits = (id) => !type || (id !== 'free-consult' && !!rules[type][id]);
+  const experts = professionals.filter((p) => p.role === 'consultant' && p.active !== false && p.services.some(fits));
+  if (!experts.length) return null;
+  return html`<section class="stack-sm">
+    <h2 class="section-title">Our care experts</h2>
+    <div class="grid3 experts-grid">
+      ${experts.map((p) => html`<button class="team-item" onClick=${() => navigate(`/pro/${p.id}`)} aria-label=${`${p.name}, ${p.designation}: view profile`}>
+        <${Avatar} person=${p} size=${72} />
+        <span class="n">${p.name}</span>
+        <span class="d">${p.designation}</span>
+      </button>`)}
+    </div>
+  </section>`;
 }
 
 // Older step URLs all open the same single page.
@@ -169,9 +200,9 @@ export function ExpertList({ serviceId }) {
     <div class="page">
       ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
       ${available.length > 0 && html`<div class="section-title">Available this week</div>`}
-      ${available.map((r) => card(r, false))}
+      ${available.length > 0 && html`<div class="card-grid">${available.map((r) => card(r, false))}</div>`}
       ${later.length > 0 && html`<div class="section-title">No appointments this week</div>`}
-      ${later.map((r) => card(r, true))}
+      ${later.length > 0 && html`<div class="card-grid">${later.map((r) => card(r, true))}</div>`}
       ${rows.length === 0 && html`<${Empty} title="No experts for this service yet." />`}
     </div>
   </div>`;
@@ -184,7 +215,9 @@ export function ConsultOptions() {
   if (!draft.proId) return null;
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
-  const options = consultOptions(draft.serviceId);
+  const all = consultOptions(draft.serviceId);
+  const single = all.filter((o) => o.sessions === 1);
+  const options = pro.calUrl && single.length ? single : all; // Cal.com: one booking per session
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
   return html`<div>
     <${TopBar} title="Choose an option" />
@@ -211,18 +244,19 @@ export function ConsultOptions() {
 export function SlotPicker() {
   const { db, now, draft, setDraft } = useStore();
   const [showCal, setShowCal] = useState(false);
+  const cal = useCalSlots(draft.proId ? getPerson(draft.proId) : null, now.date); // real free times (Cal.com experts)
   useEffect(() => { if (!draft.proId || !draft.optionId) replace('/book'); }, []);
   if (!draft.proId || !draft.optionId) return null;
   const pro = getPerson(draft.proId);
   const option = getConsultOption(draft.serviceId, draft.optionId);
   const service = getService(draft.serviceId);
   const ctx = expertCtx(db, now);
-  const statusOf = (d) => dayStatus(pro, d, option.duration, ctx);
+  const statusOf = (d) => (cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, option.duration, ctx));
   // Keep earlier selections when returning to this screen, if still valid.
   const date = draft.date && statusOf(draft.date) !== 'past' ? draft.date : null;
-  const time = date && draft.time && !slotState(pro, date, draft.time, option.duration, ctx) ? draft.time : null;
-  const slots = date ? daySlots(pro, date, option.duration, ctx) : [];
-  const isPackage = option.sessions > 1;
+  const time = date && draft.time && (cal ? cal.slots[date]?.includes(draft.time) : !slotState(pro, date, draft.time, option.duration, ctx)) ? draft.time : null;
+  const slots = !date ? [] : cal ? (cal.slots[date] ?? []).map((t) => ({ time: t, available: true })) : daySlots(pro, date, option.duration, ctx);
+  const isPackage = option.sessions > 1 && !cal;
   const plan = isPackage && date && time ? proposeProgramme(pro, option, date, time, ctx) : null;
 
   const pickDate = (d) => { setDraft({ date: d, time: null, sessions: [] }); setShowCal(false); };
@@ -236,6 +270,8 @@ export function SlotPicker() {
     <${TopBar} title="Select date & time" />
     <div class="page">
       <div class="card"><${ProLine} person=${pro} sub=${`${service.name} · ${option.label} · ${option.duration} min`} /></div>
+      ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
+      ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="section-head">
         <span class="section-title">${isPackage ? 'First session date' : 'Date'}</span>
         <button class="link-btn" onClick=${() => setShowCal(!showCal)}><${Icon} name="calendar" size=${16} /> ${showCal ? 'Hide calendar' : 'Calendar'}</button>
@@ -251,7 +287,7 @@ export function SlotPicker() {
             onClick=${() => setDraft({ time: s.time, sessions: [] })}>${fmtTime(s.time)}</button>`)}
         </div>
         ${slots.some((s) => !s.available) && html`<p class="tiny muted">Greyed-out times are booked, already passed, or clash with another of your sessions.</p>`}`}
-      ${!date && html`<p class="muted small">Choose a date to see available times.</p>`}
+      ${!date && (!cal || cal.status === 'ready') && html`<p class="muted small">Choose a date to see available times.</p>`}
 
       ${plan && html`<div class="card stack">
         <div class="section-title">Your programme plan</div>

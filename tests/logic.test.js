@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import { expect } from './expect.js';
-import { buildSeed } from '../src/lib/seed.js';
+import { buildSeed } from './fixtures.js';
 import { fmtDate } from '../src/lib/dates.js';
 import { eligibleServices, isEnquiryOnly, nurses, getNursingPackage, getPerson, packagePrice, nursingPackages as nursingPackagesList } from '../src/lib/catalog.js';
 import { serviceDates, searchNurses, validateRange, nextAvailableStart, calendarStatus, dateConflict } from '../src/lib/nursing.js';
@@ -160,6 +160,15 @@ describe('consultations', () => {
     expect(out.db.careTeam).toContain('CW-E-009');
     const s = out.db.sessions.at(-1);
     expect([s.date, s.start]).toEqual(['2026-12-14', '10:00']);
+  });
+  it('Cal.com booking: time, booking id and meeting link come from Cal.com', () => {
+    const cal = { uid: 'cal-123', date: '2026-12-05', start: '09:30', end: '10:00', location: 'https://app.cal.com/video/cal-123' };
+    const out = confirmConsultBooking(db, { serviceId: 'pediatric', proId: 'CW-E-009', optionId: 'ped-single', date: '2026-12-05', time: '09:30', cal }, { now: NOW, method: 'UPI' });
+    const s = out.db.sessions.at(-1);
+    expect([s.date, s.start, s.end, s.calUid, s.meetUrl]).toEqual(['2026-12-05', '09:30', '10:00', 'cal-123', 'https://app.cal.com/video/cal-123']);
+    const moved = rescheduleSession(out.db, s.id, '2026-12-07', '11:00', NOW, { uid: 'cal-456', date: '2026-12-07', start: '11:00', end: '11:30', location: 'Cal Video' });
+    expect([moved.session.date, moved.session.end, moved.session.calUid, moved.session.meetUrl]).toEqual(['2026-12-07', '11:30', 'cal-456', 'https://app.cal.com/booking/cal-456']);
+    expect(moved.session.rescheduledFrom).toEqual({ date: '2026-12-05', start: '09:30', end: '10:00' });
   });
   it('display status follows the clock', () => {
     const s = db.sessions.find((x) => x.id === 'CW-S-1001');

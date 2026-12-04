@@ -7,6 +7,7 @@ import { nursingRequest, nurseCtx, priceSummary } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { setBookingsTab } from './bookings.js';
+import { bookOnCal } from '../cal.js';
 
 const METHODS = [
   { id: 'UPI', icon: 'smartphone', label: 'UPI' },
@@ -55,8 +56,9 @@ export function Review() {
       <dt>${option.sessions > 1 ? 'First session' : 'Date'}</dt><dd>${fmtDate(sessions[0].date, 'long')}</dd>
       <dt>Time</dt><dd>${fmtTime(sessions[0].start)}</dd>
       <dt>Duration</dt><dd>${option.duration} minutes${option.sessions > 1 ? ` × ${option.sessions}` : ''}</dd>
-      <dt>Mode</dt><dd>Online · Google Meet</dd>
+      <dt>Mode</dt><dd>${pro.calUrl ? 'Online · link sent by email' : 'Online · Google Meet'}</dd>
       ${option.sessions > 1 && html`<dt>Last session</dt><dd>${fmtDate(sessions[sessions.length - 1].date, 'long')}</dd>`}
+      ${pro.calUrl && html`<dt>Booked as</dt><dd>${[db.customer.name, db.customer.mobile, db.customer.email].filter(Boolean).join(' · ')}</dd>`}
     </dl>`;
   }
 
@@ -67,6 +69,18 @@ export function Review() {
   const submit = (outcome) => {
     setError(null);
     setBusy(true);
+    // Cal.com expert: book on the expert's real calendar first (with the customer's saved details),
+    // then confirm in the app. Cal.com emails the confirmation to the customer and the expert.
+    if (!isNursing && pro.calUrl && outcome === 'success') {
+      bookOnCal({ pro, customer: db.customer, date: draft.date, time: draft.time, title: getService(draft.serviceId).name })
+        .then((cal) => {
+          const out = pay(method, 'success', { cal });
+          setBusy(false);
+          if (out.error) setError(out.error); else replace(`/book/confirmed/${out.booking.id}`);
+        })
+        .catch((e) => { setBusy(false); setError(`Could not book this time. ${e.message}`); });
+      return;
+    }
     setTimeout(() => {
       const out = pay(method, outcome);
       setBusy(false);
@@ -135,15 +149,13 @@ export function Confirmed({ id }) {
   const payment = db.payments.find((p) => p.id === booking.paymentId);
   const title = booking.type === 'nursing' ? getNursingPackage(booking.packageId).name : getService(booking.serviceId).name;
   const first = sessions[0];
-  const viewSchedule = () => {
-    if (first.mode === 'home') { setBookingsTab('upcoming'); navigate('/bookings'); return; } // nursing shows as one card in My Bookings
-    setBookingsTab('upcoming'); navigate('/bookings');
-  };
+  const viewSchedule = () => { setBookingsTab('upcoming'); navigate('/bookings'); }; // sessions and nursing packages are both in My Bookings > Upcoming
   return html`<div class="page" style="padding-top:28px">
     <div class="center stack-sm">
       <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
       <h1 class="page-title">Booking Confirmed!</h1>
       <p class="muted">We've added this to your schedule and care team.</p>
+      ${first.calUid && db.customer.email && html`<p class="small muted">Confirmation and meeting link sent to <strong>${db.customer.email}</strong>.</p>`}
     </div>
     <div class="card stack">
       <div class="row">
@@ -162,7 +174,6 @@ export function Confirmed({ id }) {
     </div>
     <div class="stack-sm">
       <button class="btn primary block" onClick=${viewSchedule}>View My Bookings</button>
-      <button class="btn secondary block" onClick=${() => navigate('/care')}>View My Care Team</button>
       ${payment && html`<button class="btn soft block" onClick=${() => navigate(`/receipt/${payment.id}`)}>View Receipt</button>`}
     </div>
   </div>`;
@@ -194,7 +205,35 @@ export function Receipt({ id }) {
         </dl>
         <div class="alert warn small"><${Icon} name="info" size=${18} /><span>Demo receipt. No money was collected.</span></div>
       </div>
-      <button class="btn secondary block" onClick=${() => window.print()}><${Icon} name="file-text" /> Print / save as PDF</button>
+      <button class="btn secondary block" onClick=${() => printReceipt({ p, b, pro, title, customer: db.customer })}><${Icon} name="file-text" /> Print / save as PDF</button>
     </div>
   </div>`;
+}
+
+// Receipt as its own small document, so only the receipt is printed (not the app around it).
+// Phone (Expo Go): the WebView cannot print, so the app's native print screen is used (it can also save a PDF).
+// Browser: printed from a hidden frame.
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function receiptHtml({ p, b, pro, title, customer }) {
+  const rows = [['Invoice no.', p.invoiceNo], ['Payment ID', p.id], ['Date', fmtDate(p.date, 'full')], ['Booking ID', b.id], ['Service', title],
+    ['Option', b.optionLabel], ['Professional', pro.name], ['Method', p.method], ['Status', p.status], ['Billed to', customer.name]]
+    .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Receipt ${esc(p.invoiceNo)}</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1A1E2B;margin:32px;max-width:560px}
+h1{font-size:22px;margin:0 0 4px;color:#5878DF}.sub{color:#646978;margin:0 0 24px}.amt{font-size:32px;font-weight:700;margin:0 0 20px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 0;border-bottom:1px solid #E1E4EE;font-size:14px}th{color:#646978;font-weight:500;width:40%}
+.note{margin-top:24px;font-size:12px;color:#646978}</style></head><body>
+<h1>Cradlewell</h1><p class="sub">Payment receipt</p><div class="amt">${esc(rupees(p.amount))}</div><table>${rows}</table>
+<p class="note">Demo receipt. No money was collected.</p></body></html>`;
+}
+
+function printReceipt(data) {
+  const doc = receiptHtml(data);
+  if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'print', html: doc })); return; }
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;width:0;height:0;border:0;right:0;bottom:0';
+  document.body.appendChild(frame);
+  frame.contentDocument.open(); frame.contentDocument.write(doc); frame.contentDocument.close();
+  setTimeout(() => { frame.contentWindow.focus(); frame.contentWindow.print(); setTimeout(() => frame.remove(), 1000); }, 100);
 }

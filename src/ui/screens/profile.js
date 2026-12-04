@@ -21,7 +21,7 @@ const SECTIONS = [
 ];
 
 export function Profile() {
-  const { db, now, logout, resetDemo, setClock, shiftClock, toast } = useStore();
+  const { db, now, fixedClock, logout, resetDemo, setClock, shiftClock, toast } = useStore();
   const c = db.customer;
   const reset = (persona) => {
     if (!confirm(persona === 'new' ? 'Remove all sessions and bookings?' : 'Replace your data with sample bookings?')) return;
@@ -47,11 +47,11 @@ export function Profile() {
 
     ${DEMO_MODE && html`<div class="card stack" style="border-style:dashed">
       <div class="row"><${Icon} name="flask-conical" /><span class="section-title">Demo tools</span></div>
-      <p class="small muted">Fixed demo clock (IST): <strong>${fmtDate(now.date, 'long')}, ${fmtTime(now.time)}</strong>. The Join button opens 10 minutes before a session.</p>
-      <div class="pill-list" style="gap:8px">
+      <p class="small muted">${fixedClock ? 'Fixed test clock' : 'Current date and time'} (IST): <strong>${fmtDate(now.date, 'long')}, ${fmtTime(now.time)}</strong>. The Join button opens 10 minutes before a session.</p>
+      ${fixedClock && html`<div class="pill-list" style="gap:8px">
         ${['09:00', '15:45', '15:52', '16:20', '17:55', '19:00'].map((t) => html`<button class=${`btn sm ${now.time === t ? 'primary' : 'soft'}`} onClick=${() => setClock(t)}>${fmtTime(t)}</button>`)}
       </div>
-      <div class="btn-row"><button class="btn sm soft" onClick=${() => shiftClock(-10)}>− 10 min</button><button class="btn sm soft" onClick=${() => shiftClock(10)}>+ 10 min</button></div>
+      <div class="btn-row"><button class="btn sm soft" onClick=${() => shiftClock(-10)}>− 10 min</button><button class="btn sm soft" onClick=${() => shiftClock(10)}>+ 10 min</button></div>`}
       <div class="divider"></div>
       <button class="btn secondary block" onClick=${() => reset('new')}><${Icon} name="rotate-ccw" /> Reset Demo Data (no sessions)</button>
       <button class="btn soft block" onClick=${() => reset('existing')}>Load sample bookings</button>

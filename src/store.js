@@ -4,7 +4,7 @@
 // admin dashboard sees new bookings and the app sees backup nurses and new team members.
 import { html, createContext, useState, useEffect, useRef, useContext } from './ui/core.js';
 import { buildSeed } from './lib/seed.js';
-import { DEMO_MODE, STORAGE_KEY } from './config.js';
+import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
 import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState } from './lib/sync.js';
 import {
@@ -16,7 +16,7 @@ const Ctx = createContext(null);
 export const useStore = () => useContext(Ctx);
 
 const emptyDraft = (stage = null) => ({
-  stage, serviceId: null, proId: null, optionId: null, date: null, time: null, sessions: [],
+  stage, focus: null, serviceId: null, proId: null, optionId: null, date: null, time: null, sessions: [],
   nursing: null, nurseId: null, reservationId: null, preferredNurseId: null, extendsBookingId: null,
 });
 
@@ -94,7 +94,7 @@ export function StoreProvider({ children }) {
     }, 400);
   }, [state.db]);
   const update = (fn) => commit(fn(ref.current));
-  const now = DEMO_MODE ? state.db.demoClock : realNowIST();
+  const now = nowRef(state); // real IST date and time, fresh on every render (the app re-renders each second)
 
   const actions = {
     toast: setToast,
@@ -118,8 +118,9 @@ export function StoreProvider({ children }) {
       commit({ ...s, db: releaseReservation(s.db, s.draft.reservationId), draft: { ...s.draft, reservationId: null } });
     },
     // Simulated payment. No money or card details are ever collected in demo mode.
-    pay(method, outcome = 'success') {
-      const s = ref.current;
+    // extra: more booking details, e.g. { cal } when the session was booked on Cal.com.
+    pay(method, outcome = 'success', extra = {}) {
+      const s = { ...ref.current, draft: { ...ref.current.draft, ...extra } };
       const isNursing = !!s.draft.nursing && !!s.draft.nurseId && s.draft.kind === 'nursing';
       if (outcome !== 'success') {
         const db = isNursing && s.draft.reservationId ? releaseReservation(s.db, s.draft.reservationId) : s.db;
@@ -138,15 +139,16 @@ export function StoreProvider({ children }) {
       if (!out.error) commit({ ...s, db: out.db });
       return out;
     },
-    reschedule(sessionId, date, time) {
+    reschedule(sessionId, date, time, cal = null) {
       const s = ref.current;
-      const out = rescheduleSession(s.db, sessionId, date, time, nowRef(s));
+      const out = rescheduleSession(s.db, sessionId, date, time, nowRef(s), cal);
       if (!out.error) commit({ ...s, db: out.db });
       return out;
     },
     enquire(data) { update((s) => ({ ...s, db: submitEnquiry(s.db, data, nowRef(s)) })); },
     markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) } })),
     markAllRead: () => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => ({ ...n, read: true })) } })),
+    // Test-only clock controls (shown in Profile > Demo tools when the clock is pinned).
     setClock: (time) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time } } })),
     shiftClock: (mins) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time: fromMin(Math.min(1439, Math.max(0, toMin(s.db.demoClock.time) + mins))) } } })),
     resetDemo: (persona = 'new') => { sync.current.force = true; commit({ db: buildSeed(persona), draft: emptyDraft() }); },
@@ -154,10 +156,12 @@ export function StoreProvider({ children }) {
     login: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: true } })),
   };
 
-  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, now, tick, nowMs: Date.now(), ...actions }}>
+  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
     ${children}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}
   <//>`;
 }
 
-const nowRef = (s) => (DEMO_MODE ? s.db.demoClock : realNowIST());
+// Tests pin the clock with localStorage "cradlewell:clock" = "fixed"; everyone else gets the real time.
+const fixedClock = () => { try { return localStorage.getItem(FIXED_CLOCK_KEY) === 'fixed'; } catch { return false; } };
+const nowRef = (s) => (fixedClock() ? s.db.demoClock : realNowIST());

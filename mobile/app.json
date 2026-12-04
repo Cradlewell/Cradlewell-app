@@ -3,7 +3,7 @@
     "name": "Cradlewell",
     "slug": "cradlewell-demo",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
@@ -11,14 +11,14 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#79549E",
+        "backgroundColor": "#5878DF",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       }
     },
     "splash": {
-      "backgroundColor": "#FAF9FC"
+      "backgroundColor": "#F9FAFC"
     }
   }
 }

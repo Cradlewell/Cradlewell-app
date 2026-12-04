@@ -82,9 +82,12 @@ export function confirmConsultBooking(db, draft, { now, method }) {
   const option = getConsultOption(draft.serviceId, draft.optionId);
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
-  const planned = draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time, end: fromMin(toMin(draft.time) + option.duration) }];
+  // draft.cal: already booked on Cal.com (the expert's real calendar), which decided the time.
+  const cal = draft.cal;
+  const planned = cal ? [{ date: cal.date, start: cal.start, end: cal.end }]
+    : draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time, end: fromMin(toMin(draft.time) + option.duration) }];
   const ctx = expertCtx(db, now);
-  for (const s of planned) {
+  if (!cal) for (const s of planned) {
     const reason = slotState(pro, s.date, s.start, option.duration, ctx);
     if (reason) return { db, error: `The slot on ${fmtDate(s.date)} at ${fmtTime(s.start)} is no longer available (${reason.toLowerCase()}). Choose another time.` };
   }
@@ -94,7 +97,8 @@ export function confirmConsultBooking(db, draft, { now, method }) {
   const title = service.name;
   const sessions = planned.map((s, i) => ({
     id: `CW-S-${n}-${i + 1}`, bookingId, customerId: db.customer.id, proId: pro.id, serviceId: service.id, title,
-    date: s.date, start: s.start, end: s.end, mode: 'online', status: 'confirmed', meetUrl: DEMO_MEET_URL, seq: i + 1, of: planned.length,
+    date: s.date, start: s.start, end: s.end, mode: 'online', status: 'confirmed', meetUrl: cal ? calMeetUrl(cal) : DEMO_MEET_URL, seq: i + 1, of: planned.length,
+    ...(cal && { calUid: cal.uid }),
   }));
   const booking = {
     id: bookingId, type: 'consult', customerId: db.customer.id, serviceId: service.id, proId: pro.id,
@@ -167,7 +171,7 @@ export function submitEnquiry(db, enquiry, now) {
   const [next, n] = bump(db);
   const e = { id: `CW-Q-${n}`, ...enquiry, createdAt: now.date, status: 'received' };
   return note({ ...next, enquiries: [...next.enquiries, e] }, n, 'enquiry', 'Nursing enquiry received',
-    'Ananya S. will call you to plan nursing care for after discharge.', '/care', now);
+    'Ananya S. will call you to plan nursing care for after discharge.', '/profile/help', now);
 }
 
 // Sessions as they should display at a given moment.
@@ -220,25 +224,29 @@ export function requestReplacement(db, planId, { reason, details, when, date }, 
 // --- Rescheduling an online consultation ---------------------------------------------
 
 // Last moment (absolute minutes) the session can be rescheduled: 1 hour before it starts.
-export const rescheduleDeadline = (session) => absMin(session.date, session.start) - RESCHEDULE_CUTOFF_MIN;
+const rescheduleDeadline = (session) => absMin(session.date, session.start) - RESCHEDULE_CUTOFF_MIN;
 
 export function canReschedule(session, now) {
   return session.mode === 'online' && displayStatus(session, now) === 'confirmed'
     && absMin(now.date, now.time) < rescheduleDeadline(session);
 }
 
+// Meeting link of a Cal.com booking: its video link, else its Cal.com booking page (which shows the details).
+const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : `https://app.cal.com/booking/${cal.uid}`);
+
 // Moves one session to a new date/time with the same expert. Keeps where it was originally booked.
-export function rescheduleSession(db, sessionId, date, time, now) {
+// cal: the session was moved on Cal.com already (Cal.com checked the time), so only the app's copy changes.
+export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s) return { db, error: 'Appointment not found.' };
   if (!canReschedule(s, now)) return { db, error: 'This session can no longer be rescheduled. Changes close 1 hour before the start time.' };
   const pro = getPerson(s.proId);
   const duration = toMin(s.end) - toMin(s.start);
   const others = { now, sessions: db.sessions.filter((x) => x.id !== s.id), external: db.externalExpertSlots };
-  const reason = slotState(pro, date, time, duration, others);
+  const reason = cal ? null : slotState(pro, date, time, duration, others);
   if (reason) return { db, error: `That time is not available (${reason.toLowerCase()}). Choose another time.` };
   if (date === s.date && time === s.start) return { db, error: 'Choose a different date or time.' };
-  const moved = { ...s, date, start: time, end: fromMin(toMin(time) + duration),
+  const moved = { ...s, date, start: time, end: cal ? cal.end : fromMin(toMin(time) + duration), ...(cal && { calUid: cal.uid, meetUrl: calMeetUrl(cal) }),
     rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date };
   let [next, n] = bump(db);
   next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? moved : x)) };

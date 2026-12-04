@@ -1,7 +1,7 @@
 // Backup and replacement nurses (used by the admin dashboard).
 import { describe, it } from 'node:test';
 import { expect } from './expect.js';
-import { buildSeed } from '../src/lib/seed.js';
+import { buildSeed } from './fixtures.js';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { nurses, getPerson } from '../src/lib/catalog.js';
 

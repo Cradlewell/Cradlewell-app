@@ -196,7 +196,7 @@ export function NurseList() {
       </article>`)}
 
       ${unavailable.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${unavailable.length})</div>`}
-      ${unavailable.map(({ nurse, conflicts, reasons, next }) => html`<article class="card stack" style="background:#FDFCFE">
+      ${unavailable.map(({ nurse, conflicts, reasons, next }) => html`<article class="card stack" style="background:#FCFDFE">
         <div class="row top">
           <${Avatar} person=${nurse} size=${56} onClick=${() => navigate(`/pro/${nurse.id}`)} />
           <div class="grow stack-sm" style="gap:2px">

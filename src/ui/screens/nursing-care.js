@@ -1,13 +1,14 @@
 // Home nursing care in My Bookings: one card per nursing plan (booking + its extensions),
-// with Extend care (choose length → select nurse → payment) and Replace nurse (discreet request).
+// with View plan and Extend care (choose length → select nurse → payment). Replace nurse is on the plan page.
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, Steps } from '../components.js';
+import { Avatar, TopBar, Empty, Steps, Progress } from '../components.js';
 import { getPerson, getNursingPackage, extensionPackages, packagePrice } from '../../lib/catalog.js';
 import { careSummary, extensionStart, pendingReplacement } from '../../lib/bookings.js';
 import { serviceDates, validateRange } from '../../lib/nursing.js';
 import { fmtDate, fmtTimeRange, fmtDateRuns, toMin, addDays } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
+import { nextVisit, visitTitle } from './visit.js';
 
 export const EXTEND_STEPS = ['Extend care', 'Select nurse', 'Payment'];
 const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
@@ -25,13 +26,17 @@ function NurseSummary({ nurse, label }) {
   </div>`;
 }
 
-// Card in My Bookings (Upcoming while care continues, Completed afterwards).
+// Active nursing package card in My Bookings (Upcoming while care continues, Completed afterwards).
 export function NursingCareCard({ plan }) {
   const { db, now } = useStore();
   const s = careSummary(db, plan, now);
   const nurse = getPerson(s.current.proId);
   const pending = pendingReplacement(db, plan.id);
   const active = s.remaining > 0;
+  const total = s.dates.length;
+  const done = total - s.remaining;
+  const night = toMin(plan.shiftEnd) <= toMin(plan.shiftStart);
+  const next = active ? nextVisit(db, plan.id, now) : null;
   // Days a backup nurse comes instead (arranged by the care team when the nurse is away).
   const ids = s.group.map((b) => b.id);
   const backups = db.nurseShifts.filter((x) => ids.includes(x.bookingId) && x.coverReason === 'absence' && x.date >= now.date);
@@ -42,31 +47,36 @@ export function NursingCareCard({ plan }) {
   const chip = !active ? html`<span class="chip grey">Completed</span>`
     : s.started ? html`<span class="chip ok">Active</span>` : html`<span class="chip lav">Starts ${fmtDate(s.start, 'short')}</span>`;
   return html`<article class="card stack care-card-n">
-    <div class="row between"><span class="strong">Newborn Nursing</span>${chip}</div>
-    <button class="nurse-row" onClick=${() => navigate(`/pro/${nurse.id}`)} aria-label=${`View ${nurse.name}'s profile`}>
+    <div class="row between"><span class="eyebrow">${getNursingPackage(plan.packageId).name}${s.extended ? ' + extension' : ''}</span>${chip}</div>
+    <button class="nurse-row" onClick=${() => navigate(`/pro/${nurse.id}/visit`)} aria-label=${`View ${nurse.name}'s profile`}>
       <${Avatar} person=${nurse} size=${56} />
       <span class="grow">
         <span class="strong">${nurse.name}</span><br />
-        <span class="small muted">Assigned nurse</span><br />
-        <span class="tiny" style="color:var(--primary)">${nurse.qualification} · ${nurse.experience} years experience</span>
+        <span class="small muted">Newborn Care Nurse</span><br />
+        <span class="tiny">${nurse.qualification} · ${nurse.experience} years</span>
       </span>
       <${Icon} name="chevron-right" size=${18} />
     </button>
     <div class="divider"></div>
-    <dl class="kv">
-      <dt>Package</dt><dd>${getNursingPackage(plan.packageId).name}${s.extended ? ' + extension' : ''}</dd>
-      <dt>Shift timings</dt><dd>${fmtTimeRange(plan.shiftStart, plan.shiftEnd)}</dd>
-      <dt>Care ${active ? 'ends' : 'ended'}</dt><dd>${fmtDate(s.end, 'full')}</dd>
-      ${active && html`<dt>Remaining days</dt><dd class="strong">${days(s.remaining)}</dd>`}
-    </dl>
+    <div class="meta-line"><${Icon} name="calendar" size=${16} />${fmtDate(s.start, 'short')} – ${fmtDate(s.end, 'short')} ${s.end.slice(0, 4)}</div>
+    <div class="meta-line"><${Icon} name=${night ? 'moon' : 'sun'} size=${16} />${fmtTimeRange(plan.shiftStart, plan.shiftEnd)}</div>
+    ${active && html`<div class="shift-progress">
+      <div class="row between"><span class="small">${done} of ${total} shifts completed</span><span class="small strong" style="color:var(--primary)">${s.remaining} left</span></div>
+      <${Progress} value=${done} total=${total} />
+    </div>`}
     ${backups.length > 0 && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>Backup nurse: ${backupNote}, while ${getPerson(backups[0].originalNurseId)?.name ?? 'your nurse'} is away.</span></div>`}
     ${pending && html`<div class="alert info small"><${Icon} name="shield-check" size=${18} /><span>Replacement requested. Our care team will contact you shortly.</span></div>`}
+    ${next && html`<button class="next-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
+      <${Icon} name=${toMin(next.end) <= toMin(next.start) ? 'moon' : 'sun'} size=${18} />
+      <span class="grow"><span class="strong">${visitTitle(next, now)}</span><br /><span class="small muted">${fmtTimeRange(next.start, next.end)} · Visit details</span></span>
+      <${Icon} name="chevron-right" size=${18} />
+    </button>`}
     ${active
       ? html`<div class="btn-pair">
-          <button class="btn outline" disabled=${!!pending} onClick=${() => navigate(`/bookings/replace/${plan.id}`)}>${pending ? 'Requested' : 'Replace nurse'}</button>
+          <button class="btn outline" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View plan</button>
           <button class="btn dark" onClick=${() => navigate(`/bookings/extend/${plan.id}`)}>Extend care</button>
         </div>`
-      : html`<button class="btn secondary block" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View care details</button>`}
+      : html`<button class="btn secondary block" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View plan</button>`}
   </article>`;
 }
 

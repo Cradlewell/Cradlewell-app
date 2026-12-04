@@ -9,7 +9,6 @@ import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
 import { buildSeed } from '../src/lib/seed.js';
 import { DEMO_MEET_URL } from '../src/config.js';
-import { datesBetween, dow } from '../src/lib/dates.js';
 
 // --- settings ---------------------------------------------------------------------------
 const ENV_FILE = '.env.local';
@@ -225,8 +224,8 @@ export async function insertPro(conn, p, i) {
 }
 
 // --- seed: the same professionals as the app, plus a few demo families --------------------
-// Other families' nursing and expert bookings match the app's offline sample data exactly
-// (so nurse availability for 7–9 Dec stays as specified), plus home visits this week.
+// Other families' expert bookings match the app's offline sample data exactly.
+// No sample nursing bookings and no nurse leave: every nurse starts out free.
 async function seed(p) {
   console.log('Seeding MySQL with the Cradlewell demo data…');
   let i = 0;
@@ -235,7 +234,6 @@ async function seed(p) {
     for (const l of pro.leave ?? []) await p.query('INSERT INTO leaves (pro_id, from_date, to_date, reason) VALUES (?,?,?,?)', [pro.id, l.from, l.to, l.reason]);
   }
   const app = buildSeed('new');
-  for (const l of app.nurseLeaves) await p.query('INSERT INTO leaves (pro_id, from_date, to_date, reason) VALUES (?,?,?,?)', [l.nurseId, l.from, l.to, l.reason]);
 
   const families = [
     { id: 'CW-C-0101', name: 'Kavitha Rao', area: 'Whitefield', mobile: '9000000101' },
@@ -253,33 +251,6 @@ async function seed(p) {
     };
     await p.query('INSERT INTO customers (id, name, mobile, area, state) VALUES (?,?,?,?,?)', [f.id, f.name, f.mobile, f.area, JSON.stringify(state)]);
   }
-  const addressOf = (cid) => { const f = families.find((x) => x.id === cid); return { id: 'A-1', label: 'Home', line1: 'Sample address (demo)', area: f.area, city: 'Bengaluru' }; };
-
-  // Nursing: [bookingId, customer, nurse, from, to, shiftType, start, end, package, amount, created]
-  const nursing = [
-    ['EXT-1', 'CW-C-0101', 'CW-N-002', '2026-12-07', '2026-12-09', 'day', '09:00', '17:00', 'trial-3', 10000, '2026-11-28'],
-    ['EXT-2', 'CW-C-0105', 'CW-N-003', '2026-12-07', '2026-12-15', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-11-29'],
-    ['EXT-3', 'CW-C-0103', 'CW-N-004', '2026-12-10', '2026-12-12', 'day', '09:00', '17:00', 'trial-3', 10000, '2026-12-01'],
-    ['EXT-4', 'CW-C-0104', 'CW-N-005', '2026-12-14', '2026-12-19', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-12-02'],
-    ['EXT-5', 'CW-C-0106', 'CW-N-007', '2026-11-30', '2026-12-05', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-11-26'],
-    ['EXT-6', 'CW-C-0102', 'CW-N-002', '2026-12-01', '2026-12-03', 'night', '21:00', '06:00', 'trial-3', 10000, '2026-11-27'],
-  ];
-  for (const [id, cid, nurseId, from, to, shiftType, start, end, packageId, amount, created] of nursing) {
-    const dates = datesBetween(from, to).filter((d) => dow(d) !== 0);
-    const label = shiftType === 'night' ? 'Newborn Nursing — Night shift' : 'Newborn Nursing — Day shift';
-    const booking = {
-      id, type: 'nursing', customerId: cid, serviceId: 'newborn-nursing', proId: nurseId, packageId, optionLabel: { 'trial-3': '3-Day Trial', 'weekly-day': 'Weekly Day Care', 'monthly-night': 'Monthly Night Care' }[packageId],
-      sessionsTotal: dates.length, amount, start: from, end: to, dates, shiftType, shiftStart: start, shiftEnd: end, address: addressOf(cid),
-      status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'confirmed', createdAt: created, paymentId: `P-${id}`,
-    };
-    await insertBooking(p, booking);
-    for (const [k, date] of dates.entries()) {
-      await insertSession(p, { id: `${id}-S${k + 1}`, bookingId: id, customerId: cid, proId: nurseId, serviceId: 'newborn-nursing', title: label, date, start, end, mode: 'home', status: 'confirmed', seq: k + 1, of: dates.length });
-      await p.query('INSERT INTO nurse_shifts (nurse_id, date, start, end, shift_type, customer_id, booking_id) VALUES (?,?,?,?,?,?,?)', [nurseId, date, start, end, shiftType, cid, id]);
-    }
-    await insertPayment(p, { id: `P-${id}`, bookingId: id, customerId: cid, amount, method: 'UPI', status: 'paid', date: created, invoiceNo: `INV-${id}` });
-  }
-
   // Online sessions of other families (the app shows these only as "booked" slots).
   const S = (id, cid, proId, serviceId, title, date, start, end, amount, created, status = 'confirmed') => ({ id, cid, proId, serviceId, title, date, start, end, amount, created, status });
   const online = [

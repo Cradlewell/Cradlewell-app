@@ -75,7 +75,7 @@ export function dateConflict(nurse, date, req, ctx) {
 }
 
 // Requirements that do not depend on dates.
-export function eligibilityReasons(nurse, req) {
+function eligibilityReasons(nurse, req) {
   const reasons = [];
   if (!nurse.active) reasons.push('Not currently active');
   if (!nurse.skills.includes('newborn-nursing')) reasons.push('Not qualified for newborn nursing');

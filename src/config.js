@@ -5,7 +5,10 @@ export const DEMO_MODE = true;
 
 export const TIMEZONE = 'Asia/Kolkata';
 
-// Fixed demo clock (IST). Production uses the real current time instead.
+// The app always runs on the real current date and time (IST), read fresh every second.
+// This fixed clock is only for the automated tests: localStorage "cradlewell:clock" = "fixed"
+// in the app, CRADLEWELL_FIXED_CLOCK=1 for the server.
+export const FIXED_CLOCK_KEY = 'cradlewell:clock';
 export const DEMO_CLOCK = { date: '2026-12-03', time: '15:52' };
 
 // Join button becomes active this many minutes before an online session.
@@ -33,6 +36,12 @@ export const SUPPORT = {
 
 // Demo data is stored under its own key, separate from any live customer data.
 export const STORAGE_KEY = 'cradlewell:demo:v4';
+
+// Visit Details > "What's included": what a home nursing shift covers. Edit to match your service.
+export const NURSING_INCLUDES = {
+  day: ['Bathing, cord and skin care', 'Feeding support (breast or bottle) and burping', 'Diaper changes and hygiene', 'Baby massage, settling and naps', 'A short handover at the end of the shift'],
+  night: ['Overnight care of your baby so you can rest', 'Help with night feeds (bottle, or bringing baby to you to breastfeed)', 'Burping, settling and soothing', 'Diaper changes and hygiene', 'A short handover in the morning'],
+};
 
 export const SHIFT_OPTIONS = {
   day: [

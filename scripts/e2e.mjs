@@ -9,15 +9,22 @@ const results = [];
 const check = (name, cond, extra = '') => results.push((cond ? 'PASS  ' : 'FAIL  ') + name + (cond ? '' : `   [${extra}]`));
 const step = async (name, fn) => { try { await fn(); } catch (e) { results.push(`ERROR ${name}: ${e.message}`); } };
 const t = () => p.text();
+// Text of the service tiles only (Book Care also lists every expert with their services).
+const tiles = () => p.evaluate('[...document.querySelectorAll(".tile")].map((x) => x.innerText).join(" | ")');
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const store = (expr) => p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("cradlewell:demo:v4")); return ${expr}; })()`);
-const activeTab = () => p.evaluate('document.querySelector(".seg .active").innerText');
+const activeTab = () => p.evaluate('document.querySelector(".stat-tabs .active .label").textContent');
 const split = (x) => { const [a, b = ''] = x.split('Unavailable for your dates'); return [a, b]; };
 
 await p.goto(BASE);
-await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off")'); // fixed offline demo data
+await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off"); localStorage.setItem("cradlewell:clock", "fixed")'); // fixed offline demo data and clock
+await p.evaluate('sessionStorage.clear(); history.replaceState(null, "", location.pathname)');
 await p.reload();
+await p.hash('/book'); await p.hash('/book/experts/lactation'); await p.hash('/pro/CW-E-002');
+const backOnce = async () => { await p.evaluate('document.querySelector(".topbar .icon-btn").click()'); await sleep(250); return p.evaluate('location.hash'); };
+check('    Back goes one page back each time', (await backOnce()) === '#/book/experts/lactation' && (await backOnce()) === '#/book');
+check('    Phone Back button uses the same steps', (await p.evaluate('window.cradlewellBack()')) && (await sleep(250), await p.evaluate('location.hash')) === '#/home' && (await p.evaluate('window.cradlewellBack()')) === false);
 await p.goto(`${BASE}#/home`);
 check('00 Fresh start: new Home design', (await t()).includes('A little care makes a big difference.'));
 await p.hash('/bookings');
@@ -28,26 +35,88 @@ await p.hash('/home');
 
 await step('home', async () => {
   await p.hash('/home'); const h = await t();
-  check('01 Same Home for every customer (hero, care, experts, nursing, help)', ['Good afternoon, Priya!', 'A little care makes a big difference.', 'Talk to an expert', 'Explore your care options', 'Prepare for motherhood with confidence.', 'Find your nurse', 'Find feeding support', 'Explore wellness care', 'How can we care for you?', 'Pregnancy care', 'Postpartum care', 'Meet your care experts', 'Professional care at home', 'Newborn nursing care', 'View packages', '3-day trial · ₹10,000', "We're always here to help.", 'Contact care team'].every((x) => h.includes(x)) && !h.includes('Upcoming'));
-  check('    Bottom bar has My Bookings tab', (await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map(b => b.innerText.trim()).join("|")')) === 'Home|My Care|My Bookings|Book Care|Profile');
+  check('01 Same Home for every customer (banners, care, help; no experts row)', ['A little care makes a big difference.', 'Talk to an expert', 'Explore your care options', 'Prepare for motherhood with confidence.', 'Find your nurse', 'Find feeding support', 'Explore wellness care', 'How can we care for you?', 'Pregnancy Care', 'Postpartum Care', 'Book a Nurse'].every((x) => h.includes(x)) && !h.includes('Contact care team') && !h.includes('Upcoming') && !h.includes('Professional care at home') && !h.includes('Your care experts'));
+  check('    Bottom bar has My Bookings tab', (await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map(b => b.innerText.trim()).join("|")')) === 'Home|My Bookings|Book Care|Profile');
   await shot('01-home');
-  const ex = await p.evaluate('(() => { const r = document.querySelector(".expert-row"); return { n: r.children.length, scrolls: r.scrollWidth > r.clientWidth, first: r.children[0].innerText.split("\\n")[0] }; })()');
-  check('    Experts row scrolls sideways (all 8 experts, Meera first)', ex.n === 8 && ex.scrolls && ex.first === 'Meera', JSON.stringify(ex));
-  await p.click('Next experts'); await sleep(700);
-  check('    Next arrow scrolls the experts row', (await p.evaluate('document.querySelector(".expert-row").scrollLeft')) > 0);
-  await p.click('Previous experts'); await sleep(700);
-  check('    Previous arrow scrolls back', (await p.evaluate('document.querySelector(".expert-row").scrollLeft')) === 0);
+  const head = await p.evaluate('document.querySelector(".home-bar").innerText.replace(/\\s+/g, " ").trim()');
+  check('    Header: only the customer (PS, Priya) and notifications', head === 'PS Priya' && !h.includes('Good afternoon') && !h.includes('Here for you') && !h.includes('cradlewell'), head);
+  const booked = await store('[...new Set(s.db.bookings.filter((b) => b.type === "consult" && b.status !== "cancelled").map((b) => b.proId))].filter((id) => id !== "CW-E-001").length');
+  check('    No nursing booked: no Nurse visits section', !h.includes('Nurse visits'));
+  // Expert sessions: the next 2 upcoming online sessions, like Nurse visits, with View all.
+  const es = await p.evaluate('document.querySelector(".expert-sessions")?.innerText ?? ""');
+  const esCards = await p.evaluate('[...document.querySelectorAll(".expert-sessions .visit .strong")].map((x) => x.innerText)');
+  const upcoming = await store('s.db.sessions.filter((x) => x.mode === "online" && x.status === "confirmed" && (x.date + x.end) > "2026-12-0315:52").length');
+  check('    Expert sessions: only the next 2, soonest first, with View all', es.includes('Expert sessions') && esCards.length === 2 && esCards[0] === 'Lactation Consultation'
+    && es.includes('Today · 4:00 PM') && es.includes('Join now') && es.includes('In 2 hrs') && es.includes(`View all (${upcoming})`), JSON.stringify({ esCards, es, upcoming }));
+  await p.click('Lactation Consultation', '.expert-sessions .visit'); await sleep(200);
+  check('    Tapping a session opens its details', (await p.evaluate('location.hash')) === '#/appointment/CW-S-1001');
+  await p.hash('/home'); await sleep(200);
+  await p.click('View all', '.expert-sessions button'); await sleep(200);
+  check('    View all opens My Bookings > Upcoming', (await p.evaluate('location.hash')) === '#/bookings' && (await activeTab()).startsWith('Upcoming'));
+  await p.hash('/home'); await sleep(200);
+  // Nurse visits: today (Priya R., under way at the demo time 3:52 PM) and tomorrow (a backup nurse covering for her).
+  const K = 'cradlewell:demo:v4';
+  const visit = (id, date, proId, extra = {}) => ({ id, bookingId: 'CW-B-T1', customerId: 'CW-C-0001', proId, serviceId: 'newborn-nursing', title: 'Newborn Nursing — Day shift', date, start: '09:00', end: '17:00', mode: 'home', status: 'confirmed', seq: 1, of: 2, ...extra });
+  const edit = (fn) => p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("${K}")); (${fn})(s.db); localStorage.setItem("${K}", JSON.stringify(s)); })()`);
+  await edit(`(db) => { db.sessions.push(${JSON.stringify(visit('CW-S-T1', '2026-12-03', 'CW-N-001'))}, ${JSON.stringify(visit('CW-S-T2', '2026-12-04', 'CW-N-002', { coverFor: 'CW-N-001' }))}, ${JSON.stringify(visit('CW-S-T3', '2026-12-05', 'CW-N-001'))}); }`);
+  await p.reload(); await sleep(400); await p.hash('/home'); await sleep(300);
+  const nv = await p.evaluate('document.querySelector(".nurse-visits")?.innerText ?? ""');
+  const names = await p.evaluate('[...document.querySelectorAll(".nurse-visits .visit .strong")].map((x) => x.innerText)');
+  check('    Nurse visits: who is coming today and tomorrow (not later days)', nv.includes('Nurse visits') && names.length === 2 && nv.includes('Today') && nv.includes('Tomorrow') && nv.includes('9:00 AM – 5:00 PM'), JSON.stringify({ names, nv }));
+  check('    Nurse visits: today under way, tomorrow a backup nurse', nv.includes('With you now') && nv.includes('Backup nurse') && nv.includes('Covering for ' + names[0]), nv);
+  await p.click(names[0], '.nurse-visits .visit'); await sleep(200);
+  const vd = await t();
+  const steps = await p.evaluate('[...document.querySelectorAll(".timeline li")].map((li) => li.className + ":" + li.querySelector(".strong").innerText)');
+  check('    Tapping a visit opens Visit Details (today, in progress, shift times, nurse, status)', (await p.evaluate('location.hash')) === '#/visit/CW-S-T1'
+    && ["Today's visit", 'In progress', '9:00 AM – 5:00 PM', '8-hour day shift', 'Your nurse today', 'Priya R.', 'Primary assigned nurse', 'View nurse profile', 'Visit status', "What's included in this visit?"].every((x) => vd.includes(x))
+    && steps.join('|') === 'done:Nurse assigned|done:Shift confirmed|done:Shift started|current:Shift completed', JSON.stringify({ steps, vd: vd.slice(0, 400) }));
+  await p.hash('/home'); await sleep(200);
+  await p.click(names[1], '.nurse-visits .visit'); await sleep(200);
+  const vd2 = await t();
+  check("    Tomorrow's visit: backup nurse, nurse arrives next", (await p.evaluate('location.hash')) === '#/visit/CW-S-T2' && vd2.includes("Tomorrow's visit") && vd2.includes('Confirmed')
+    && vd2.includes('Backup nurse · covering for Priya R.') && vd2.includes('Expected at 9:00 AM') && vd2.includes('Scheduled for tomorrow, 5:00 PM'), vd2.slice(0, 400));
+  await p.click('View nurse profile'); await sleep(200);
+  const vp = await t();
+  check('    View nurse profile: profile only, no View Packages / Book Session', (await p.evaluate('location.hash')) === '#/pro/CW-N-002/visit'
+    && vp.includes('Lakshmi K.') && vp.includes('Experience') && !vp.includes('View Packages') && !vp.includes('Book Session') && !(await p.evaluate('!!document.querySelector(".sticky-cta")')), vp.slice(0, 300));
+  await p.hash('/pro/CW-N-002'); await sleep(200);
+  check('    The same nurse opened elsewhere still has View Packages + Book Session', (await t()).includes('View Packages') && (await t()).includes('Book Session'));
+  await edit(`(db) => { db.sessions = db.sessions.filter((x) => x.id !== 'CW-S-T1' && x.id !== 'CW-S-T2'); }`);
+  await p.reload(); await sleep(400); await p.hash('/home'); await sleep(300);
+  const nv2 = await p.evaluate('document.querySelector(".nurse-visits")?.innerText ?? ""');
+  check('    No visit today or tomorrow: shows the next visit', nv2.includes('No nurse visit today or tomorrow') && nv2.includes('Next visit'), nv2);
+  await edit(`(db) => { db.sessions = db.sessions.filter((x) => x.id !== 'CW-S-T3'); }`);
+  await p.reload(); await sleep(400); await p.hash('/home'); await sleep(300);
+  await p.hash('/experts'); await sleep(200);
+  const listed = await p.evaluate('document.querySelectorAll(".list .list-row").length');
+  check('    View all lists only the booked experts', listed === booked && (await t()).includes('Your care experts'), JSON.stringify({ listed, booked }));
+  await p.hash('/book'); await sleep(200);
+  const all = await p.evaluate('[...document.querySelectorAll(".experts-grid .team-item .n")].map((r) => r.innerText)');
+  const role = await p.evaluate('document.querySelector(".experts-grid .team-item .d")?.innerText ?? ""');
+  check('    Book Care shows every expert as a circle with name and speciality', (await t()).includes('Our care experts') && all.length === 8 && all.includes('Meera S.') && all.includes('Rohan S.') && role.length > 0, JSON.stringify({ all, role }));
+  await p.click('Meera S.', '.experts-grid .team-item'); await sleep(250);
+  check('    Tapping an expert circle opens their profile', /^#\/pro\/CW-E-/.test(await p.evaluate('location.hash')) && (await t()).includes('Meera S.'), await p.evaluate('location.hash'));
+  await p.hash('/book'); await sleep(200);
+  await p.hash('/home');
   const imgs = await p.evaluate('[...document.querySelectorAll("img.photo")].map(i => i.naturalWidth > 0).join(",")');
-  check('    All Home photos load (6 banners, 2 care, 1 nursing)', imgs === Array(9).fill('true').join(','), imgs);
+  check('    All Home photos load (6 banners, 3 care circles)', imgs === Array(9).fill('true').join(','), imgs);
 });
 
 await step('my bookings', async () => {
   await p.hash('/bookings');
-  check('02 My Bookings opens on Upcoming (Upcoming / Completed / Rescheduled)', (await activeTab()).startsWith('Upcoming') && (await p.evaluate('[...document.querySelectorAll(".seg button")].map(b => b.innerText.split(" ")[0].trim()).join("|")')) === 'Upcoming|Completed|Rescheduled');
+  check('02 My Bookings opens on Upcoming (Upcoming / Completed / Rescheduled count tiles)', (await activeTab()).startsWith('Upcoming') && (await p.evaluate('[...document.querySelectorAll(".stat-tabs .label")].map(b => b.textContent.trim()).join("|")')) === 'Upcoming|Completed|Rescheduled');
   const z = await t();
-  const heads = await p.evaluate('[...document.querySelectorAll(".page > .strong.muted.small")].map(e => e.innerText)');
+  const heads = await p.evaluate('[...document.querySelectorAll(".appt .eyebrow")].map(e => e.textContent)');
+  const upCount = await p.evaluate('document.querySelector(".stat-tabs .active .count").textContent');
+  check('    Header, subtitle, support button and the Upcoming count', z.includes('View and manage your care appointments.') && !!(await p.evaluate('document.querySelector("[aria-label=\'Contact the care team\']")')) && upCount === String(heads.length) && z.includes('Upcoming appointments'), JSON.stringify({ upCount, n: heads.length }));
   check('    Upcoming shows expert sessions only (no nurse shifts)', !z.includes('View Nurse Details') && !z.includes('Newborn Nurse'), z.slice(0, 300));
-  check('03 Upcoming lists all sessions still to come (today, tomorrow, later)', z.includes('Meera S.') && z.includes('Kavya M.') && z.includes('Anjali') && heads[0] === 'Thursday, 3 December' && heads.includes('Friday, 4 December') && heads.includes('Saturday, 5 December'), JSON.stringify(heads));
+  check('03 Upcoming lists all sessions still to come, each card dated (3 Dec · Thursday)', z.includes('Meera S.') && z.includes('Kavya M.') && z.includes('Anjali') && heads[0] === '3 Dec · Thursday' && heads.includes('4 Dec · Friday') && heads.includes('5 Dec · Saturday') && z.includes('Online consultation'), JSON.stringify(heads));
+  // Card buttons at 3:52 PM: today's 4:00 PM session can be joined, today's 6:00 PM one shows "Join at 5:50 PM", later ones have none.
+  const btns = await p.evaluate('[...document.querySelectorAll(".appt")].map((c) => [...c.querySelectorAll("button.btn")].map((b) => b.innerText.trim() + (b.disabled ? "(off)" : "")).join("+"))');
+  check('    Cards: Join today (or "Join at …" until it opens), then Reschedule (until 1 hr before) + View details', btns[0] === 'Join session+View details' && btns[1] === 'Join at 5:50 PM(off)+Reschedule+View details' && btns.slice(2).every((b) => b === 'Reschedule+View details'), JSON.stringify(btns));
+  await p.click('Need help with your booking?'); await sleep(200);
+  check('    "Need help with your booking?" opens Help', (await p.evaluate('location.hash')) === '#/profile/help');
+  await p.hash('/bookings'); await sleep(200);
   await shot('02-bookings-upcoming');
   await p.click('Completed'); const c = await t();
   check('    Completed tab lists finished sessions', c.includes('Lactation Consultation') && c.includes('Mental Wellness Consultation') && !c.includes('Anjali'));
@@ -61,11 +130,12 @@ await step('my bookings', async () => {
   await shot('04-profile-expert');
 });
 
-await step('my care', async () => {
+await step('my care removed', async () => {
+  check('05 No My Care tab in the menu', !(await p.evaluate('document.querySelector(".bottom-nav").innerText')).includes('My Care'));
   await p.hash('/care'); const x = await t();
-  check('05 My Care shows associated team only', ['Ananya', 'Meera', 'Kavya', 'Neha', 'Divya', 'Anjali'].every((n) => x.includes(n)) && !x.includes('Rohan') && !x.includes('Pooja'));
-  check('    Care plan progress shown', x.includes('1 of 4 sessions completed'));
-  await shot('05-my-care');
+  check('    Old My Care link opens My Bookings', x.includes('My Bookings') && x.includes('Upcoming appointments') && !x.includes('My Care Team'));
+  await p.click('Contact the care team'); await sleep(200);
+  check('    Support button opens Help', (await p.evaluate('location.hash')) === '#/profile/help');
 });
 
 await step('book care single page', async () => {
@@ -73,20 +143,20 @@ await step('book care single page', async () => {
   check('06 Book Care shows Pregnancy & Postpartum buttons', await p.evaluate('[...document.querySelectorAll(".type-toggle button")].map(b => b.innerText.trim()).join("|")') === 'Pregnancy|Postpartum');
   check('    Nothing preselected, no services until selected', !(await p.evaluate('!!document.querySelector(".type-toggle .active")')) && !x.includes('Available services'));
   await p.click('Postpartum', '.type-toggle button');
-  check('    Postpartum: no services until baby age chosen', !(await t()).includes('Available services'));
+  check('    Postpartum: 0–7 days selected by default, services shown', (await p.evaluate('document.querySelector(".achip.selected")?.innerText.trim()')) === '0–7 days' && (await t()).includes('Available services'));
   await p.click('15–30 days', 'button.achip');
   check('    Services shown on same page after selecting', (await t()).includes('Available services') && (await t()).includes('Lactation'));
   await shot('06-book-start');
   await p.click('Pregnancy', '.type-toggle button');
   check('    Switch asks the month question', (await t()).includes('Which month of pregnancy are you in?'));
-  check('    Months 3–9 only, month 4 selected by default', (await p.evaluate('[...document.querySelectorAll(".mchip")].map(b => b.innerText).join(",")')) === '3,4,5,6,7,8,9' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText')) === '4');
+  check('    Months 3–9 only, month 3 selected by default', (await p.evaluate('[...document.querySelectorAll(".mchip")].map(b => b.innerText).join(",")')) === '3,4,5,6,7,8,9' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText')) === '3');
   check('    Later pregnancy services listed with start month', (await t()).includes('Later in your pregnancy') && (await t()).includes('From month 7'));
   await p.click('Month 4', 'button.mchip');
-  const m4 = await t();
+  const m4 = await tiles();
   check('07 Month 4 shows Garbha Samskar (same page)', m4.includes('Garbha Samskar') && (await p.evaluate('location.hash')) === '#/book');
   await shot('07-catalogue-month4');
   await p.click('Month 5', 'button.mchip');
-  const m5 = await t();
+  const m5 = await tiles();
   check('08 Month 5 hides Garbha Samskar', !m5.includes('Garbha Samskar') && m5.includes('Physiotherapy'));
   await p.click('Postpartum', '.type-toggle button');
   check('    Switching back restores baby age', await p.evaluate('document.querySelector(".achip.selected")?.innerText') === '15–30 days');
@@ -96,8 +166,8 @@ await step('book care single page', async () => {
 
 await step('postpartum ages', async () => {
   await p.click('Postpartum', '.type-toggle button');
-  await p.click('15–30 days', 'button.achip'); const a = await t();
-  await p.click('6–12 months', 'button.achip'); const b = await t();
+  await p.click('15–30 days', 'button.achip'); const a = await tiles();
+  await p.click('6–12 months', 'button.achip'); const b = await tiles();
   check('09 Baby age changes eligible services', !a.includes('Starting Solids') && b.includes('Starting Solids') && b.includes('Yoga') && !a.includes('Yoga'));
   await p.click('Baby is still in hospital', 'button.achip');
   await p.click('Newborn Nursing', 'button.tile');
@@ -117,9 +187,9 @@ await step('nursing booking', async () => {
   await p.click('Use suggested end date');
   await p.click('Find Available Nurses');
   const [avail, unav] = split(await t());
-  check('11 7–9 Dec available: Priya, Reshma, Asha, Suma', ['Priya R.', 'Reshma S.', 'Asha V.', 'Suma P.'].every((n) => avail.includes(n)) && !avail.includes('Lakshmi'));
-  check('12 Unavailable (below): Lakshmi, Sneha, Deepa', ['Lakshmi K.', 'Sneha M.', 'Deepa N.'].every((n) => unav.includes(n)));
-  check('13 Next full-package availability shown', unav.includes('10–12 December'));
+  const ALL_NURSES = ['Priya R.', 'Lakshmi K.', 'Sneha M.', 'Reshma S.', 'Asha V.', 'Deepa N.', 'Suma P.'];
+  check('11 7–9 Dec: every nurse is available (no sample bookings or leave)', ALL_NURSES.every((n) => avail.includes(n)), avail.slice(0, 300));
+  check('12 Nobody listed as unavailable', unav === '' || !ALL_NURSES.some((n) => unav.includes(n)), unav.slice(0, 200));
   await shot('11-nurse-availability');
   await p.click('Select Nurse');
   const r = await t();
@@ -129,9 +199,9 @@ await step('nursing booking', async () => {
   const c = await t();
   check('19 Simulated payment creates booking', c.includes('Booking Confirmed!') && c.includes('CW-B-'));
   await shot('20-confirmed');
-  await p.click('View My Care Team');
+  await p.click('View My Bookings');
   const mc = await t();
-  check('21 Booked nurse appears in My Care', mc.includes('Priya') && mc.includes('3-Day Trial'));
+  check('21 Booked nurse appears in My Bookings > Active nursing package', mc.includes('Active nursing package') && mc.includes('Priya') && mc.includes('3-DAY TRIAL') && (await activeTab()) === 'Upcoming');
   const planId = await store('s.db.bookings.filter((b) => b.type === "nursing").slice(-1)[0].id');
   await p.hash('/care/plan/' + planId); const cd = await t();
   check('    Care details: one From → To card with day + date', cd.includes('Service dates') && cd.includes('7 Dec 2026') && cd.includes('Monday') && cd.includes('9 Dec 2026') && cd.includes('Wednesday') && cd.includes('3 service days') && !cd.includes('Day 1'), cd.slice(0, 400));
@@ -142,21 +212,24 @@ await step('availability after booking', async () => {
   await p.hash('/book/nursing'); await p.click('3-Day Trial'); await p.click('Find Available Nurses');
   const [a1, u1] = split(await t());
   check('14 Booking blocks Priya for 7–9 Dec immediately', !a1.includes('Priya R.') && u1.includes('Priya R.'));
+  check('13 Next full-package availability shown for Priya', u1.includes('10–12 December'), u1.slice(0, 300));
+  check('    Every other nurse still available 7–9 Dec', ['Lakshmi K.', 'Sneha M.', 'Reshma S.', 'Asha V.', 'Deepa N.', 'Suma P.'].every((n) => a1.includes(n)));
   await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-10'); await p.click('Find Available Nurses');
   const [a2] = split(await t());
   check('15 Priya still available 10–12 Dec', a2.includes('Priya R.') && a2.includes('Lakshmi K.'));
   await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-08'); await p.click('Find Available Nurses');
   const [a3] = split(await t());
-  check('16 Overlapping 8–10 Dec prevented (Priya, Lakshmi)', !a3.includes('Priya R.') && !a3.includes('Lakshmi K.'));
+  check('16 Overlapping 8–10 Dec prevented for Priya (others free)', !a3.includes('Priya R.') && a3.includes('Lakshmi K.'));
   await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-13');
   check('17 Sunday start rejected', (await t()).includes('Sunday'));
   await p.setInput('#start', '2026-12-07');
   await p.hash('/pro/CW-N-001');
-  const booked = await p.evaluate('[...document.querySelectorAll(".cal-grid .cal-day.booked")].map(e => e.innerText).join(",")');
-  check('    Nurse calendar shows 7,8,9 booked', booked === '7,8,9', booked);
+const np = await t();
+  check('    Nurse profile: no title, Experience / Qualifications / Languages, no calendar', (await p.evaluate('document.querySelector(".topbar h1").innerText.trim()')) === '' && np.indexOf('Experience') < np.indexOf('Qualifications') && np.indexOf('Qualifications') < np.indexOf('Languages') && !/Certifications|Specialisations|Sample profile|Fictional|Availability/.test(np) && !(await p.evaluate('!!document.querySelector(".cal-grid")')));
+  check('    Nurse profile: only View Packages + Book Session', (await p.evaluate('[...document.querySelectorAll(".sticky-cta button")].map(b => b.innerText.trim()).join("|")')) === 'View Packages|Book Session');
   await shot('17-nurse-profile');
-  await p.hash('/pro/CW-N-006');
-  check('    Deepa calendar: leave greyed', await p.evaluate('document.querySelectorAll(".cal-grid .cal-day.available").length === 0'));
+  await p.hash('/pro/CW-E-002'); const ep = await t();
+  check('    Expert profile: no consultation or dates cards, only View Packages + Book Session', !/Demonstration prices|Available dates|Working days|Certifications|Specialisations/.test(ep) && ep.includes('Experience') && (await p.evaluate('[...document.querySelectorAll(".sticky-cta button")].map(b => b.innerText.trim()).join("|")')) === 'View Packages|Book Session');
 });
 
 await step('consult booking', async () => {
@@ -197,6 +270,17 @@ await step('payments', async () => {
   check('22 Receipts appear in Profile', x.includes('3-Day Trial') && x.includes('₹10,000'));
   await p.click('3-Day Trial');
   check('    Receipt page', (await t()).includes('Demo receipt'));
+  // Browser: only the receipt is printed, from a hidden frame.
+  await p.evaluate(`window.__printed = null; const ac = document.body.appendChild.bind(document.body);
+    document.body.appendChild = (el) => { const r = ac(el); if (el.tagName === 'IFRAME') el.contentWindow.print = () => { window.__printed = el.contentDocument.body.innerText; }; return r; }`);
+  await p.click('Print / save as PDF'); await sleep(400);
+  const printed = (await p.evaluate('window.__printed')) ?? '';
+  check('    Print / save as PDF prints the receipt only', printed.includes('Payment receipt') && printed.includes('Invoice no.') && printed.includes('₹10,000') && !printed.includes('My Bookings'), printed.slice(0, 200));
+  // Phone (Expo Go): the receipt is handed to the app, which opens the phone's print screen.
+  await p.evaluate('window.__msg = null; window.ReactNativeWebView = { postMessage: (m) => { window.__msg = JSON.parse(m); } }');
+  await p.click('Print / save as PDF'); await sleep(200);
+  check('    On the phone the receipt goes to the native print screen', await p.evaluate('!!window.__msg && window.__msg.type === "print" && window.__msg.html.includes("Invoice no.")'));
+  await p.evaluate('delete window.ReactNativeWebView');
 });
 
 await step('failed payment', async () => {
@@ -212,8 +296,15 @@ await step('failed payment', async () => {
 await step('nursing in my bookings', async () => {
   const cards = () => p.evaluate('document.querySelectorAll(".care-card-n").length');
   await p.hash('/bookings'); const b = await t();
-  check('35 My Bookings shows one Newborn Nursing card (not one per day)', (await cards()) === 1 && ['Newborn Nursing', 'Priya R.', 'Assigned nurse', '9 December 2026', '3 days', 'Replace nurse', 'Extend care'].every((x) => b.includes(x)), b.slice(0, 400));
+  check('35 My Bookings > Upcoming: one Active nursing package card (not one per day), then appointments', (await activeTab()) === 'Upcoming' && (await cards()) === 1
+    && ['Active nursing package', '3-DAY TRIAL', 'Starts 7 Dec', 'Priya R.', 'Newborn Care Nurse', '7 Dec – 9 Dec 2026', '9:00 AM – 5:00 PM', '0 of 3 shifts completed', '3 left', 'View plan', 'Extend care', 'Upcoming appointments', 'Lactation Consultation'].every((x) => b.includes(x)), b.slice(0, 500));
   await shot('35-bookings-nursing');
+  const nv = await p.evaluate('document.querySelector(".care-card-n .next-visit")?.innerText ?? ""');
+  check('    Package card shows the next visit (Mon, 7 Dec) and opens Visit Details', nv.includes('Visit on Mon, 7 Dec') && nv.includes('9:00 AM – 5:00 PM'), nv);
+  await p.click('Visit on Mon, 7 Dec', '.next-visit'); await sleep(200);
+  const vx = await t();
+  check('    ...with shift 1 of 3, the care address and the plan', (await p.evaluate('location.hash')).startsWith('#/visit/') && vx.includes('Shift 1 of 3') && vx.includes('Care location') && vx.includes('Whitefield') && vx.includes('3-Day Trial') && vx.includes('View complete care plan'), vx.slice(0, 500));
+  await p.hash('/bookings'); await sleep(200);
   await p.click('Extend care');
   const e = await t();
   check('36 Extend care: step 1 with current nurse and 4 options', e.includes('Extend your care') && e.toLowerCase().includes('your current nurse') && ['3 additional days', '1 week', '2 weeks', '1 month'].every((x) => e.includes(x)) && e.includes('₹50,000'));
@@ -233,7 +324,9 @@ await step('nursing in my bookings', async () => {
   check('    Extension paid', (await t()).includes('Booking Confirmed!'));
   await p.click('View My Bookings');
   const b2 = await t();
-  check('38 Same card now shows extended care (ends 12 December, 6 days left)', (await cards()) === 1 && b2.includes('12 December 2026') && b2.includes('6 days') && b2.includes('+ extension'), b2.slice(0, 400));
+  check('38 Same card now shows extended care (7–12 Dec, 6 left)', (await cards()) === 1 && b2.includes('7 Dec – 12 Dec 2026') && b2.includes('0 of 6 shifts completed') && b2.includes('3-DAY TRIAL + EXTENSION'), b2.slice(0, 400));
+  await p.click('View plan', '.care-card-n button'); await sleep(200);
+  check('    View plan opens the care details with Replace nurse', (await p.evaluate('location.hash')).startsWith('#/care/plan/') && (await t()).includes('Service dates') && (await t()).includes('Replace nurse'));
   await p.click('Replace nurse');
   check('39 Replace: Submit disabled until a reason is chosen', await p.evaluate('[...document.querySelectorAll("button")].find(b => b.innerText.trim() === "Submit request").disabled'));
   await p.click('Punctuality or attendance');
@@ -241,12 +334,23 @@ await step('nursing in my bookings', async () => {
   await p.click('Submit request');
   check('    Request received', (await t()).includes('Request received'));
   await p.click('Back to My Bookings');
-  check('    Card shows the replacement request', (await t()).includes('Replacement requested') && (await t()).includes('Requested'));
+  check('    Card shows the replacement request', (await p.evaluate('location.hash')) === '#/bookings' && (await t()).includes('Replacement requested'));
+  // A nursing plan that has ended: shown under Completed, not Upcoming.
+  const ended = { id: 'CW-B-T9', type: 'nursing', customerId: 'CW-C-0001', serviceId: 'newborn-nursing', proId: 'CW-N-004', packageId: 'trial-3', optionLabel: '3-Day Trial', sessionsTotal: 3, amount: 10000, start: '2026-11-23', end: '2026-11-25', dates: ['2026-11-23', '2026-11-24', '2026-11-25'], shiftType: 'day', shiftStart: '09:00', shiftEnd: '17:00', status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'confirmed', createdAt: '2026-11-20' };
+  await p.evaluate(`(() => { const k = "cradlewell:demo:v4"; const s = JSON.parse(localStorage.getItem(k)); s.db.bookings.push(${JSON.stringify(ended)}); localStorage.setItem(k, JSON.stringify(s)); })()`);
+  await p.reload(); await p.hash('/bookings'); await sleep(300);
+  check('    Upcoming: only the active nursing package', (await cards()) === 1);
+  await p.click('Completed', '[role=tab]'); await sleep(200);
+  const done = await t();
+  check('    Completed shows the ended nursing plan', (await cards()) === 1 && done.includes('Nursing packages') && done.includes('3-DAY TRIAL') && done.includes('Completed') && done.includes('View plan') && !done.includes('Extend care'), done.slice(0, 300));
+  await p.click('Upcoming', '[role=tab]');
+  await p.evaluate(`(() => { const k = "cradlewell:demo:v4"; const s = JSON.parse(localStorage.getItem(k)); s.db.bookings = s.db.bookings.filter((b) => b.id !== 'CW-B-T9'); localStorage.setItem(k, JSON.stringify(s)); })()`);
+  await p.reload();
 });
 
 await step('persistence', async () => {
-  await p.hash('/care'); await p.reload();
-  check('23 Bookings persist after reload', (await t()).includes('3-Day Trial'));
+  await p.hash('/bookings'); await p.reload();
+  check('23 Bookings persist after reload', (await t()).includes('3-DAY TRIAL'));
   await p.hash('/bookings');
   check('    My Bookings opens on Upcoming after reload', (await activeTab()).startsWith('Upcoming'));
 });
@@ -262,13 +366,21 @@ await step('back navigation', async () => {
 
 await step('join window', async () => {
   await p.hash('/profile'); await p.click('3:45 PM'); await p.hash('/appointment/CW-S-1001');
-  check('    Join disabled before window ("Join at 3:50 PM")', (await t()).includes('Join at 3:50 PM'));
+  check('    Before window: just "Join session" (disabled, no time) + Reschedule', await p.evaluate('(() => { const b = [...document.querySelectorAll(".btn-pair > *")]; return b.length === 2 && b[0].innerText.trim() === "Join session" && b[0].disabled && b[1].innerText.includes("Reschedule"); })()') && !(await t()).includes('Join at'));
   await p.hash('/profile'); await p.click('3:52 PM'); await p.hash('/bookings');
   check('    Join active within 10 min (card: Join + View details)', (await t()).includes('Join session') && (await t()).includes('View details'));
   check('29 Meet test link labelled', (await t()).includes('Demo test link'));
   await p.hash('/appointment/CW-S-1001');
   check('    Details: Join and Reschedule side by side', await p.evaluate('(() => { const b = [...document.querySelectorAll(".btn-pair > *")].map(e => e.innerText.trim()); return b.length === 2 && b[0].includes("Join session") && b[1].includes("Reschedule"); })()'));
   await shot('29-details-join-reschedule');
+  await p.click('Join session', '.btn-pair button'); await sleep(200);
+  check('    Join opens the meeting inside the app (with Close)', (await p.evaluate('location.hash')) === '#/appointment/CW-S-1001/join' && (await p.evaluate('!!document.querySelector(".meeting iframe")')));
+  await p.click('Close', '.meeting-bar button'); await sleep(150);
+  check('    Close returns to the appointment', (await p.evaluate('location.hash')) === '#/appointment/CW-S-1001');
+  await p.evaluate('window.__msgs = []; window.ReactNativeWebView = { postMessage: (m) => window.__msgs.push(JSON.parse(m)) }');
+  await p.click('Join session', '.btn-pair button');
+  check('    Phone app: Join asks the app to open the meeting in its own view', await p.evaluate('window.__msgs[0]?.type === "open" && /^https:/.test(window.__msgs[0]?.url) && window.__msgs[0]?.back === "/appointment/CW-S-1001"'));
+  await p.evaluate('delete window.ReactNativeWebView');
   await p.hash('/profile'); await p.click('7:00 PM'); await p.hash('/appointment/CW-S-1001');
   check('    Completed after end time', (await t()).includes('Completed'));
   await p.hash('/profile'); await p.click('3:52 PM');
@@ -289,8 +401,11 @@ await step('reschedule', async () => {
   const picked = await p.evaluate('(() => { const b = document.querySelector("button.slot:not([disabled])"); b.click(); return b.innerText; })()'); await sleep(200);
   await shot('31-reschedule');
   await p.evaluate('document.querySelector(".sticky-cta .btn.primary").click()'); await sleep(300);
+  const rc = await t();
+  check('32 Reschedule Confirmed! card: new time and original', rc.includes('Reschedule Confirmed!') && rc.includes('Originally') && rc.includes(picked) && rc.includes('View My Bookings'), rc.slice(0, 300));
+  await p.click('View Appointment'); await sleep(200);
   const d = await t();
-  check('32 Rescheduled: details show new time and original', d.includes('Originally') && d.includes('Mon, 7 Dec 2026 · 3:00 PM') && d.includes(picked), picked);
+  check('    Details show new time and original', d.includes('Originally') && d.includes('Mon, 7 Dec 2026 · 3:00 PM') && d.includes(picked), picked);
   await p.hash('/bookings'); await p.click('Rescheduled');
   check('    Appears under Rescheduled', (await t()).includes('Divya K.') && (await t()).includes('Moved from Mon, 7 Dec 2026 · 3:00 PM'));
   await p.click('Upcoming');
@@ -307,13 +422,25 @@ await step('reset + new customer', async () => {
   await p.hash('/profile'); await shot('21-profile');
   await p.click('Reset Demo Data (no sessions)'); await sleep(300);
   await p.hash('/home'); const x = await t();
-  check('25 New customer sees the same Home', x.includes('Good afternoon, Priya!') && x.includes('A little care makes a big difference.') && x.includes('Meet your care experts'));
-  await p.click('Pregnancy care', 'button.care-card');
-  check('    Pregnancy care opens Book Care with month 4', (await p.evaluate('location.hash')) === '#/book' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText.trim()')) === '4');
+  check('25 New customer: same Home, no experts or sessions until one is booked', x.includes('Priya') && !x.includes('Expert sessions') && x.includes('A little care makes a big difference.') && !x.includes('Your care experts') && !x.includes('Meet your care experts'));
+  await p.hash('/experts'); await sleep(200);
+  check('    New customer: experts page says none booked yet', (await t()).includes('No experts booked yet.'));
+  await p.hash('/home');
+  await p.click('Pregnancy Care', 'button.care-circle');
+  check('    Pregnancy care opens Book Care with month 3', (await p.evaluate('location.hash')) === '#/book' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText.trim()')) === '3');
+  const pg = await t();
+  check('    Pregnancy care: pregnancy only (no switch, no postpartum services or experts)', pg.includes('Pregnancy Care') && !(await p.evaluate('!!document.querySelector(".type-toggle")')) && !/postpartum|postnatal|baby is|infant massage/i.test(pg) && pg.includes('Garbha Samskar'), pg.slice(0, 400));
+  await p.hash('/home'); await p.click('Postpartum Care', 'button.care-circle'); await sleep(200);
+  const pp = await t();
+  check('    Postpartum care: 0–7 days selected by default', (await p.evaluate('document.querySelector(".achip.selected")?.innerText.trim()')) === '0–7 days');
+  check('    Postpartum care: postpartum only (no switch, no pregnancy services or experts)', pp.includes('Postpartum Care') && !(await p.evaluate('!!document.querySelector(".type-toggle")')) && !/pregnan|garbha|birth prep/i.test(pp), pp.slice(0, 400));
+  await p.click('Book Care', '.bottom-nav button'); await sleep(200);
+  check('    Book Care tab still offers both stages', (await p.evaluate('[...document.querySelectorAll(".type-toggle button")].map(b => b.innerText.trim()).join("|")')) === 'Pregnancy|Postpartum');
+  await p.hash('/home'); await p.click('Book a Nurse', 'button.care-circle');
+  check('    Book a Nurse opens the nursing packages', (await p.evaluate('location.hash')) === '#/book/nursing');
   await p.hash('/bookings');
-  check('    New customer: no bookings yet', (await t()).includes('No upcoming sessions.'));
-  await p.hash('/care'); const c = await t();
-  check('    New customer: coordinator + Book Care', c.includes('Ananya') && !c.includes('Meera') && c.includes('Book Care'));
+  const nb = await t();
+  check('    New customer: no bookings yet (counts 0, Book Care button)', nb.includes('No upcoming sessions.') && nb.includes('Book Care') && (await p.evaluate('[...document.querySelectorAll(".stat-tabs .count")].map(e => e.textContent).join("|")')) === '0|0|0');
   await p.hash('/home'); await p.click('Talk to an expert'); await sleep(200);
   await p.click('Friday, 4 December', 'button.datechip');
   await p.evaluate('document.querySelector("button.slot:not([disabled])").click()'); await sleep(100);
@@ -324,15 +451,15 @@ await step('reset + new customer', async () => {
   await p.click('Confirm free consultation'); await sleep(1500);
   check('    Free consultation confirmed', (await t()).includes('Booking Confirmed!'));
   await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Load sample bookings'); await sleep(300);
-  await p.hash('/care');
-  check('30 Sample bookings restore demo data', (await t()).includes('Meera') && !(await t()).includes('3-Day Trial'));
+  await p.hash('/bookings');
+  check('30 Sample bookings restore demo data', (await t()).includes('Meera') && !(await t()).includes('3-DAY TRIAL'));
 });
 
 await step('images', async () => {
   await p.hash('/home'); await sleep(500);
   const brokenHome = await p.evaluate('[...document.images].filter(i => i.complete && i.naturalWidth === 0).length');
   check('    Home: no broken images (missing photos show a placeholder)', brokenHome === 0, brokenHome);
-  await p.hash('/care'); await sleep(500);
+  await p.hash('/bookings'); await sleep(500);
   const broken = await p.evaluate('[...document.images].filter(i => i.complete && i.naturalWidth === 0).length');
   check('26 No broken images (initials fallback)', broken === 0, broken);
 });
@@ -351,6 +478,34 @@ await step('320px', async () => {
   await p.hash('/home'); await shot('320-home');
   const small = await p.evaluate('[...document.querySelectorAll("main button, main a, nav button")].filter(e => e.offsetParent && e.getBoundingClientRect().height < 44).map(e => (e.innerText || e.getAttribute("aria-label") || "").slice(0, 24))');
   check('    Touch targets >= 44px on Home', small.length === 0, JSON.stringify(small));
+});
+
+await step('landscape and desktop', async () => {
+  const navSide = () => p.evaluate('(() => { const r = document.querySelector(".bottom-nav").getBoundingClientRect(); return r.left === 0 && r.top === 0 && r.height >= innerHeight - 1 && r.width < innerWidth / 3; })()');
+  const cols = (sel) => p.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(sel)})).gridTemplateColumns.split(' ').length`);
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+  await p.hash('/home'); await sleep(200);
+  check('    Phone sideways: menu moves to a slim side rail', await navSide());
+  for (const h of ['/home', '/bookings', '/pro/CW-E-002', '/book/experts/lactation', '/book/nursing']) {
+    await p.hash(h);
+    check(`    Phone sideways: no horizontal overflow ${h}`, !(await p.evaluate('document.documentElement.scrollWidth > window.innerWidth')));
+  }
+  await p.hash('/pro/CW-E-002'); check('    Phone sideways: profile cards side by side', (await cols('.info-grid')) === 2);
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await p.hash('/bookings'); await sleep(200);
+  check('    Desktop: sidebar menu and bookings two per row', (await navSide()) && (await cols('.card-grid')) === 2);
+  await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+});
+
+await step('real clock', async () => {
+  // Without the test pin the app reads today's real IST date and time, and hides the clock controls.
+  const today = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' }).formatToParts(new Date());
+  const day = today.find((x) => x.type === 'day').value, month = today.find((x) => x.type === 'month').value;
+  await p.evaluate('localStorage.removeItem("cradlewell:clock")');
+  await p.hash('/profile'); await sleep(1200);
+  const txt = await t();
+  check('    Real clock: Profile shows today\'s date and no clock buttons', txt.includes('Current date and time') && txt.includes(`${day} ${month}`) && !txt.includes('+ 10 min'));
+  await p.evaluate('localStorage.setItem("cradlewell:clock", "fixed")');
 });
 
 console.log(results.join('\n'));

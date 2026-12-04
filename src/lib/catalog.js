@@ -9,11 +9,11 @@ import { DEMO_MODE } from '../config.js';
 export { services, rules, professionals, nurses };
 
 export const babyAges = rules.babyAges;
-export const babyAgeLabel = (id) => babyAges.find((a) => a.id === id)?.label ?? id;
+const babyAgeLabel = (id) => babyAges.find((a) => a.id === id)?.label ?? id;
 
 // Team members removed in the dashboard: kept only by name for families' booking history.
 const removed = new Map();
-export const formerMember = (id, name = 'Former team member', designation = '') => ({
+const formerMember = (id, name = 'Former team member', designation = '') => ({
   id, name, designation, role: 'removed', removed: true, sample: false, active: false, photo: '', qualification: '', experience: 0,
   languages: [], specialisations: [], education: [], certifications: [], about: '', services: [], skills: [], shiftTypes: [], weeklyOff: [0],
   schedule: { workDays: [], slots: [] }, leave: [],

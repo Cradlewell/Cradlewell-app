@@ -28,7 +28,7 @@ export function coverNeeds(shifts, leaves, today) {
 }
 
 // Availability request for covering some shifts of one booking.
-export const coverRequest = (shifts) => {
+const coverRequest = (shifts) => {
   const first = shifts[0];
   const dates = shifts.map((s) => s.date).sort();
   return { dates, start: dates[0], end: dates[dates.length - 1], shiftType: first.shiftType, shiftStart: first.start, shiftEnd: first.end };

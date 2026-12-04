@@ -1,7 +1,7 @@
 // Admin dashboard walkthrough in headless Chrome, against a running server with MySQL.
 // It changes data, so it only runs against a separate test server and test database, never the real one:
 //   npm run db                                                  (terminal 1)
-//   MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs    (terminal 2)
+//   CRADLEWELL_FIXED_CLOCK=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs    (terminal 2)
 //   BASE=http://localhost:5198 npm run test:admin               (terminal 3)
 // Afterwards: MYSQL_DATABASE=cradlewell_test npm run db:reset
 import { readFileSync } from 'node:fs';

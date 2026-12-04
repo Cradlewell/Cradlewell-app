@@ -45,4 +45,8 @@ async function call(base, path, init) {
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
 export const fetchVersion = (base) => call(base, '/version').then((r) => r.version);
+// Experts with a Cal.com link: real free times, and booking / moving a session on Cal.com (through the server).
+export const calSlots = (base, pro, start, end) => call(base, `/app/cal/slots?${new URLSearchParams({ pro, start, end })}`).then((r) => r.slots);
+export const calBook = (base, body) => call(base, '/app/cal/book', { method: 'POST', body: JSON.stringify(body) });
+export const calReschedule = (base, body) => call(base, '/app/cal/reschedule', { method: 'POST', body: JSON.stringify(body) });
 export const pushState = (base, db, baseVersion, force) => call(base, '/app/state', { method: 'PUT', body: JSON.stringify({ db, baseVersion, force }) });

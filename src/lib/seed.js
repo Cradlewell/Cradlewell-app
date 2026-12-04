@@ -1,13 +1,12 @@
 // Fixed demonstration dataset. Always the same, never generated randomly.
 // Stored under its own key, separate from any live customer data.
 import { DEMO_CLOCK, DEMO_MEET_URL } from '../config.js';
-import { datesBetween, dow } from './dates.js';
 
 const customer = {
   id: 'CW-C-0001',
   name: 'Priya Sharma',
   mobile: '9000000001',
-  email: 'priya@example.com',
+  email: 'cmallikarjuna2005@gmail.com', // temporary: a real inbox so Cal.com confirmation emails can be tested
   location: 'Whitefield, Bengaluru',
   careStage: { type: 'postpartum', age: '15-30d' },
 };
@@ -22,19 +21,9 @@ const family = [
 ];
 
 // Other customers' bookings: only dates/times are kept, never names or addresses.
-const dayShift = (nurseId, from, to, ref) =>
-  datesBetween(from, to).filter((d) => dow(d) !== 0).map((date) => ({
-    nurseId, date, start: '09:00', end: '17:00', shiftType: 'day', customerId: 'other', bookingId: ref,
-  }));
-
-const externalNurseShifts = [
-  ...dayShift('CW-N-002', '2026-12-07', '2026-12-09', 'EXT-1'),
-  ...dayShift('CW-N-003', '2026-12-07', '2026-12-15', 'EXT-2'),
-  ...dayShift('CW-N-004', '2026-12-10', '2026-12-12', 'EXT-3'),
-  ...dayShift('CW-N-005', '2026-12-14', '2026-12-19', 'EXT-4'),
-];
-
-const nurseLeaves = [{ nurseId: 'CW-N-006', from: '2026-12-03', to: '2026-12-31', reason: 'Leave' }];
+// Every nurse is free in the sample data: no other families' nursing bookings and no nurse leave.
+const externalNurseShifts = [];
+const nurseLeaves = [];
 
 const externalExpertSlots = [
   { proId: 'CW-E-002', date: '2026-12-05', time: '10:00', duration: 45 },
