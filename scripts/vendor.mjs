@@ -23,6 +23,7 @@ const ICONS = [
   'activity', 'apple', 'music', 'book-open', 'book-heart', 'stethoscope', 'hand', 'utensils', 'message-circle-heart',
   'check', 'heart-handshake', 'history',
   'bell-ring', 'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'flask-conical', 'headset', 'calendar-check', 'calendar-days',
+  'moon-star', 'repeat',
 ];
 const nodes = JSON.parse(readFileSync('node_modules/lucide-static/icon-nodes.json', 'utf8'));
 const picked = {};

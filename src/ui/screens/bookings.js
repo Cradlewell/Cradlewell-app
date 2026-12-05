@@ -1,35 +1,39 @@
-// My Bookings tab (Upcoming / Completed / Rescheduled online consultations) and the reschedule screen.
-// Home nursing shows as one card per plan (not one per day), with View plan and Extend care.
+// My Bookings tab: Upcoming / Completed / Rescheduled, All / Nursing / Experts. Ongoing care (nursing plans,
+// pregnancy packages) first, then the online appointments as a list. New customers see a welcome instead.
 import { html, useState, Icon, navigate, replace } from '../core.js';
 import { useStore } from '../../store.js';
-import { AppointmentCard, Empty, TopBar, ProLine, DateStrip, Avatar, Progress } from '../components.js';
-import { fmtDate, fmtTime, fmtTimeRange, toMin } from '../../lib/dates.js';
-import { getPerson, getService, bookingTitle } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary, packageProgress } from '../../lib/bookings.js';
+import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
+import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
+import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
+import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, yogaToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { useCalSlots, calDayStatus, rescheduleOnCal } from '../cal.js';
 
-// The selected tab is kept while moving around the app.
+// The selected tab and filter are kept while moving around the app.
 let bookingsTab = 'upcoming';
-export const setBookingsTab = (t) => { bookingsTab = t; };
+let bookingsFilter = 'all';
+export const setBookingsTab = (t, filter) => { bookingsTab = t; if (filter) bookingsFilter = filter; };
 
-// Tabs shown as count tiles: [id, label, icon, section title].
+// [id, label, list title]
 const TABS = [
-  ['upcoming', 'Upcoming', 'calendar-clock', 'Upcoming appointments'],
-  ['completed', 'Completed', 'circle-check', 'Completed appointments'],
-  ['rescheduled', 'Rescheduled', 'history', 'Rescheduled appointments'],
+  ['upcoming', 'Upcoming', 'Upcoming appointments'],
+  ['completed', 'Completed', 'Completed appointments'],
 ];
+// Empty tab for a customer who already has bookings: [title, text].
 const EMPTY = {
-  upcoming: ['No upcoming sessions.', 'Book a consultation and it will appear here.'],
-  completed: ['No completed sessions yet.', 'Sessions you have finished will appear here.'],
+  upcoming: ['Nothing coming up.', 'Your upcoming bookings will appear here.'],
+  completed: ['No completed bookings yet.', 'Sessions you have finished will appear here.'],
   rescheduled: ['No rescheduled sessions.', 'Sessions you move to a new time will appear here.'],
 };
+const FILTERS = [['all', 'All'], ['nursing', 'Nursing'], ['experts', 'Experts']];
 
 export function MyBookings() {
   const { db, now } = useStore();
-  const [tab, setTab] = useState(bookingsTab);
+  const [tab, setTab] = useState(TABS.some(([id]) => id === bookingsTab) ? bookingsTab : 'upcoming');
+  const [filter, setFilterState] = useState(bookingsFilter);
   const choose = (t) => { bookingsTab = t; setTab(t); };
+  const setFilter = (f) => { bookingsFilter = f; setFilterState(f); };
   const mine = db.sessions.filter((s) => s.customerId === db.customer.id && s.mode === 'online');
   const byTime = (a, b) => (a.date + a.start).localeCompare(b.date + b.start);
   const lists = {
@@ -37,76 +41,134 @@ export function MyBookings() {
     completed: mine.filter((s) => displayStatus(s, now) === 'completed').sort(byTime).reverse(),
     rescheduled: mine.filter((s) => s.rescheduledFrom && s.status !== 'cancelled').sort(byTime),
   };
-  const items = lists[tab];
-  // Home nursing: one card per plan. Upcoming shows plans with days left, Completed the ones that have ended.
+  // Home nursing: one card per plan. Upcoming shows plans with shifts left, Completed the ones that have ended.
   const plans = nursingPlans(db).filter((p) => p.customerId === db.customer.id);
   const activeNursing = plans.filter((p) => careSummary(db, p, now).remaining > 0);
   const endedNursing = plans.filter((p) => careSummary(db, p, now).remaining === 0);
-  const planCards = tab === 'upcoming' ? activeNursing : tab === 'completed' ? endedNursing : [];
   // Pregnancy combination packages: active while sessions are left to schedule or still to come.
   const pkgBookings = db.bookings.filter((b) => b.type === 'package' && b.customerId === db.customer.id && b.status !== 'cancelled');
   const pkgDone = (b) => packageProgress(db, b).left === 0 && !lists.upcoming.some((s) => s.bookingId === b.id);
-  const pkgCards = tab === 'upcoming' ? pkgBookings.filter((b) => !pkgDone(b)) : tab === 'completed' ? pkgBookings.filter(pkgDone) : [];
-  const counts = { upcoming: lists.upcoming.length, completed: lists.completed.length + endedNursing.length, rescheduled: lists.rescheduled.length };
-  const [, , , listTitle] = TABS.find(([id]) => id === tab);
+  const counts = { upcoming: lists.upcoming.length + activeNursing.length, completed: lists.completed.length + endedNursing.length, rescheduled: lists.rescheduled.length };
+  // A new customer (nothing booked yet) sees the welcome instead of tabs content.
+  const isNew = !mine.length && !plans.length && !pkgBookings.length;
+
+  const showNursing = filter !== 'experts';
+  const showExperts = filter !== 'nursing';
+  const planCards = !showNursing ? [] : tab === 'upcoming' ? activeNursing : tab === 'completed' ? endedNursing : [];
+  const pkgCards = !showExperts ? [] : tab === 'upcoming' ? pkgBookings.filter((b) => !pkgDone(b)) : tab === 'completed' ? pkgBookings.filter(pkgDone) : [];
+  const items = showExperts ? lists[tab] : [];
+  const [, , listTitle] = TABS.find(([id]) => id === tab);
+  const nothing = !items.length && !planCards.length && !pkgCards.length;
 
   return html`<div>
     <div class="home-head bookings-head">
       <div class="row between">
-        <h1 class="greet">My Bookings</h1>
-        <button class="icon-btn round" aria-label="Contact the care team" onClick=${() => navigate('/profile/help')}><${Icon} name="headset" size=${20} /></button>
+        <div>
+          <h1 class="greet">My Bookings</h1>
+          <p class="sub" style="margin-top:2px">All your care, in one place.</p>
+        </div>
       </div>
-      <p class="sub" style="margin-top:-8px">View and manage your care appointments.</p>
-      <div class="stat-tabs" role="tablist" aria-label="Bookings">
-        ${TABS.map(([id, label, icon]) => html`<button role="tab" aria-selected=${tab === id} class=${tab === id ? 'active' : ''} onClick=${() => choose(id)}>
-          <${Icon} name=${icon} size=${20} />
+      <div class="bk-tabs" role="tablist" aria-label="Bookings">
+        ${TABS.map(([id, label]) => html`<button role="tab" aria-selected=${tab === id} class=${tab === id ? 'active' : ''} onClick=${() => choose(id)}>
           <span class="count">${counts[id]}</span>
           <span class="label">${label}</span>
         </button>`)}
       </div>
     </div>
     <div class="page">
-      ${planCards.length > 0 && html`<section class="stack-sm">
-        <h2 class="section-title">${tab === 'upcoming' ? 'Active nursing package' : 'Nursing packages'}</h2>
-        <div class="card-grid">${planCards.map((p) => html`<${NursingCareCard} plan=${p} />`)}</div>
-      </section>`}
-      ${pkgCards.length > 0 && html`<section class="stack-sm">
-        <h2 class="section-title">${tab === 'upcoming' ? 'Care packages' : 'Completed packages'}</h2>
-        <div class="card-grid">${pkgCards.map((b) => html`<${PackageCard} booking=${b} />`)}</div>
-      </section>`}
-      ${items.length === 0 && planCards.length === 0 && pkgCards.length === 0
-        ? html`<${Empty} title=${EMPTY[tab][0]} body=${EMPTY[tab][1]}>
-            <button class="btn primary" style="margin-top:8px" onClick=${() => navigate('/book')}>Book Care</button>
-          <//>`
-        : items.length > 0 && html`<section class="stack-sm">
-            <h2 class="section-title">${listTitle}</h2>
-            <div class="card-grid">${items.map((s) => html`<${AppointmentCard} session=${s}
-              note=${tab === 'rescheduled' && s.rescheduledFrom ? `Moved from ${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}` : null} />`)}</div>
-          </section>`}
-      <button class="help-row" onClick=${() => navigate('/profile/help')}>
-        <span class="ic"><${Icon} name="headset" size=${22} /></span>
-        <span class="grow"><span class="strong">Need help with your booking?</span><br /><span class="small muted">We're here to assist you.</span></span>
-        <${Icon} name="chevron-right" size=${18} />
-      </button>
+      ${isNew ? html`<${BookingsEmpty} title="Your care journey starts here." text=${EMPTY[tab][1]} explore />` : html`
+        <div class="bk-filters" role="group" aria-label="Show">
+          ${FILTERS.map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}</button>`)}
+        </div>
+        ${(planCards.length > 0 || pkgCards.length > 0) && html`<section class="stack-sm">
+          <h2 class="section-title">${tab === 'upcoming' ? 'Your ongoing care' : 'Past care'}</h2>
+          <div class="card-grid">
+            ${planCards.map((p) => html`<${NursingCareCard} plan=${p} />`)}
+            ${pkgCards.map((b) => html`<${PackageCard} booking=${b} />`)}
+          </div>
+        </section>`}
+        ${tab === 'upcoming' && showExperts && html`<${ScheduleCards} items=${toPlan(db, now)} />`}
+        ${items.length > 0 && html`<${AppointmentList} key=${tab + filter} title=${listTitle} items=${items} tab=${tab} />`}
+        ${nothing && html`<${BookingsEmpty} title=${EMPTY[tab][0]} text=${EMPTY[tab][1]} explore=${tab === 'upcoming'} />`}`}
     </div>
   </div>`;
 }
 
-// A pregnancy combination package: what is included and how much is scheduled. The care team
-// schedules each session; scheduled sessions also show as appointments below.
+// Calendar with a heart: shown when there is nothing to list.
+const CALENDAR_ART = html`<svg viewBox="0 0 120 120" width="92" height="92" aria-hidden="true">
+  <defs>
+    <linearGradient id="cw-cal-top" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#93A8F2" /><stop offset="1" stop-color="#5878DF" /></linearGradient>
+    <linearGradient id="cw-cal-body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF" /><stop offset="1" stop-color="#E2E8FA" /></linearGradient>
+    <linearGradient id="cw-cal-heart" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF9AD0" /><stop offset="1" stop-color="#EC4899" /></linearGradient>
+  </defs>
+  <ellipse cx="60" cy="106" rx="34" ry="5" fill="#5878DF" opacity="0.13" />
+  <rect x="20" y="26" width="80" height="74" rx="17" fill="url(#cw-cal-body)" stroke="#D4DCF5" />
+  <path d="M20 43a17 17 0 0 1 17-17h46a17 17 0 0 1 17 17v5H20z" fill="url(#cw-cal-top)" />
+  <rect x="38" y="15" width="9" height="21" rx="4.5" fill="#C7D2F6" stroke="#AEBCEB" />
+  <rect x="73" y="15" width="9" height="21" rx="4.5" fill="#C7D2F6" stroke="#AEBCEB" />
+  <path d="M60 89C44 78 41 66 49 60.5c5.5-3.7 9.6-.6 11 2.6 1.4-3.2 5.5-6.3 11-2.6C79 66 76 78 60 89z" fill="url(#cw-cal-heart)" />
+  <ellipse cx="51.5" cy="66" rx="3.2" ry="2.2" fill="#fff" opacity="0.65" />
+</svg>`;
+
+function BookingsEmpty({ title, text, explore }) {
+  return html`<div class="bk-empty">
+    <div class="bk-art">${CALENDAR_ART}</div>
+    <h2>${title}</h2>
+    <p class="muted">${text}</p>
+    ${explore && html`<button class="btn dark block" onClick=${() => navigate('/book')}>Explore care</button>`}
+  </div>`;
+}
+
+// Appointments as cards: the first few (3 here, 5 in Care details), then View all for the rest.
+export function AppointmentList({ title, items, tab, first = 3 }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, first);
+  return html`<section class="stack-sm appt-section">
+    <h2 class="section-title">${title}</h2>
+    <div class="card-grid appt-cards">${shown.map((s) => html`<${AppointmentCard} session=${s}
+      note=${tab === 'rescheduled' && s.rescheduledFrom ? `Moved from ${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}` : null} />`)}</div>
+    ${items.length > first && html`<button class="link-btn view-all" onClick=${() => setAll(!all)}>${all ? 'Show less' : `View all (${items.length})`}</button>`}
+  </section>`;
+}
+
+// One online appointment: day and time, service, expert. Tapping anywhere (photo included) opens the appointment details.
+function AppointmentCard({ session, note }) {
+  const { now } = useStore();
+  const pro = getPerson(session.proId);
+  const status = displayStatus(session, now);
+  const tomorrow = addDays(now.date, 1);
+  const day = session.date === now.date ? 'Today' : session.date === tomorrow ? 'Tomorrow' : `${fmtDate(session.date, 'weekdayShort')}, ${fmtDate(session.date, 'short')}`;
+  const joinOpen = status === 'confirmed' && joinState(session, now).state === 'open';
+  return html`<button class="card visit appt-card" onClick=${() => navigate(`/appointment/${session.id}`)}
+    aria-label=${`${day} ${fmtTimeRange(session.start, session.end)}: ${session.title} with ${pro?.name ?? 'your expert'}`}>
+    <${Avatar} person=${pro} size=${56} />
+    <span class="grow stack-sm" style="gap:2px">
+      <span class="visit-when"><${Icon} name="video" size=${14} stroke=${2} /><span>${day} · <span class="nowrap">${fmtTimeRange(session.start, session.end)}</span></span></span>
+      <span class="strong">${session.title}</span>
+      <span class="small muted">${pro?.name ?? 'Expert'}</span>
+      ${note && html`<span class="moved-note"><${Icon} name="calendar" size=${15} />${note}</span>`}
+      ${joinOpen ? html`<span class="chip ok" style="align-self:flex-start;margin-top:4px">Join now</span>`
+        : status !== 'confirmed' && html`<span style="align-self:flex-start;margin-top:4px"><${StatusChip} status=${status} /></span>`}
+    </span>
+    <${Icon} name="chevron-right" size=${18} />
+  </button>`;
+}
+
+// A pregnancy combination package: what is included and how much is scheduled. The customer schedules
+// each consultation (Schedule cards); the care team arranges yoga. Scheduled sessions also show as appointments.
 function PackageCard({ booking }) {
   const { db } = useStore();
   const pr = packageProgress(db, booking);
   const coordinator = getPerson(booking.proId);
-  return html`<article class="card stack pkg-booking">
+  return html`<article class="care-panel pkg-booking">
     <div class="row between">
-      <span class="eyebrow">Pregnancy care package</span>
-      <span class=${`chip ${pr.left ? 'warn' : 'ok'}`}>${pr.left ? `${pr.left} to schedule` : 'All scheduled'}</span>
+      <span class="cp-eyebrow">Pregnancy care package</span>
+      <span class=${`cp-status ${pr.left ? 'warn' : 'ok'}`}>${pr.left ? `${pr.left} to schedule` : 'All scheduled'}</span>
     </div>
-    <div class="strong" style="font-size:17px;margin-top:-6px">${bookingTitle(booking)}</div>
+    <h3 class="cp-title">${bookingTitle(booking)}</h3>
     <div class="shift-progress">
-      <div class="row between"><span class="small">${pr.scheduled} of ${pr.total} sessions scheduled</span><span class="small strong" style="color:var(--primary)">Valid until ${fmtDate(booking.validUntil, 'short')}</span></div>
       <${Progress} value=${pr.scheduled} total=${pr.total} />
+      <div class="row between"><span class="small">${pr.scheduled} of ${pr.total} sessions scheduled</span><span class="small muted">Valid until ${fmtDate(booking.validUntil, 'short')}</span></div>
     </div>
     <ul class="pkg-includes">
       ${pr.items.map((i) => { const sv = getService(i.serviceId); return html`<li class=${i.scheduled >= i.sessions ? 'done' : ''}>
@@ -114,11 +176,113 @@ function PackageCard({ booking }) {
         <span class="grow">${sv?.name ?? i.serviceId}</span><span class="muted">${Math.min(i.scheduled, i.sessions)} of ${i.sessions}</span>
       </li>`; })}
     </ul>
-    ${pr.left > 0 && html`<div class="row small" style="gap:10px">
-      <${Avatar} person=${coordinator} size=${36} />
-      <span class="grow">${coordinator?.name ?? 'Your care coordinator'} will call you to schedule ${pr.scheduled ? 'the remaining sessions' : 'your sessions'} with our experts.</span>
+    ${pr.items.some((i) => isYoga(i.serviceId) && i.scheduled < i.sessions) && html`<div class="cp-foot small" style="justify-content:flex-start;gap:10px">
+      <${Avatar} person=${coordinator} size=${32} />
+      <span class="grow muted">${coordinator?.name ?? 'Your care coordinator'} will call you to arrange your yoga classes.</span>
     </div>`}
   </article>`;
+}
+
+// The expert who gives a booking's sessions of a service: the one already booked for it, else the first who offers it.
+const usualExpert = (db, booking, serviceId) =>
+  getPerson(db.sessions.find((s) => s.bookingId === booking.id && s.serviceId === serviceId && s.status !== 'cancelled')?.proId) ?? expertsForService(serviceId)[0];
+
+// "Schedule your consultation" cards: one per included service the customer still has to book (Home and My Bookings).
+// Everything the family still has to schedule: included consultations, then yoga classes (choose a time or swap).
+export const toPlan = (db, now) => [...sessionsToSchedule(db, now), ...yogaToPlan(db, now)];
+
+export function ScheduleCards({ items, title = 'Schedule your consultations' }) {
+  const { db } = useStore();
+  if (!items.length) return null;
+  return html`<section class="stack-sm schedule-cards">
+    <h2 class="section-title">${title}</h2>
+    <div class="card-grid">${items.map((i) => {
+      if (i.yoga) return html`<button class="card sched-card" onClick=${() => navigate(`/yoga/${i.booking.id}`)} aria-label="Plan your yoga classes">
+        <${Avatar} person=${yogaTeacher()} size=${40} />
+        <span class="grow stack-sm" style="gap:1px">
+          <span class="strong">Yoga classes</span>
+          <span class="small muted">${i.left} class${i.left === 1 ? '' : 'es'} · choose a time or swap</span>
+        </span>
+        <span class="sched-go">Schedule</span>
+      </button>`;
+      const pro = usualExpert(db, i.booking, i.serviceId);
+      const name = itemName(i);
+      return html`<button class="card sched-card" onClick=${() => navigate(`/schedule/${i.booking.id}/${i.serviceId}`)} aria-label=${`Schedule your ${name}`}>
+        <${Avatar} person=${pro} size=${40} />
+        <span class="grow stack-sm" style="gap:1px">
+          <span class="strong">${name}</span>
+          <span class="small muted">${i.left === i.sessions ? `${i.sessions} session${i.sessions === 1 ? '' : 's'} to schedule` : `${i.left} of ${i.sessions} left to schedule`}</span>
+        </span>
+        <span class="sched-go">Schedule</span>
+      </button>`;
+    })}</div>
+  </section>`;
+}
+
+// The customer picks the expert (when more than one gives it), a date and a free time for one included session.
+// Times that overlap any of the customer's other sessions cannot be chosen.
+// done: after a yoga swap, the sessions already booked in this run ('-' for none); each swapped-in service is asked
+// for one by one (one session of each), then one Booking Confirmed screen shows them all.
+export function ScheduleSession({ bookingId, serviceId, done }) {
+  const { db, now, scheduleSession } = useStore();
+  const booking = db.bookings.find((b) => b.id === bookingId);
+  const item = booking && packageProgress(db, booking).items.find((i) => i.serviceId === serviceId);
+  const service = getService(serviceId);
+  const experts = expertsForService(serviceId);
+  const [proId, setProId] = useState(() => (booking ? usualExpert(db, booking, serviceId)?.id : null));
+  const [date, setDate] = useState(null);
+  const [time, setTime] = useState(null);
+  const [error, setError] = useState(null);
+  const top = html`<${TopBar} title="Schedule session" back="/bookings" />`;
+  if (!booking || !item || !service) return html`<div>${top}<div class="page"><${Empty} title="Nothing to schedule." /></div></div>`;
+  if (!bookedBySelf(item)) return html`<div>${top}<div class="page"><${Empty} title="Yoga classes are arranged by our care team." body="We will call you with the class times." /></div></div>`;
+  if (item.scheduled >= item.sessions) return html`<div>${top}<div class="page"><${Empty} title=${`All ${service.name} sessions are scheduled.`} /></div></div>`;
+  const waiting = waitingOn(db, booking, serviceId, now);
+  if (waiting) return html`<div>${top}<div class="page"><${Empty} title=${`Your next ${itemName(item)} opens after your session on ${fmtDate(waiting.date)}.`} body="Sessions in your package are booked one at a time." /></div></div>`;
+  const pro = getPerson(proId);
+  const duration = sessionMinutes(serviceId);
+  const ctx = expertCtx(db, now);
+  const last = booking.validUntil;
+  const statusOf = (d) => (last && d > last ? 'off' : dayStatus(pro, d, duration, ctx));
+  const slots = date ? daySlots(pro, date, duration, ctx) : [];
+  const confirm = () => {
+    const out = scheduleSession({ bookingId, serviceId, proId, date, start: time });
+    if (out.error) { setError(out.error); return; }
+    const ids = [...(done && done !== '-' ? done.split(',') : []), out.session.id];
+    const next = done ? nextSwapSession(out.db, out.db.bookings.find((b) => b.id === bookingId), now) : null;
+    if (next) { replace(`/schedule/${bookingId}/${next}/${ids.join(',')}`); return; }
+    replace(`/scheduled/${ids.join(',')}`);
+  };
+  return html`<div>
+    ${top}
+    <div class="page">
+      <div class="card stack-sm">
+        <div class="strong">${itemName(item)}</div>
+        <div class="small muted">Session ${item.scheduled + 1} of ${item.sessions} · ${duration} min online · ${bookingTitle(booking)}</div>
+      </div>
+      ${experts.length > 1 && html`<div class="section-title">Choose your expert</div>
+        <div class="expert-pick" role="radiogroup" aria-label="Expert">
+          ${experts.map((p) => html`<button role="radio" aria-checked=${p.id === proId} class=${p.id === proId ? 'active' : ''} onClick=${() => { setProId(p.id); setDate(null); setTime(null); setError(null); }}>
+            <${Avatar} person=${p} size=${40} /><span><span class="strong">${p.name}</span><span class="small muted">${p.designation}</span></span>
+          </button>`)}
+        </div>`}
+      ${experts.length === 1 && html`<div class="card"><${ProLine} person=${pro} sub=${pro.designation} /></div>`}
+      <div class="section-title">Choose a date</div>
+      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} />
+      ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
+        <div class="slots">
+          ${slots.map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`} disabled=${!x.available}
+            aria-label=${`${fmtTime(x.time)}${x.reason ? `, unavailable: ${x.reason}` : ''}`} title=${x.reason || ''}
+            onClick=${() => { setTime(x.time); setError(null); }}>${fmtTime(x.time)}</button>`)}
+        </div>
+        ${slots.some((x) => x.reason === 'You have another session') && html`<p class="tiny muted">Times that clash with your other sessions are greyed out.</p>`}`}
+      ${!date && html`<p class="muted small">Pick a date to see ${pro.name.split(' ')[0]}'s free times.</p>`}
+      ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
+      <div class="sticky-cta">
+        <button class="btn primary block" disabled=${!date || !time} onClick=${confirm}>${date && time ? `Confirm ${fmtDate(date, 'short')} · ${fmtTime(time)}` : 'Confirm time'}</button>
+      </div>
+    </div>
+  </div>`;
 }
 
 export function Reschedule({ id }) {

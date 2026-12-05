@@ -166,6 +166,7 @@ async function open() {
     await p.query("ALTER TABLE professionals ADD COLUMN sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile'");
     await p.query('UPDATE professionals SET sample = 1 WHERE id IN (?)', [[...professionals, ...nurses].map((x) => x.id)]);
   }
+  await retireSampleExperts(p);
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
   if (n === 0) {
     const c = await p.getConnection();
@@ -173,6 +174,40 @@ async function open() {
   }
   pool = p;
   return pool;
+}
+
+// Once per database: the team now has 5 experts. The built-in sample physiotherapist, childbirth educator
+// and paediatrician are removed (their names stay on old bookings) and the sample lactation consultant
+// takes over childbirth education and labour preparation. People added in the dashboard are not touched.
+async function retireSampleExperts(p) {
+  // Childbirth education is offered only inside packages, so the lactation consultant keeps her own title.
+  const meera = professionals.find((x) => x.id === 'CW-E-002');
+  await p.query(`UPDATE professionals SET designation = ?, about = ? WHERE id = 'CW-E-002' AND sample = 1 AND designation = 'Lactation Consultant & Childbirth Educator'`, [meera.designation, meera.about]);
+  const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'team-5-experts'`);
+  if (done.n) return;
+  const [old] = await p.query(`SELECT id, name, designation FROM professionals WHERE sample = 1 AND id IN ('CW-E-005', 'CW-E-008', 'CW-E-009')`);
+  const c = await p.getConnection();
+  try {
+    await c.beginTransaction();
+    for (const x of old) {
+      for (const table of ['bookings', 'sessions']) {
+        await c.query(`UPDATE ${table} SET data = JSON_SET(data, '$.proName', ?, '$.proDesignation', ?) WHERE pro_id = ?`, [x.name, x.designation, x.id]);
+      }
+      const [cust] = await c.query(`SELECT id, state FROM customers WHERE JSON_CONTAINS(JSON_EXTRACT(state, '$.careTeam'), JSON_QUOTE(?))`, [x.id]);
+      for (const cu of cust) {
+        await c.query('UPDATE customers SET state = ?, version = version + 1 WHERE id = ?', [JSON.stringify({ ...cu.state, careTeam: cu.state.careTeam.filter((id) => id !== x.id) }), cu.id]);
+      }
+      await c.query('DELETE FROM professionals WHERE id = ?', [x.id]);
+    }
+    const [[row]] = await c.query(`SELECT services FROM professionals WHERE id = 'CW-E-002' AND sample = 1`);
+    if (row && !row.services.includes('birth-prep')) {
+      await c.query(`UPDATE professionals SET services = ?, designation = ?, about = ?, specialisations = ?, certifications = ? WHERE id = 'CW-E-002'`,
+        [J([...row.services, 'birth-prep']), meera.designation, meera.about, J(meera.specialisations), J(meera.certifications)]);
+    }
+    await c.query(`INSERT INTO meta (k, v) VALUES ('team-5-experts', 1)`);
+    await bumpVersion(c);
+    await c.commit();
+  } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
 }
 
 export const db = () => pool;
@@ -263,7 +298,7 @@ async function seed(p) {
     S('EXT-C12', 'CW-C-0105', 'CW-E-006', 'nutrition', 'Nutrition Consultation', '2026-11-29', '12:00', '12:30', 700, '2026-11-26', 'completed'),
   ];
   const byPro = { 'CW-E-002': ['lactation', 'Lactation Consultation', 800], 'CW-E-003': ['mental-wellness', 'Mental Wellness Consultation', 900],
-    'CW-E-004': ['postnatal-yoga', 'Postnatal Yoga Consultation', 300], 'CW-E-005': ['physiotherapy', 'Physiotherapy Consultation', 900],
+    'CW-E-004': ['postnatal-yoga', 'Postnatal Yoga Consultation', 300], 'CW-E-007': ['garbha-samskar', 'Garbha Samskar', 600],
     'CW-E-006': ['nutrition', 'Nutrition Consultation', 700] };
   for (const s of online) {
     const [serviceId, title, amount] = s.serviceId ? [s.serviceId, s.title, s.amount] : byPro[s.proId] ?? ['lactation', 'Consultation', 800];

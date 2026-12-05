@@ -8,19 +8,16 @@ import { careSummary, extensionStart, pendingReplacement } from '../../lib/booki
 import { serviceDates, validateRange } from '../../lib/nursing.js';
 import { fmtDate, fmtTimeRange, fmtDateRuns, toMin, addDays } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
-import { nextVisit, visitTitle } from './visit.js';
 
 export const EXTEND_STEPS = ['Extend care', 'Select nurse', 'Payment'];
 const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
-const shiftHours = (b) => ((toMin(b.shiftEnd) - toMin(b.shiftStart) + 1440) % 1440) / 60;
 
 function NurseSummary({ nurse, label }) {
   return html`<div class="row top">
-    <${Avatar} person=${nurse} size=${64} onClick=${() => navigate(`/pro/${nurse.id}`)} />
+    <${Avatar} person=${nurse} size=${64} />
     <div class="grow stack-sm" style="gap:2px">
       <span class="tiny muted strong caps">${label}</span>
       <span class="strong">${nurse.name}</span>
-      <span class="small">Newborn Care Nurse</span>
       <span class="small muted">${nurse.qualification} · ${nurse.experience} years</span>
     </div>
   </div>`;
@@ -36,7 +33,6 @@ export function NursingCareCard({ plan }) {
   const total = s.dates.length;
   const done = total - s.remaining;
   const night = toMin(plan.shiftEnd) <= toMin(plan.shiftStart);
-  const next = active ? nextVisit(db, plan.id, now) : null;
   // Days a backup nurse comes instead (arranged by the care team when the nurse is away).
   const ids = s.group.map((b) => b.id);
   const backups = db.nurseShifts.filter((x) => ids.includes(x.bookingId) && x.coverReason === 'absence' && x.date >= now.date);
@@ -45,32 +41,27 @@ export function NursingCareCard({ plan }) {
     return `${getPerson(id)?.name ?? 'A backup nurse'} on ${fmtDateRuns(mine.map((x) => x.date))}`;
   }).join('; ');
   const chip = !active ? html`<span class="chip grey">Completed</span>`
-    : s.started ? html`<span class="chip ok">Active</span>` : html`<span class="chip lav">Starts ${fmtDate(s.start, 'short')}</span>`;
+    : s.started ? html`<span class="chip ok">Active</span>` : null;
   return html`<article class="card stack care-card-n">
-    <div class="row between"><span class="eyebrow">${getNursingPackage(plan.packageId).name}${s.extended ? ' + extension' : ''}</span>${chip}</div>
-    <button class="nurse-row" onClick=${() => navigate(`/pro/${nurse.id}/visit`)} aria-label=${`View ${nurse.name}'s profile`}>
-      <${Avatar} person=${nurse} size=${56} />
-      <span class="grow">
-        <span class="strong">${nurse.name}</span><br />
-        <span class="small muted">Newborn Care Nurse</span><br />
-        <span class="tiny">${nurse.qualification} · ${nurse.experience} years</span>
-      </span>
-      <${Icon} name="chevron-right" size=${18} />
-    </button>
+    <div class="nurse-row">
+      <div class="nurse-who">
+        <${Avatar} person=${nurse} size=${56} />
+        <span class="grow">
+          <span class="strong">${nurse.name}</span><br />
+          <span class="tiny">${nurse.qualification} · ${nurse.experience} years</span>
+        </span>
+      </div>
+      ${chip}
+    </div>
     <div class="divider"></div>
     <div class="meta-line"><${Icon} name="calendar" size=${16} />${fmtDate(s.start, 'short')} – ${fmtDate(s.end, 'short')} ${s.end.slice(0, 4)}</div>
     <div class="meta-line"><${Icon} name=${night ? 'moon' : 'sun'} size=${16} />${fmtTimeRange(plan.shiftStart, plan.shiftEnd)}</div>
-    ${active && html`<div class="shift-progress">
+    ${active && s.started && html`<div class="shift-progress">
       <div class="row between"><span class="small">${done} of ${total} shifts completed</span><span class="small strong" style="color:var(--primary)">${s.remaining} left</span></div>
       <${Progress} value=${done} total=${total} />
     </div>`}
     ${backups.length > 0 && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>Backup nurse: ${backupNote}, while ${getPerson(backups[0].originalNurseId)?.name ?? 'your nurse'} is away.</span></div>`}
     ${pending && html`<div class="alert info small"><${Icon} name="shield-check" size=${18} /><span>Replacement requested. Our care team will contact you shortly.</span></div>`}
-    ${next && html`<button class="next-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
-      <${Icon} name=${toMin(next.end) <= toMin(next.start) ? 'moon' : 'sun'} size=${18} />
-      <span class="grow"><span class="strong">${visitTitle(next, now)}</span><br /><span class="small muted">${fmtTimeRange(next.start, next.end)} · Visit details</span></span>
-      <${Icon} name="chevron-right" size=${18} />
-    </button>`}
     ${active
       ? html`<div class="btn-pair">
           <button class="btn outline" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View plan</button>
@@ -92,14 +83,14 @@ export function ExtendCare({ id }) {
   const resume = draft.extendsBookingId === id && draft.nursing;
   const [pkgId, setPkgId] = useState(resume ? draft.nursing.packageId : 'ext-1m');
   const [start, setStart] = useState(resume ? draft.nursing.start : earliest);
+  const [who, setWho] = useState(resume ? draft.nurseChoice ?? 'same' : 'same'); // same nurse or a different one
   const pkg = getNursingPackage(pkgId);
   const end = start ? serviceDates(start, pkg.serviceDays, pkg.weeklyOff).at(-1) : '';
   const error = start && start < earliest ? `Extensions start after your current care ends. Choose ${fmtDate(earliest, 'short')} or later.` : validateRange(pkg, start, end, now.date);
-  const price = packagePrice(pkg, plan.shiftType);
 
   const next = () => {
     setDraft({
-      kind: 'nursing', serviceId: 'newborn-nursing', extendsBookingId: id, preferredNurseId: nurse.id, nurseId: null, reservationId: null,
+      kind: 'nursing', serviceId: 'newborn-nursing', extendsBookingId: id, preferredNurseId: nurse.id, nurseChoice: who, nurseId: null, reservationId: null,
       nursing: {
         packageId: pkgId, start, end, shiftType: plan.shiftType,
         shiftId: (SHIFT_OPTIONS[plan.shiftType].find((o) => o.start === plan.shiftStart) ?? SHIFT_OPTIONS[plan.shiftType][0]).id,
@@ -118,10 +109,18 @@ export function ExtendCare({ id }) {
         <${NurseSummary} nurse=${nurse} label="Your current nurse" />
         <div class="divider"></div>
         <dl class="kv">
-          <dt>Current package</dt><dd>${getNursingPackage(plan.packageId).name}</dd>
+          <dt>Current package</dt><dd>${getNursingPackage(plan.packageId)?.name ?? plan.optionLabel}</dd>
           <dt>Shift timings</dt><dd>${fmtTimeRange(plan.shiftStart, plan.shiftEnd)}</dd>
           <dt>Current care ends</dt><dd class="strong">${fmtDate(s.end, 'full')}</dd>
         </dl>
+      </div>
+
+      <h3 class="section-title">Who would you like to continue with?</h3>
+      <div class="stack-sm" role="radiogroup" aria-label="Nurse">
+        ${[['same', `Continue with ${nurse.name}`, 'Your current nurse, if free on your new dates.'], ['different', 'A different nurse', 'Choose from other nurses free on your new dates.']].map(([v, title, sub]) => html`<button
+          class=${`opt ${who === v ? 'selected' : ''}`} role="radio" aria-checked=${who === v} onClick=${() => setWho(v)}>
+          <span class="radio"></span><span class="grow"><span class="strong">${title}</span><br/><span class="small muted">${sub}</span></span>
+        </button>`)}
       </div>
 
       <h3 class="section-title">How long would you like to extend?</h3>
@@ -140,14 +139,6 @@ export function ExtendCare({ id }) {
       <p class="tiny muted">Automatically calculated. Sundays are excluded.</p>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
-      <div class="card stack">
-        <dl class="kv">
-          <dt>Additional service days</dt><dd class="strong">${days(pkg.serviceDays)}</dd>
-          <dt>Daily care</dt><dd>${shiftHours(plan)} hours</dd>
-        </dl>
-        <div class="divider"></div>
-        <div class="row between"><span class="strong">Extension amount</span><span class="price">${rupees(price)}</span></div>
-      </div>
       <div class="sticky-cta">
         <button class="btn dark block" disabled=${!!error} onClick=${next}>Check nurse availability</button>
       </div>
@@ -198,7 +189,7 @@ export function ReplaceNurse({ id }) {
         <${NurseSummary} nurse=${nurse} label="Current nurse" />
         <div class="divider"></div>
         <dl class="kv">
-          <dt>Package</dt><dd>${getNursingPackage(plan.packageId).name}</dd>
+          <dt>Package</dt><dd>${getNursingPackage(plan.packageId)?.name ?? plan.optionLabel}</dd>
           <dt>Shift</dt><dd>${fmtTimeRange(plan.shiftStart, plan.shiftEnd)}</dd>
           <dt>Remaining service days</dt><dd class="strong">${days(s.remaining)}</dd>
         </dl>

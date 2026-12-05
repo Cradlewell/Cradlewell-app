@@ -11,6 +11,7 @@
     "test:admin": "node scripts/admin-e2e.mjs",
     "vendor": "node scripts/vendor.mjs",
     "build:mobile": "node scripts/build-mobile.mjs",
+    "watch:mobile": "node scripts/watch-mobile.mjs",
     "app": "node scripts/app.mjs",
     "app:tunnel": "node scripts/app.mjs --tunnel",
     "publish:expo": "node scripts/build-mobile.mjs && cd mobile && npx eas-cli@latest update --branch demo --message \"Cradlewell demo\""

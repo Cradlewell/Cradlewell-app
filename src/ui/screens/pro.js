@@ -2,8 +2,8 @@ import { html, Icon, navigate, useRoute } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Pills, Empty } from '../components.js';
 import { getPerson, isEligible, getNursingPackage } from '../../lib/catalog.js';
-import { validateRange } from '../../lib/nursing.js';
 import { SUPPORT } from '../../config.js';
+import { nursingDatesError } from './nursing.js';
 
 // Starts (or continues) a consultation booking with this professional.
 // Experts with a Cal.com link are booked in the same screens, on their real Cal.com calendar.
@@ -21,7 +21,7 @@ export function useStartConsult() {
 }
 
 export function ProProfile({ id }) {
-  const profileOnly = useRoute().endsWith('/visit'); // opened from Home > Nurse visits: no View Packages / Book Session
+  const profileOnly = useRoute().endsWith('/visit'); // opened from an existing booking or visit: no View Packages / Book Session
   const person = getPerson(id);
   if (!person) return html`<div><${TopBar} title="" /><div class="page"><${Empty} title="Profile not found." /></div></div>`;
   if (person.removed) return html`<div><${TopBar} title="" /><div class="page"><${Empty} title=${`${person.name} is no longer with Cradlewell.`} body="Your past sessions stay in My Bookings. For help, contact the care team." /></div></div>`;
@@ -34,7 +34,7 @@ export function ProProfile({ id }) {
         <div class="muted">${person.designation}</div>
         ${person.verified && html`<span class="chip ok"><${Icon} name="shield-check" size=${14} /> Verified</span>`}
       </div>
-      ${person.role === 'nurse' ? (profileOnly ? html`<${InfoSections} p=${person} />` : html`<${NurseSections} nurse=${person} />`) : html`<${ExpertSections} pro=${person} />`}
+      ${person.role === 'nurse' ? (profileOnly ? html`<${InfoSections} p=${person} />` : html`<${NurseSections} nurse=${person} />`) : (profileOnly ? html`<${InfoSections} p=${person} />` : html`<${ExpertSections} pro=${person} />`)}
     </div>
   </div>`;
 }
@@ -75,7 +75,7 @@ function NurseSections({ nurse }) {
   const { now, draft, setDraft, reserve, toast } = useStore();
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
-  const hasDates = draft.kind === 'nursing' && pkg && !validateRange(pkg, n.start, n.end, now.date);
+  const hasDates = draft.kind === 'nursing' && pkg && !nursingDatesError(pkg, n, now);
 
   const viewPackages = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', preferredNurseId: nurse.id }); navigate('/book/nurse-type'); };
   // Book Session: with a package and dates already chosen, reserve this nurse; otherwise choose them first.

@@ -27,11 +27,23 @@ export function weeklyOffDates(start, end, weeklyOff = [0]) {
   return out;
 }
 
+// First day care can start: today if the chosen shift has not started yet, otherwise tomorrow.
+// Never a weekly off (Sunday): then the next service day.
+export function earliestStart(now, shiftStart, weeklyOff = [0]) {
+  let d = shiftStart && now.time < shiftStart ? now.date : addDays(now.date, 1);
+  while (weeklyOff.includes(dow(d))) d = addDays(d, 1);
+  return d;
+}
+
 // Checks that a date range matches the package rules. Returns an error message or null.
-export function validateRange(pkg, start, end, today) {
+// earliest: first allowed start day (earliestStart); without it, care starts from tomorrow.
+export function validateRange(pkg, start, end, today, earliest = addDays(today, 1)) {
   if (!start) return 'Choose a care start date.';
-  if (start <= today) return 'Care can start from tomorrow onwards.';
   if (pkg.weeklyOff.includes(dow(start))) return 'Care cannot start on a Sunday (weekly off). Choose another day.';
+  if (start < earliest) {
+    if (start === today) return "Today's shift time has already started. Care can start from tomorrow onwards.";
+    return earliest === today ? 'Care can start from today onwards.' : 'Care can start from tomorrow onwards.';
+  }
   if (!end || end < start) return 'The end date must be after the start date.';
   if (pkg.weeklyOff.includes(dow(end))) return 'The end date falls on a Sunday (weekly off). Choose the last service day.';
   const n = countServiceDays(start, end, pkg.weeklyOff);
@@ -118,16 +130,6 @@ export function searchNurses(nurses, req, ctx, pkg) {
   }
   unavailable.sort((a, b) => (a.next?.start ?? '9999').localeCompare(b.next?.start ?? '9999'));
   return { available, unavailable };
-}
-
-// Calendar colour for one day of a nurse's month view.
-export function calendarStatus(nurse, date, ctx, today) {
-  if (date <= today) return 'past';
-  if (nurse.weeklyOff.includes(dow(date))) return 'off';
-  if (onLeave(nurse.id, date, ctx)) return 'off';
-  if (ctx.shifts.some((s) => s.nurseId === nurse.id && s.date === date)) return 'booked';
-  if (ctx.reservations.some((r) => r.nurseId === nurse.id && activeReservation(r, ctx) && r.dates.includes(date))) return 'reserved';
-  return 'available';
 }
 
 // Full pre-payment validation. Every check must pass before checkout continues.

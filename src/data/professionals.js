@@ -17,10 +17,10 @@ export default [
     "qualification": "IBCLC", "experience": 8, "photo": "assets/profiles/expert-002.jpg",
     "languages": ["English", "Tamil", "Kannada"],
     "about": "Meera helps mothers with latching, milk supply, pumping and returning to work. She works gently and practically, at the mother's pace.",
-    "education": ["B.Sc. Nursing"], "certifications": ["IBCLC (demo record)"],
-    "specialisations": ["Latch and positioning", "Low milk supply", "Pumping and storage", "Breastfeeding after C-section"],
+    "education": ["B.Sc. Nursing"], "certifications": ["IBCLC (demo record)", "Childbirth Education Certification (demo record)"],
+    "specialisations": ["Latch and positioning", "Low milk supply", "Pumping and storage", "Breastfeeding after C-section", "Childbirth education", "Labour preparation"],
     "mode": "Online (Google Meet)", "verified": false,
-    "services": ["lactation", "lactation-prep"],
+    "services": ["lactation", "lactation-prep", "birth-prep"],
     "schedule": { "workDays": [1, 2, 3, 4, 5, 6], "slots": ["09:00", "10:00", "11:30", "14:00", "16:00"] },
     "leave": [{ "from": "2026-12-08", "to": "2026-12-08", "reason": "Leave" }]
   },
@@ -49,18 +49,6 @@ export default [
     "leave": []
   },
   {
-    "id": "CW-E-005", "name": "Divya K.", "role": "consultant", "designation": "Physiotherapist",
-    "qualification": "MPT", "experience": 6, "photo": "assets/profiles/expert-005.jpg",
-    "languages": ["English", "Kannada", "Malayalam"],
-    "about": "Divya helps with back pain, pelvic girdle pain, diastasis recti and a safe return to exercise during and after pregnancy. She also guides parents on infant massage.",
-    "education": ["BPT", "MPT (Women's Health)"], "certifications": ["Pelvic Health Physiotherapy (demo record)"],
-    "specialisations": ["Pelvic floor", "Diastasis recti", "Back and pelvic pain", "Infant massage guidance"],
-    "mode": "Online (Google Meet)", "verified": false,
-    "services": ["physiotherapy", "infant-massage"],
-    "schedule": { "workDays": [1, 2, 3, 4, 5, 6], "slots": ["09:00", "11:00", "15:00", "16:30"] },
-    "leave": []
-  },
-  {
     "id": "CW-E-006", "name": "Anjali P.", "role": "consultant", "designation": "Nutritionist",
     "qualification": "M.Sc. Nutrition", "experience": 5, "photo": "assets/profiles/expert-006.jpg",
     "languages": ["English", "Hindi", "Marathi"],
@@ -83,30 +71,6 @@ export default [
     "services": ["garbha-samskar"],
     "schedule": { "workDays": [2, 4, 6], "slots": ["09:00", "11:00", "16:00"] },
     "leave": []
-  },
-  {
-    "id": "CW-E-008", "name": "Sneha A.", "role": "consultant", "designation": "Childbirth Educator",
-    "qualification": "Childbirth Education Certification", "experience": 7, "photo": "assets/profiles/expert-008.jpg",
-    "languages": ["English", "Hindi", "Bengali"],
-    "about": "Sneha prepares parents for labour, birth and the first weeks at home: what to expect, comfort techniques and newborn basics.",
-    "education": ["B.Sc. Nursing"], "certifications": ["Childbirth Education Certification (demo record)"],
-    "specialisations": ["Labour preparation", "Birth partner support", "Newborn basics"],
-    "mode": "Online (Google Meet)", "verified": false,
-    "services": ["birth-prep", "newborn-care-prep"],
-    "schedule": { "workDays": [1, 3, 5, 6], "slots": ["10:00", "14:00", "16:00"] },
-    "leave": []
-  },
-  {
-    "id": "CW-E-009", "name": "Rohan S.", "role": "consultant", "designation": "Pediatric Specialist",
-    "qualification": "MBBS, MD Pediatrics", "experience": 10, "photo": "assets/profiles/expert-009.jpg",
-    "languages": ["English", "Hindi", "Kannada"],
-    "about": "Rohan offers online pediatric consultations for feeding, sleep, growth questions and common newborn concerns. Emergencies need in-person care.",
-    "education": ["MBBS", "MD Pediatrics"], "certifications": [],
-    "specialisations": ["Newborn care", "Infant feeding", "Starting solids", "Common childhood illnesses"],
-    "mode": "Online (Google Meet)", "verified": false,
-    "services": ["pediatric", "newborn-care-prep", "starting-solids"],
-    "schedule": { "workDays": [1, 2, 3, 4, 5], "slots": ["10:00", "12:00", "17:00"] },
-    "leave": [{ "from": "2026-12-03", "to": "2026-12-12", "reason": "Leave" }]
   }
 ]
 ;

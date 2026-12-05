@@ -105,12 +105,12 @@ export function Review() {
       ${draft.extendsBookingId && html`<${Steps} steps=${EXTEND_STEPS} current=${2} />`}
       <div class="card stack">
         <div class="row">
-          <${Avatar} person=${pro} size=${56} onClick=${() => navigate(`/pro/${pro.id}`)} />
+          <${Avatar} person=${pro} size=${56} />
           <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isPackage ? 'Your care coordinator' : isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} person=${pro} /></div>
         </div>
         ${summary}
       </div>
-      ${isPackage && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>After payment, ${pro.name} will call you within a day to fix a time for each session with our experts. Sessions appear in My Bookings as they are scheduled.</span></div>`}
+      ${isPackage && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>After payment, choose a date and time for each consultation from Home or My Bookings. ${pro.name} will call you to arrange any yoga classes.</span></div>`}
 
       ${isNursing && !expired && html`<div class="alert warn small"><${Icon} name="hourglass" size=${18} />
         <span>${pro.name} is held for you for <strong>${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}</strong>. Complete payment to confirm.</span></div>`}
@@ -166,7 +166,7 @@ export function Confirmed({ id }) {
     <div class="center stack-sm">
       <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
       <h1 class="page-title">Booking Confirmed!</h1>
-      <p class="muted">We've added this to your schedule and care team.</p>
+      <p class="muted">We've added this to your schedule.</p>
       ${first?.calUid && db.customer.email && html`<p class="small muted">Confirmation and meeting link sent to <strong>${db.customer.email}</strong>.</p>`}
     </div>
     <div class="card stack">
@@ -178,7 +178,7 @@ export function Confirmed({ id }) {
         <dt>Booking ID</dt><dd>${booking.id}</dd>
         <dt>Service</dt><dd>${title}</dd>
         <dt>${booking.type === 'nursing' ? 'Care dates' : isPackage ? 'Sessions' : 'Appointment'}</dt>
-        <dd>${isPackage ? `${booking.sessionsTotal} online sessions · ${pro.name} will call you to schedule them` : booking.type === 'nursing' ? `${fmtRange(booking.start, booking.end)} · ${fmtTimeRange(booking.shiftStart, booking.shiftEnd)}` : `${fmtDate(first.date)} · ${fmtTime(first.start)}`}</dd>
+        <dd>${isPackage ? `${booking.sessionsTotal} online sessions · choose your times in My Bookings` : booking.type === 'nursing' ? `${fmtRange(booking.start, booking.end)} · ${fmtTimeRange(booking.shiftStart, booking.shiftEnd)}` : `${fmtDate(first.date)} · ${fmtTime(first.start)}`}</dd>
         ${sessions.length > 1 && booking.type === 'consult' && html`<dt>Sessions</dt><dd>${sessions.length} scheduled</dd>`}
         <dt>Amount</dt><dd>${rupees(booking.amount)}</dd>
         <dt>Payment status</dt><dd><${StatusChip} status=${booking.paymentStatus} /></dd>
@@ -188,6 +188,72 @@ export function Confirmed({ id }) {
       <button class="btn primary block" onClick=${viewSchedule}>View My Bookings</button>
       ${payment && html`<button class="btn soft block" onClick=${() => navigate(`/receipt/${payment.id}`)}>View Receipt</button>`}
     </div>
+  </div>`;
+}
+
+// After the family schedules a session included in a package (or a set of yoga classes): the same
+// "Booking Confirmed!" card with the service, date and time, then View My Bookings and Go to Home.
+export function ScheduledConfirmed({ id }) {
+  const { db } = useStore();
+  // Several sessions booked one after another (after a yoga swap): one card each.
+  if (id.includes(',')) return html`<${ScheduledMany} ids=${id.split(',')} />`;
+  const first = db.sessions.find((s) => s.id === id);
+  if (!first) return html`<div class="page"><${Empty} title="Booking not found." /></div>`;
+  // Sessions booked together share an id prefix (CW-S-<n>-1, -2 ...): a set of yoga classes.
+  const prefix = id.replace(/-\d+$/, '-');
+  const set = db.sessions.filter((s) => s.id.startsWith(prefix) && s.status !== 'cancelled').sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  const pro = getPerson(first.proId);
+  const many = set.length > 1;
+  return html`<div class="page" style="padding-top:28px">
+    <div class="center stack-sm">
+      <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
+      <h1 class="page-title">Booking Confirmed!</h1>
+      <p class="muted">We've added this to your schedule.</p>
+    </div>
+    <div class="card stack">
+      <div class="row">
+        <${Avatar} person=${pro} size=${56} />
+        <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${pro.designation}</div></div>
+      </div>
+      <dl class="kv">
+        <dt>Service</dt><dd>${first.private ? first.title : getService(first.serviceId)?.name ?? first.title}</dd>
+        <dt>${many ? 'Dates' : 'Date'}</dt><dd>${many ? html`${set.map((s) => html`<div>${fmtDate(s.date)}</div>`)}` : fmtDate(first.date, 'full')}</dd>
+        <dt>Time</dt><dd>${fmtTimeRange(first.start, first.end)}${many ? ' (every class)' : ''}</dd>
+      </dl>
+    </div>
+    <div class="stack-sm">
+      <button class="btn primary block" onClick=${() => { setBookingsTab('upcoming'); navigate('/bookings'); }}>View My Bookings</button>
+      <button class="btn soft block" onClick=${() => navigate('/home')}>Go to Home</button>
+    </div>
+  </div>`;
+}
+
+const ConfirmedButtons = () => html`<div class="stack-sm">
+  <button class="btn primary block" onClick=${() => { setBookingsTab('upcoming'); navigate('/bookings'); }}>View My Bookings</button>
+  <button class="btn soft block" onClick=${() => navigate('/home')}>Go to Home</button>
+</div>`;
+
+function ScheduledMany({ ids }) {
+  const { db } = useStore();
+  const list = ids.map((x) => db.sessions.find((s) => s.id === x)).filter(Boolean);
+  return html`<div class="page" style="padding-top:28px">
+    <div class="center stack-sm">
+      <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
+      <h1 class="page-title">Booking Confirmed!</h1>
+      <p class="muted">We've added ${list.length === 1 ? 'this' : `these ${list.length} sessions`} to your schedule.</p>
+    </div>
+    ${list.map((s) => { const pro = getPerson(s.proId); return html`<div class="card stack">
+      <div class="row">
+        <${Avatar} person=${pro} size=${56} />
+        <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${pro.designation}</div></div>
+      </div>
+      <dl class="kv">
+        <dt>Service</dt><dd>${s.private ? s.title : getService(s.serviceId)?.name ?? s.title}</dd>
+        <dt>Date</dt><dd>${fmtDate(s.date, 'full')}</dd>
+        <dt>Time</dt><dd>${fmtTimeRange(s.start, s.end)}</dd>
+      </dl>
+    </div>`; })}
+    <${ConfirmedButtons} />
   </div>`;
 }
 

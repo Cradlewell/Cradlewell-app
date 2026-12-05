@@ -100,7 +100,7 @@ export function assignCover(db, { bookingIds, dates, fromNurseId, toNurseId, rea
     ? `${to.name} is your new nurse from ${fmtDate(movedDates[0], 'long')}. Same shift timings.`
     : `${from?.name ?? 'Your nurse'} is unavailable ${when}. ${to.name} will come instead, at the usual shift time.`) + aboutNurse(to);
   const notification = { id: `N-${n}-cover`, type: 'nurse_changed', title: reason === 'replacement' ? 'New nurse assigned' : 'Backup nurse arranged',
-    body, date: now.date, time: now.time, link: `/pro/${toNurseId}`, read: false };
+    body, date: now.date, time: now.time, link: bookingIds?.length ? `/care/plan/${bookingIds[0]}` : "/bookings", read: false };
   next.notifications = [notification, ...(db.notifications ?? [])];
   return { db: next, dates: movedDates, shifts: moved, notification };
 }

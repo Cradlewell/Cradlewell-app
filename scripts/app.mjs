@@ -1,7 +1,7 @@
 // Run the Cradlewell demo in Expo Go: `npm run app`
 // 1. Builds the demo into the Expo app (mobile/webapp.js) — no web server or browser involved.
 // 2. Prints an Expo Go QR code in the terminal and saves it to qr/expo-go.png.
-// 3. Starts Expo. Same Wi-Fi by default; add `-- --tunnel` for a public tunnel where your network allows it.
+// 3. Starts Expo and keeps the app rebuilt on every save (scripts/watch-mobile.mjs). Same Wi-Fi by default; add `-- --tunnel` for a public tunnel where your network allows it.
 import { spawn, spawnSync } from 'node:child_process';
 import { networkInterfaces } from 'node:os';
 import { mkdirSync, existsSync } from 'node:fs';
@@ -53,7 +53,9 @@ if (!tunnel) {
 
 // 3. Start Expo (prints its own QR as well)
 const child = spawn(`npx ${args.join(' ')}`, { cwd: 'mobile', stdio: 'inherit', shell: true, env });
-const stop = () => { child.kill(); process.exit(0); };
+// 4. Rebuild the app whenever the demo changes, so the phone shows every edit (Expo reloads it).
+const watcher = spawn(process.execPath, ['scripts/watch-mobile.mjs'], { stdio: 'inherit', env: buildEnv });
+const stop = () => { watcher.kill(); child.kill(); process.exit(0); };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
 child.on('exit', (code) => process.exit(code ?? 0));

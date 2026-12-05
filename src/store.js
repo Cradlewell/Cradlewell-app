@@ -8,8 +8,8 @@ import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
 import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState } from './lib/sync.js';
 import {
-  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession,
-  requestReplacement,
+  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
+  requestReplacement, swapYoga, scheduleYogaClasses,
 } from './lib/bookings.js';
 
 const Ctx = createContext(null);
@@ -137,6 +137,25 @@ export function StoreProvider({ children }) {
     requestReplacement(planId, data) {
       const s = ref.current;
       const out = requestReplacement(s.db, planId, data, nowRef(s));
+      if (!out.error) commit({ ...s, db: out.db });
+      return out;
+    },
+    // The customer books one included consultation (not yoga) at a free time.
+    scheduleSession(input) {
+      const s = ref.current;
+      const out = schedulePackageSession(s.db, input, nowRef(s), s.db.externalExpertSlots ?? [], { byCustomer: true });
+      if (!out.error) commit({ ...s, db: out.db });
+      return out;
+    },
+    swapYoga(bookingId, optionId) {
+      const s = ref.current;
+      const out = swapYoga(s.db, bookingId, optionId, nowRef(s), Date.now());
+      if (!out.error) commit({ ...s, db: out.db });
+      return out;
+    },
+    scheduleYoga(input) {
+      const s = ref.current;
+      const out = scheduleYogaClasses(s.db, input, nowRef(s));
       if (!out.error) commit({ ...s, db: out.db });
       return out;
     },

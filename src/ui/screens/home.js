@@ -5,7 +5,7 @@ import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin } from 
 import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN } from '../../config.js';
-import { setBookingsTab } from './bookings.js';
+import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
 
 export const Logo = () => html`<div class="logo">
   <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#E8ECF7"/><path d="M10 17.5c0-3.6 2.7-6.5 6-6.5 2 0 3.7 1 4.8 2.6M22 14.5c0 3.6-2.7 6.5-6 6.5-2 0-3.7-1-4.8-2.6" fill="none" stroke="#5878DF" stroke-width="2.2" stroke-linecap="round"/></svg>
@@ -21,8 +21,8 @@ function Photo({ src, alt, icon, cls = '' }) {
 
 // Experts on Home, in this order, with short labels. Swipe or use the arrows to see the rest.
 const FEATURED = [
-  ['CW-E-002', 'Lactation'], ['CW-E-004', 'Yoga expert'], ['CW-E-003', 'Mental wellness'], ['CW-E-005', 'Physiotherapy'],
-  ['CW-E-006', 'Nutrition'], ['CW-E-008', 'Childbirth education'], ['CW-E-007', 'Garbha Samskar'], ['CW-E-009', 'Paediatrics'],
+  ['CW-E-002', 'Lactation'], ['CW-E-004', 'Yoga expert'], ['CW-E-003', 'Mental wellness'],
+  ['CW-E-007', 'Garbha Samskar'], ['CW-E-006', 'Nutrition'],
 ];
 
 // Experts this customer has booked (not cancelled), newest booking first; labels as on the experts list.
@@ -86,13 +86,13 @@ function NurseVisits({ db, now }) {
           <${Icon} name="chevron-right" size=${18} />
         </button>`;
       })}
-    </div>` : html`<div class="card visit empty-visit">
-      <span class="ic"><${Icon} name="calendar-clock" size=${22} /></span>
-      <span class="grow stack-sm" style="gap:2px">
-        <span class="strong">No nurse visit today or tomorrow</span>
-        <span class="small muted">Next visit: ${fmtDate(next.date)}, ${fmtTimeRange(next.start, next.end)} with ${getPerson(next.proId)?.name ?? 'your nurse'}</span>
+    </div>` : html`<button class="card visit empty-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
+      <span class="ic"><${Icon} name="calendar-clock" size=${30} stroke=${1.75} /></span>
+      <span class="grow stack-sm" style="gap:4px">
+        <span class="nv-title nv-date">${fmtDate(next.date, 'weekdayShort')}, ${fmtDate(next.date, 'short')} · <span class="nowrap">${fmtTimeRange(next.start, next.end)}</span></span>
+        <span class="nv-who">${getPerson(next.proId)?.name ?? 'Your nurse'}</span>
       </span>
-    </div>`}
+    </button>`}
   </section>`;
 }
 
@@ -102,36 +102,35 @@ function expertSessions(db, now) {
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
 }
 
-// "Live now" / "Join now" / "In 25 min" / "In 2 hrs" (today only).
+// "Live now" / "Join now" when the session can be joined; nothing before that.
 function sessionChip(s, now) {
   const left = absMin(s.date, s.start) - absMin(now.date, now.time);
   if (left <= 0) return ['ok', 'Live now'];
   if (left <= JOIN_WINDOW_MIN) return ['ok', 'Join now'];
-  if (s.date !== now.date) return null;
-  return ['lav', left < 60 ? `In ${left} min` : `In ${Math.round(left / 60)} hr${Math.round(left / 60) === 1 ? '' : 's'}`];
+  return null;
 }
 
+// The 2 soonest sessions: today's first, then tomorrow's, then the next ones after that.
 function ExpertSessions({ db, now }) {
   const all = expertSessions(db, now);
   if (!all.length) return null; // nothing booked: nothing to show
   const tomorrow = addDays(now.date, 1);
-  const day = (d) => (d === now.date ? 'Today' : d === tomorrow ? 'Tomorrow' : fmtDate(d).replace(/ \d{4}$/, ''));
+  const day = (d) => (d === now.date ? 'Today' : d === tomorrow ? 'Tomorrow' : `${fmtDate(d, 'weekdayShort')}, ${fmtDate(d, 'short')}`);
   return html`<section class="stack-sm expert-sessions">
     <div class="section-head">
       <h2 class="section-title">Expert sessions</h2>
-      <button class="link-btn small" onClick=${() => { setBookingsTab('upcoming'); navigate('/bookings'); }}>View all${all.length > 2 ? ` (${all.length})` : ''}</button>
+      <button class="link-btn small" onClick=${() => { setBookingsTab('upcoming', 'experts'); navigate('/bookings'); }}>View all${all.length > 2 ? ` (${all.length})` : ''}</button>
     </div>
     <div class="card-grid">
       ${all.slice(0, 2).map((s) => {
         const pro = getPerson(s.proId);
         const chip = sessionChip(s, now);
-        return html`<button class="card visit" onClick=${() => navigate(`/appointment/${s.id}`)} aria-label=${`${day(s.date)} ${fmtTime(s.start)}: ${s.title} with ${pro?.name ?? 'your expert'}`}>
+        return html`<button class="card visit" onClick=${() => navigate(`/appointment/${s.id}`)} aria-label=${`${day(s.date)} ${fmtTimeRange(s.start, s.end)}: ${s.title} with ${pro?.name ?? 'your expert'}`}>
           <${Avatar} person=${pro} size=${56} />
           <span class="grow stack-sm" style="gap:2px">
-            <span class="visit-when"><${Icon} name="video" size=${14} stroke=${2} />${day(s.date)} · ${fmtTime(s.start)}</span>
+            <span class="visit-when"><${Icon} name="video" size=${14} stroke=${2} /><span>${day(s.date)} · <span class="nowrap">${fmtTimeRange(s.start, s.end)}</span></span></span>
             <span class="strong">${s.title}</span>
-            <span class="small muted">${pro?.name ?? 'Expert'} · ${fmtTimeRange(s.start, s.end)}</span>
-            ${s.of > 1 && html`<span class="tiny muted">Session ${s.seq} of ${s.of}</span>`}
+            <span class="small muted">${pro?.name ?? 'Expert'}</span>
             ${chip && html`<span class=${`chip ${chip[0]}`} style="align-self:flex-start;margin-top:4px">${chip[1]}</span>`}
           </span>
           <${Icon} name="chevron-right" size=${18} />
@@ -145,7 +144,7 @@ function ExpertSessions({ db, now }) {
 // Photos live in assets/home/banners/ (replace a file with a sharper copy under the same name).
 const BANNERS = [
   { tone: 'lav', title: 'A little care makes a big difference.', sub: "From pregnancy to your baby's first birthday.", cta: 'Talk to an expert', id: 'expert', photo: 'assets/home/hero.jpg', alt: 'Mother holding her newborn baby', icon: 'baby' },
-  { tone: 'lav', title: 'A little care makes a big difference.', sub: "From pregnancy to your baby's first birthday.", cta: 'Explore your care options', id: 'care', photo: 'assets/home/banners/care.jpg', alt: 'Mother smiling at her newborn baby', icon: 'baby' },
+  { tone: 'lav', title: "With you at every step, mama.", sub: 'Nurses, lactation, yoga and more, at home or online.', cta: 'Explore your care options', id: 'care', photo: 'assets/home/banners/care.jpg', alt: 'Mother smiling at her newborn baby', icon: 'baby' },
   { tone: 'cream', title: 'Prepare for motherhood with confidence.', sub: 'Expert guidance for every stage of pregnancy.', cta: 'Explore pregnancy care', id: 'pregnancy', photo: 'assets/home/banners/pregnancy.jpg', alt: 'Pregnant woman standing at home', icon: 'heart' },
   { tone: 'mint', title: "Rest a little. We'll care for your little one.", sub: 'Professional newborn nursing, right at home.', cta: 'Find your nurse', id: 'nursing', photo: 'assets/home/banners/nursing.jpg', alt: 'Nurse feeding a newborn at home', icon: 'heart-handshake' },
   { tone: 'rose', title: "Feeding your baby shouldn't feel overwhelming.", sub: 'Personalised breastfeeding and lactation support.', cta: 'Find feeding support', id: 'feeding', photo: 'assets/home/banners/feeding.jpg', alt: 'Lactation consultant helping a mother feed her baby', icon: 'milk' },
@@ -227,6 +226,7 @@ export function Home() {
         wellness: () => navigate('/book/service/mental-wellness'),
       }} />
 
+      <${ScheduleCards} items=${toPlan(db, now)} />
       <section class="stack-sm">
         <h2 class="section-title">How can we care for you?</h2>
         <div class="care-circles">
@@ -255,11 +255,10 @@ export function AllExperts() {
     <div class="page">
       ${experts.length === 0 && html`<${Empty} icon="users" title="No experts booked yet." body="Experts you book appear here." />`}
       <div class="list">
-        ${experts.map((p) => html`<button class="list-row" onClick=${() => navigate(`/pro/${p.id}`)}>
+        ${experts.map((p) => html`<div class="list-row">
           <${Avatar} person=${p} size=${48} />
           <span class="grow"><span class="strong">${p.name}</span><br /><span class="small muted">${p.designation}</span></span>
-          <${Icon} name="chevron-right" size=${18} />
-        </button>`)}
+        </div>`)}
       </div>
     </div>
   </div>`;
@@ -267,7 +266,7 @@ export function AllExperts() {
 
 const notifIcon = {
   booking: 'circle-check', payment: 'receipt', reminder: 'calendar-clock', session_30: 'bell', session_10: 'bell-ring',
-  nurse_assigned: 'heart-handshake', nurse_changed: 'heart-handshake', rescheduled: 'calendar', cancelled: 'circle-x',
+  nurse_assigned: 'heart-handshake', nurse_changed: 'heart-handshake', rescheduled: 'calendar', schedule: 'calendar-plus', cancelled: 'circle-x',
   feedback: 'message-circle-heart', welcome: 'sparkles', enquiry: 'clipboard-list',
 };
 
@@ -313,6 +312,11 @@ export function MeetingView({ id }) {
 
 export function AppointmentDetail({ id }) {
   const { db, now } = useStore();
+  const [showAll, setShowAll] = useState(false);
+  const [allRows, setAllRows] = useState(false);
+  const schedRef = useRef(null);
+  // Opening the schedule scrolls the page up to it.
+  useEffect(() => { if (showAll) schedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [showAll]);
   const s = db.sessions.find((x) => x.id === id);
   if (!s) return html`<div><${TopBar} title="Appointment" back="/bookings" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
   const pro = getPerson(s.proId);
@@ -323,15 +327,18 @@ export function AppointmentDetail({ id }) {
   const online = s.mode === 'online' && status === 'confirmed';
   const canMove = canReschedule(s, now);
   const cutoff = fmtTime(fromMin(Math.max(0, toMin(s.start) - RESCHEDULE_CUTOFF_MIN)));
+  // View schedule: this booking's sessions with the same expert, shown here (not the whole care plan).
+  const withPro = booking ? db.sessions.filter((x) => x.bookingId === booking.id && x.proId === s.proId && x.mode === 'online' && x.status !== 'cancelled')
+    .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)) : [];
   return html`<div>
     <${TopBar} title="Appointment details" back="/bookings" />
     <div class="page">
       <div class="card stack">
         <div class="row between"><span class="strong">${s.title}</span><${StatusChip} status=${status} /></div>
         <div class="row">
-          <${Avatar} person=${pro} size=${56} onClick=${() => navigate(`/pro/${pro.id}`)} />
+          <${Avatar} person=${pro} size=${56} />
           <div class="grow">
-            <button class="name-link strong" onClick=${() => navigate(`/pro/${pro.id}`)}>${pro.name}</button>
+            <div class="strong">${pro.name}</div>
             <div class="muted small">${pro.designation}</div>
             <${SampleTag} person=${pro} />
           </div>
@@ -355,10 +362,18 @@ export function AppointmentDetail({ id }) {
           : 'Rescheduling closes 1 hour before the session starts.'} ${'The meeting link is only shown to you and your assigned professional.'}</p>`}
         ${status === 'cancelled' && html`<div class="alert bad small">This appointment was cancelled${payment?.status === 'refunded' ? ' and refunded (demo)' : ''}.</div>`}
       </div>
-      <div class="btn-row">
-        ${booking && booking.sessionsTotal > 1 && html`<button class="btn secondary" onClick=${() => navigate(`/care/plan/${booking.id}`)}>View schedule</button>`}
-        ${payment && html`<button class="btn soft" onClick=${() => navigate(`/receipt/${payment.id}`)}>View receipt</button>`}
-      </div>
+      ${booking && booking.sessionsTotal > 1 && html`<button class="btn secondary block" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>${showAll ? 'Hide schedule' : 'View schedule'}</button>`}
+      ${showAll && html`<section class="stack-sm pro-schedule" ref=${schedRef}>
+        <h2 class="section-title">Your sessions with ${pro.name}</h2>
+        <div class="list">${(allRows ? withPro : withPro.slice(0, 6)).map((x) => html`<button class=${`list-row ${x.id === s.id ? 'current' : ''}`} disabled=${x.id === s.id} onClick=${() => navigate(`/appointment/${x.id}`)}>
+          <span class="grow">
+            <span class="strong">${fmtDate(x.date, 'long')}</span><br/>
+            <span class="small muted">${x.title} · ${fmtTimeRange(x.start, x.end)}${x.id === s.id ? ' · this session' : ''}</span>
+          </span>
+          <${StatusChip} status=${displayStatus(x, now)} />
+        </button>`)}</div>
+        ${withPro.length > 6 && html`<button class="link-btn view-all" onClick=${() => setAllRows(!allRows)}>${allRows ? 'Show less' : `View all (${withPro.length})`}</button>`}
+      </section>`}
     </div>
   </div>`;
 }

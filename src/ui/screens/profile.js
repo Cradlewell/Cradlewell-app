@@ -1,7 +1,7 @@
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip } from '../components.js';
-import { getPerson, getService, getNursingPackage, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
+import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange } from '../../lib/dates.js';
 import { SUPPORT, DEMO_MODE } from '../../config.js';
@@ -38,8 +38,13 @@ export function Profile() {
         ${c.careStage && html`<span class="chip lav" style="margin-top:4px">${stageLabel(c.careStage)}</span>`}
       </div>
     </div>
+    <div class="card row help-card">
+      <span class="ic"><${Icon} name="headset" size=${22} /></span>
+      <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">Our care team is here ${SUPPORT.hours}.</span></span>
+      <a class="btn primary sm" href=${SUPPORT.url}>Contact us</a>
+    </div>
     <div class="list">
-      ${SECTIONS.map(([id, icon, label]) => html`<button class="list-row" onClick=${() => navigate(`/profile/${id}`)}>
+      ${SECTIONS.filter(([id]) => id !== 'help').map(([id, icon, label]) => html`<button class="list-row" onClick=${() => navigate(`/profile/${id}`)}>
         <span class="ic"><${Icon} name=${icon} size=${18} /></span><span class="grow">${label}</span><${Icon} name="chevron-right" size=${18} /></button>`)}
       <button class="list-row danger" onClick=${() => { if (confirm('Log out of Cradlewell?')) logout(); }}>
         <span class="ic"><${Icon} name="log-out" size=${18} /></span><span class="grow">Logout</span></button>

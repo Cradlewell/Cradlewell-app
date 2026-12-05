@@ -169,7 +169,6 @@ button.list-row:hover { background: #F7F8FC; }
 .btn.secondary:hover { background: #F5F7FD; }
 .btn.secondary { background: #fff; color: var(--primary); border-color: var(--primary); }
 .btn.soft { background: var(--lavender); color: var(--primary-dark); }
-.btn.ghost { background: transparent; color: var(--primary); }
 .btn.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
 .btn:disabled, .btn[aria-disabled='true'] { background: var(--grey-bg); color: #979AA3; border-color: transparent; cursor: not-allowed; box-shadow: none; }
 .btn-row { display: flex; gap: 10px; }
@@ -204,13 +203,9 @@ button.avatar { cursor: pointer; }
 .demo-tag { align-self: flex-start; width: fit-content; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--warn); background: var(--warn-bg); padding: 2px 8px; border-radius: 999px; }
 
 /* ---------- Appointment card ---------- */
-.appt { display: flex; flex-direction: column; gap: 12px; }
-.appt .time { font-weight: 700; font-size: 16px; }
-.appt .who { display: flex; gap: 12px; align-items: center; }
-.appt .svc { font-weight: 600; }
+
 /* Inline name link: padding extends the tap area to 44px without changing the layout. */
-.name-link { border: 0; background: none; padding: 12px 0; margin: -12px 0; text-align: left; color: var(--text); font-weight: 500; cursor: pointer; display: inline-block; vertical-align: baseline; }
-.name-link:hover { color: var(--primary); text-decoration: underline; }
+
 .meta { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
 
 /* ---------- Grids & tiles ---------- */
@@ -220,14 +215,6 @@ button.avatar { cursor: pointer; }
 .team-item:hover { background: #fff; }
 .team-item .n { font-weight: 600; font-size: 14px; }
 .team-item .d { font-size: 12px; color: var(--muted); line-height: 1.3; }
-.tile {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
-  min-height: 104px; padding: 12px 6px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius);
-  font-weight: 600; font-size: 13px; line-height: 1.25;
-}
-.tile { transition: border-color .2s var(--ease), box-shadow .2s var(--ease), transform .2s var(--ease); }
-.tile:hover { border-color: var(--primary); }
-.tile .ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--lavender); color: var(--primary); }
 .month { min-height: 64px; border: 1px solid var(--border); background: #fff; border-radius: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .month small { font-weight: 500; color: var(--muted); font-size: 12px; }
 .month.selected, .opt.selected { border-color: var(--primary); background: var(--lavender); color: var(--primary-dark); box-shadow: 0 0 0 1px var(--primary); }
@@ -316,11 +303,9 @@ button.avatar { cursor: pointer; }
   :root { --gutter: 14px; }
   .greet { font-size: 23px; }
   .grid3 { gap: 6px; }
-  .tile { font-size: 12px; }
   .datechip { width: 58px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-
 
 /* Book Care single page */
 .type-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -332,19 +317,13 @@ button.avatar { cursor: pointer; }
 .q { font-weight: 600; font-size: 16px; }
 .month-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .mchip { min-height: 44px; border: 1px solid var(--border); border-radius: 10px; background: #fff; font-weight: 600; padding: 0; }
-.mchip.selected, .achip.selected { background: var(--lavender); border-color: var(--primary); color: var(--primary-dark); box-shadow: 0 0 0 1px var(--primary); }
-.age-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.achip { min-height: 44px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: #fff; font-weight: 500; font-size: 14px; }
+.mchip.selected { background: var(--lavender); border-color: var(--primary); color: var(--primary-dark); box-shadow: 0 0 0 1px var(--primary); }
 @media (max-width: 340px) { .month-row { grid-template-columns: repeat(4, 1fr); } }
-.tile.later { background: #FAFBFC; border-style: dashed; color: var(--muted); cursor: default; }
-.tile.later .ic { background: var(--grey-bg); color: #979AA3; }
 
 .btn.dark { background: #101114; color: #fff; border-radius: 999px; }
 .btn.dark:hover { background: #282A30; }
 
 /* Nursing plan: From → To dates */
-.date-span { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; background: var(--lav, #E7EBF7); border-radius: 14px; padding: 12px 14px; }
-.date-span-arrow { color: var(--primary); font-size: 20px; font-weight: 600; }
 
 /* ---------- Home (same for every customer) ---------- */
 .icon-btn.round { border: 1px solid var(--border); border-radius: 50%; background: #fff; }
@@ -384,6 +363,47 @@ h2.section-title { margin: 0; }
 /* ---------- Nursing care: card, extend, replace ---------- */
 .nurse-row { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: none; padding: 0; text-align: left; color: var(--text); }
 .nurse-row > svg { color: var(--primary); flex: none; }
+.care-card-n .nurse-row { align-items: flex-start; }
+.care-card-n .nurse-row > .chip { flex: none; }
+.sched-card { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; font: inherit; color: var(--text); padding: 10px 12px; cursor: pointer; }
+.sched-card .strong { font-size: 15px; }
+.sched-go { flex: none; font-size: 13px; font-weight: 700; color: #fff; background: var(--primary); border-radius: 999px; padding: 7px 14px; }
+.expert-pick { display: grid; gap: 8px; }
+.expert-pick button { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1.5px solid var(--line, #E3E5ED); border-radius: 14px; background: #fff; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.expert-pick button > span { display: flex; flex-direction: column; }
+.expert-pick button.active { border-color: var(--primary); background: var(--lavender); }
+.appt-section .view-all { align-self: center; margin-top: 4px; }
+.appt-card .moved-note { margin-top: 4px; }
+.nurse-who { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; border: 0; background: none; padding: 0; text-align: left; color: var(--text); font: inherit; }
+/* Care details: nursing schedule and plan actions */
+.plan-head { gap: 14px; }
+.plan-head .cp-title { font-size: 22px; }
+.plan-rule { height: 1px; background: rgba(88, 120, 223, 0.18); }
+.plan-line { display: flex; align-items: flex-start; gap: 14px; font-size: 15px; color: var(--text); }
+.plan-line > svg { color: var(--primary); flex: none; margin-top: 1px; }
+.plan-line > span { display: flex; flex-direction: column; gap: 2px; }
+.plan-nurse { align-items: center; border: 0; background: none; padding: 0; text-align: left; font: inherit; }
+.plan-nurse .avatar { margin-left: -10px; margin-right: -10px; }
+/* Nursing schedule: month calendar and the chosen day's visit */
+.visit-cal, .vd-card { display: flex; flex-direction: column; }
+.visit-cal { gap: 10px; }
+.vc-month { font-size: 17px; }
+.vc-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px 4px; }
+.vc-wd { text-align: center; font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0; }
+.vc-day { position: relative; height: 40px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 14px; color: #6B7080; cursor: pointer; }
+.vc-day.today { color: var(--text); font-weight: 700; }
+.vc-day.has { background: var(--lavender); color: var(--primary); font-weight: 700; }
+.vc-day.has i { position: absolute; left: 50%; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.vc-day.sel { background: var(--primary); color: #fff; font-weight: 700; }
+.vc-day:not(.sel):not(.has):hover { background: #F1F3F9; }
+.vc-legend { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; color: var(--muted); padding-top: 4px; }
+.vc-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.vd-card { gap: 12px; }
+.vd-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.vd-status:not(.ic)::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.vd-status.ok { color: var(--ok); }
+.vd-status.warn { color: var(--warn); }
+.vd-nurse { display: flex; align-items: center; gap: 12px; border: 0; background: none; padding: 0; font: inherit; font-size: 17px; color: var(--text); text-align: left; }
 .caps { text-transform: uppercase; letter-spacing: 0.04em; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .steps .bar { display: block; height: 4px; border-radius: 2px; background: var(--border); }
@@ -428,7 +448,7 @@ textarea.input { min-height: 88px; padding-top: 12px; resize: vertical; font: in
 
 /* Mouse and trackpad only: tappable cards lift a little under the pointer. */
 @media (hover: hover) and (pointer: fine) {
-  .card.selectable:hover, .tile:not(.later):hover, .ext-opt:hover, .opt:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+  .card.selectable:hover, .ext-opt:hover, .opt:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
   .card.selectable, .ext-opt, .opt { transition: transform .2s var(--ease), box-shadow .2s var(--ease), border-color .2s var(--ease); }
   .care-circle:hover .circle-photo { transform: translateY(-3px) scale(1.03); box-shadow: 0 0 0 3px #fff, 0 14px 26px -10px rgba(31, 41, 75, 0.35); }
   .btn.primary:hover { transform: translateY(-1px); }
@@ -559,7 +579,12 @@ button.visit { cursor: pointer; }
 .visit > svg { color: #A3A8B8; flex: none; }
 .visit .avatar { box-shadow: 0 0 0 3px #fff, 0 6px 16px -6px rgba(31, 41, 75, 0.3); }
 .visit-when { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--primary); letter-spacing: 0.02em; }
-.empty-visit .ic { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: var(--lavender); color: var(--primary); flex: none; }
+.empty-visit { gap: 16px; padding: 18px; }
+.empty-visit .ic { width: 60px; height: 60px; border-radius: 18px; display: grid; place-items: center; background: var(--lavender); color: var(--primary); flex: none; }
+.empty-visit .nv-title { font-size: 17px; font-weight: 700; color: var(--text); }
+.empty-visit .nv-date { font-size: 15px; font-weight: 700; color: var(--primary); }
+.empty-visit .nv-who { font-size: 14px; color: var(--muted, #8A8FA3); }
+.nowrap { white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) {
   button.visit { transition: transform .2s var(--ease), box-shadow .2s var(--ease); }
   button.visit:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
@@ -567,37 +592,14 @@ button.visit { cursor: pointer; }
 .nurse-visits .card-grid, .expert-sessions .card-grid { align-items: stretch; }
 
 /* Service tiles with an illustration (Book Care) */
-.tile-art { width: 64px; height: 64px; object-fit: contain; filter: drop-shadow(0 4px 8px rgba(31, 41, 75, 0.16)); transition: transform .3s var(--ease); }
-.tile:has(.tile-art) { gap: 6px; padding-top: 10px; }
-.tile.later .tile-art { filter: grayscale(0.7) opacity(0.6); }
-@media (hover: hover) and (pointer: fine) { .tile:hover .tile-art { transform: translateY(-2px) scale(1.04); } }
-@media (min-width: 700px) { .tile-art { width: 76px; height: 76px; } }
-@media (max-width: 360px) { .tile-art { width: 54px; height: 54px; } }
+
 /* My Bookings: count tiles as tabs, nursing package card and appointment cards */
 .bookings-head { gap: 12px; }
-.stat-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.stat-tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 104px; padding: 12px 6px; border: 1px solid var(--border); border-radius: 16px; background: #fff; color: var(--primary); font: inherit; cursor: pointer; box-shadow: var(--shadow); transition: background .2s var(--ease), box-shadow .2s var(--ease), transform .15s var(--ease); }
-.stat-tabs .count { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.1; }
-.stat-tabs .label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
-.stat-tabs button.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: var(--shadow-brand); }
-.stat-tabs button.active .count, .stat-tabs button.active .label { color: #fff; }
-.stat-tabs button:active { transform: scale(0.97); }
-.stat-tabs button:focus-visible { outline: 3px solid var(--lavender); outline-offset: 2px; }
-.eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--primary); }
 .meta-line { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text); }
 .meta-line svg { color: var(--primary); flex: none; }
 .shift-progress { background: var(--lavender); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 .shift-progress .progress { background: rgba(88, 120, 223, 0.18); }
-.appt .name-link { color: var(--muted); font-weight: 400; }
 .care-card-n .nurse-row .tiny { color: var(--text); }
-@media (max-width: 360px) { .stat-tabs { gap: 8px; } .stat-tabs button { min-height: 92px; } .stat-tabs .count { font-size: 21px; } }
-@media (min-width: 700px) { .stat-tabs { gap: 14px; } .stat-tabs button { min-height: 112px; } }
-.btn.join-wait { background: #F4F5F9; border-color: var(--border); color: var(--muted); border-radius: 999px; opacity: 1; }
-.appt .btn.outline { color: var(--text); }
-.help-row { display: flex; align-items: center; gap: 14px; width: 100%; padding: 16px 18px; border: 0; border-radius: 16px; background: var(--lavender); color: var(--text); text-align: left; font: inherit; cursor: pointer; transition: transform .15s var(--ease); }
-.help-row .ic { color: var(--primary); display: grid; place-items: center; flex: none; }
-.help-row > svg { color: var(--primary); flex: none; }
-.help-row:active { transform: scale(0.99); }
 
 /* Visit Details */
 .visit-hero { background: linear-gradient(135deg, #E9EDF9 0%, #EEF1F9 55%, #F3EFF8 100%); border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow); }
@@ -620,6 +622,58 @@ button.visit { cursor: pointer; }
 .included summary svg { color: var(--primary); transition: transform .2s var(--ease); }
 .included[open] summary svg { transform: rotate(90deg); }
 .included ul { margin: 12px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--text); font-size: 14px; }
-.next-visit { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: #fff; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
-.next-visit > svg { color: var(--primary); flex: none; }
-.next-visit:hover { border-color: var(--primary); }
+.shift-seg { grid-template-columns: 1fr 1fr; }
+.shift-seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.expert-filter { grid-template-columns: repeat(3, 1fr); }
+.care-choice { grid-template-columns: repeat(3, 1fr); }
+.care-choice button { flex-direction: column; gap: 6px; min-height: 84px; padding: 10px 6px; font-size: 14px; line-height: 1.2; text-align: center; }
+
+/* ---------- My Bookings ---------- */
+.bk-tabs { display: grid; grid-template-columns: repeat(2, 1fr); border-bottom: 1px solid var(--border); margin-top: 4px; }
+.bk-tabs button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 60px; padding: 4px 4px 10px; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.bk-tabs .count { font-size: 20px; font-weight: 700; line-height: 1.2; }
+.bk-tabs .label { font-size: 13px; font-weight: 500; }
+.bk-tabs button.active { color: var(--primary-dark); }
+.bk-tabs button.active .count { color: var(--primary); }
+.bk-tabs button.active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--primary); }
+.bk-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.bk-filters button { min-height: 38px; padding: 0 16px; border: 1px solid var(--border); border-radius: 999px; background: #fff; color: var(--text); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; }
+.bk-filters button.active { background: var(--lavender); border-color: var(--lavender); color: var(--primary-dark); font-weight: 600; }
+
+/* Ongoing care: nursing plans and pregnancy packages */
+.care-panel { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 18px; background: var(--lavender); }
+.cp-eyebrow { font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #67708F; }
+.cp-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
+.cp-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.cp-status.ok { color: var(--ok); }
+.cp-status.warn { color: var(--warn); }
+.cp-status.grey { color: var(--muted); }
+.cp-status.lav { color: var(--primary-dark); }
+.cp-title { font-size: 19px; font-weight: 600; color: var(--primary-dark); letter-spacing: -0.01em; margin-top: -4px; }
+.care-panel .shift-progress { display: flex; flex-direction: column; gap: 8px; padding: 0; background: none; border: 0; }
+.care-panel .progress { height: 6px; background: rgba(88, 120, 223, 0.18); }
+.cp-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; border-top: 1px solid rgba(88, 120, 223, 0.18); }
+.cp-foot .link-btn { display: inline-flex; align-items: center; gap: 4px; padding-left: 0; }
+
+/* Appointments: a list, not cards */
+
+/* Nothing to show / new customer */
+.bk-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 36px 8px 8px; text-align: center; }
+.bk-art { display: grid; place-items: center; width: 136px; height: 136px; margin-bottom: 14px; border: 1px solid var(--border); border-radius: 24px; background: #fff; }
+.bk-empty h2 { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+.bk-empty p { font-size: 14px; }
+.bk-empty .btn { max-width: 340px; margin-top: 14px; }
+.help-card { gap: 12px; }
+.help-card .ic { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--lavender); color: var(--primary); flex: none; }
+
+/* Yoga swap (nurse + expert packages) */
+.swap-hint { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.swap-opt { align-items: center; }
+.swap-opt .ic { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: var(--lavender); color: var(--primary); flex: none; }
+.yoga-card .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.yoga-pick .ic { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: var(--lavender); color: var(--primary); flex: none; }
+.yoga-dates { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.yoga-dates li { display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; }
+.pro-schedule .list-row.current { opacity: 1; background: var(--lavender); cursor: default; }
+.pro-schedule { scroll-margin-top: 72px; }
+.card.visit:disabled { cursor: default; }

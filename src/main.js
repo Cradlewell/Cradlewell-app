@@ -1,14 +1,14 @@
 import { html, render, useRoute, match, navigate, Icon, useRef } from './ui/core.js';
 import { StoreProvider, useStore } from './store.js';
 import { Home, AllExperts, Notifications, AppointmentDetail, MeetingView, Logo } from './ui/screens/home.js';
-import { MyBookings, Reschedule, Rescheduled } from './ui/screens/bookings.js';
+import { MyBookings, Reschedule, Rescheduled, ScheduleSession } from './ui/screens/bookings.js';
 import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
-import { PlanDetail } from './ui/screens/care.js';
+import { PlanDetail, PlanSchedule, PlanExperts, YogaSwap, YogaChoice, YogaSchedule } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { VisitDetails } from './ui/screens/visit.js';
 import { BookStart, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
 import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
-import { Review, Confirmed, Receipt } from './ui/screens/checkout.js';
+import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/checkout.js';
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 
 const ROUTES = [
@@ -22,10 +22,17 @@ const ROUTES = [
   ['/appointment/:id/rescheduled', Rescheduled, 'bookings'],
   ['/appointment/:id/join', MeetingView, 'bookings'],
   ['/appointment/:id', AppointmentDetail, 'bookings'],
+  ['/schedule/:bookingId/:serviceId/:done', ScheduleSession, 'bookings'], // after a yoga swap: each new session in turn
+  ['/schedule/:bookingId/:serviceId', ScheduleSession, 'bookings'], // customer books an included consultation
   ['/care', MyBookings, 'bookings'], // old My Care link: now My Bookings
+  ['/care/plan/:id/schedule', PlanSchedule, 'bookings'],
+  ['/care/plan/:id/experts', PlanExperts, 'bookings'],
+  ['/care/plan/:id/yoga-swap', YogaSwap, 'bookings'],
+  ['/yoga/:id/schedule', YogaSchedule, 'bookings'],
+  ['/yoga/:id', YogaChoice, 'bookings'],
   ['/care/plan/:id', PlanDetail, 'bookings'],
   ['/visit/:id', VisitDetails, null], // one home nursing visit (shift)
-  ['/pro/:id/visit', ProProfile, null], // from Home > Nurse visits: the profile only, no booking buttons
+  ['/pro/:id/visit', ProProfile, null], // from a booking, visit or reschedule: the profile only, no booking buttons
   ['/pro/:id', ProProfile, null],
   ['/book-expert', BookExpert, 'experts'],
   ['/book', BookStart, 'book'],
@@ -41,6 +48,7 @@ const ROUTES = [
   ['/book/nursing/nurses', NurseList, 'book'],
   ['/book/review', Review, 'book'],
   ['/book/confirmed/:id', Confirmed, 'book'],
+  ['/scheduled/:id', ScheduledConfirmed, 'bookings'],
   ['/receipt/:id', Receipt, 'profile'],
   ['/profile', Profile, 'profile'],
   ['/profile/:section', ProfileSection, 'profile'],

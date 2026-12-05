@@ -2,16 +2,19 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, SampleTag, Steps } from '../components.js';
 import { EXTEND_STEPS } from './nursing-care.js';
-import { nursingPackages, getNursingPackage, getPerson, nurses } from '../../lib/catalog.js';
-import { serviceDates, validateRange, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
+import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice } from '../../lib/catalog.js';
+import { serviceDates, validateRange, earliestStart, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption } from '../../lib/bookings.js';
-import { addDays, dow, fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
-import { DEMO_MODE, SHIFT_OPTIONS } from '../../config.js';
+import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
+import { SHIFT_OPTIONS } from '../../config.js';
 
 export const AREAS = ['Whitefield', 'Marathahalli', 'KR Puram', 'Indiranagar', 'HSR Layout', 'Bellandur', 'Koramangala', 'Sarjapur Road', 'Electronic City'];
 
-// Default first service day: the first non-Sunday at least 4 days ahead (7 Dec in the demo).
-const defaultStart = (today) => { let d = addDays(today, 4); while (dow(d) === 0) d = addDays(d, 1); return d; };
+// First day care can start for the chosen shift timing: today if it has not started yet, else tomorrow (never a Sunday).
+// This is also the default start date.
+const firstCareDay = (now, n, pkg) => earliestStart(now, shiftOption(n.shiftType, n.shiftId)?.start, pkg.weeklyOff);
+// The package rules for the chosen dates, with that first day.
+export const nursingDatesError = (pkg, n, now) => validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg));
 
 // Book a Nurse, step 1: with or without expert sessions. Then the matching packages.
 const NURSE_TYPES = [
@@ -42,65 +45,87 @@ function TypePhoto({ src, icon }) {
 }
 
 export function NursingPackages() {
-  const { db, now, draft, setDraft } = useStore();
-  const current = draft.nursing?.packageId;
+  const { draft } = useStore();
   const withExpert = draft.nurseType === 'expert';
-  const list = nursingPackages(withExpert);
-  const pick = (pkg) => {
-    const prev = (!draft.extendsBookingId && draft.nursing) || {};
-    const start = prev.start && !validateRange({ ...pkg }, prev.start, serviceDates(prev.start, pkg.serviceDays, pkg.weeklyOff).at(-1), now.date) ? prev.start : defaultStart(now.date);
-    const shiftType = pkg.shiftTypes.includes(prev.shiftType) ? prev.shiftType : pkg.shiftTypes[0];
-    setDraft({
-      kind: 'nursing',
-      serviceId: draft.serviceId ?? 'newborn-nursing',
-      nurseId: null,
-      extendsBookingId: null, // a new package, not an extension
-      nursing: {
-        packageId: pkg.id, start, end: serviceDates(start, pkg.serviceDays, pkg.weeklyOff).at(-1),
-        shiftType, shiftId: SHIFT_OPTIONS[shiftType].some((s) => s.id === prev.shiftId) ? prev.shiftId : (shiftType === 'day' ? 'd-0900' : 'n-2100'),
-        addressId: prev.addressId ?? db.addresses[0]?.id,
-      },
-    });
-    navigate('/book/nursing/dates');
-  };
   const preferred = draft.preferredNurseId && getPerson(draft.preferredNurseId);
   return html`<div>
     <${TopBar} title=${withExpert ? 'Nurse with expert' : 'Newborn nursing'} back="/book/nurse-type" />
     <div class="page">
       <div class="page-intro">
         <h1 class="page-title" style="font-size:21px">Choose a care package</h1>
-        <p class="sub">${withExpert ? 'A trained newborn nurse at your home, plus online expert sessions. Our care team schedules the sessions with you.' : 'A trained newborn nurse at your home.'} Sundays are weekly offs.</p>
+        <p class="sub">${withExpert ? 'A trained newborn nurse at your home, plus online expert sessions. After booking, choose a date and time for each expert session from Home or My Bookings.' : 'A trained newborn nurse at your home.'} Sundays are weekly offs.</p>
       </div>
       ${draft.serviceId === 'advance-nursing' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Booking in advance? Choose a start date close to your expected delivery date. You can change it later with your care coordinator.</span></div>`}
       ${preferred && html`<div class="alert info small"><${Icon} name="heart-handshake" size=${18} /><span>You picked ${preferred.name}. Choose a package and dates to check her availability.</span></div>`}
-      ${list.length === 0 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>No packages here yet. Please check the other option.</span></div>`}
-      ${list.map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
-        <div class="row between">
-          <span class="strong" style="font-size:17px">${p.name}</span>
-          <span class="price">${rupees(p.price)}</span>
-        </div>
-        <div class="stack-sm small">
-          <span class="row" style="gap:8px"><${Icon} name="calendar" size=${16} />${p.durationLabel}</span>
-          <span class="row" style="gap:8px"><${Icon} name=${p.shiftTypes.includes('night') && !p.shiftTypes.includes('day') ? 'moon' : 'sun'} size=${16} />${p.hoursLabel}</span>
-          ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name="video" size=${16} />${x}</span>`)}
-        </div>
-        ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
-      </button>`)}
-      <p class="tiny muted">Demonstration prices.${DEMO_MODE ? '' : ''}</p>
+      <${NursePackageList} withExpert=${withExpert} />
     </div>
   </div>`;
+}
+
+// Day / Night buttons and that shift's nurse packages. Used on the Book a Nurse screen and in Book Care.
+// from: where Back on the dates screen returns to.
+export function NursePackageList({ withExpert, from = '/book/nursing' }) {
+  const { db, now, draft, setDraft } = useStore();
+  const current = draft.nursing?.packageId;
+  // Day or night: each shift has its own packages.
+  const [shift, setShift] = useState(draft.nursing?.shiftType === 'night' ? 'night' : 'day');
+  const list = nursingPackages(withExpert).filter((p) => p.shiftTypes.includes(shift));
+  const pick = (pkg) => {
+    const prev = (!draft.extendsBookingId && draft.nursing) || {};
+    const shiftType = pkg.shiftTypes.includes(shift) ? shift : pkg.shiftTypes[0];
+    const shiftId = SHIFT_OPTIONS[shiftType].some((s) => s.id === prev.shiftId) ? prev.shiftId : (shiftType === 'day' ? 'd-0900' : 'n-2100');
+    // Keep a start date the customer chose before if it still works; otherwise the first possible day.
+    const first = firstCareDay(now, { shiftType, shiftId }, pkg);
+    const start = prev.start && !validateRange(pkg, prev.start, serviceDates(prev.start, pkg.serviceDays, pkg.weeklyOff).at(-1), now.date, first) ? prev.start : first;
+    setDraft({
+      kind: 'nursing',
+      serviceId: draft.serviceId ?? 'newborn-nursing',
+      nurseType: withExpert ? 'expert' : 'nurse',
+      nurseBack: from,
+      nurseId: null,
+      extendsBookingId: null, // a new package, not an extension
+      nursing: {
+        packageId: pkg.id, start, end: serviceDates(start, pkg.serviceDays, pkg.weeklyOff).at(-1),
+        shiftType, shiftId,
+        addressId: prev.addressId ?? db.addresses[0]?.id,
+      },
+    });
+    navigate('/book/nursing/dates');
+  };
+  return html`
+    <div class="seg shift-seg" role="tablist" aria-label="Shift">
+      ${[['day', 'Day', 'sun'], ['night', 'Night', 'moon']].map(([id, label, icon]) => html`<button role="tab" aria-selected=${shift === id} class=${shift === id ? 'active' : ''} onClick=${() => setShift(id)}>
+        <${Icon} name=${icon} size=${17} /> ${label}</button>`)}
+    </div>
+    ${list.length === 0 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>No packages here yet. Please check the other option.</span></div>`}
+    ${list.map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
+      <div class="row between">
+        <span class="strong" style="font-size:17px">${p.name}</span>
+        <span class="price">${rupees(packagePrice(p, shift))}</span>
+      </div>
+      <div class="stack-sm small">
+        <span class="row" style="gap:8px"><${Icon} name="calendar" size=${16} />${p.durationLabel}</span>
+        <span class="row" style="gap:8px"><${Icon} name=${shift === 'night' ? 'moon' : 'sun'} size=${16} />${p.shiftTypes.length > 1 ? (shift === 'night' ? '9 hours per night' : '8 hours per day') : p.hoursLabel}</span>
+        ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name=${/yoga/i.test(x) ? 'flower-2' : 'video'} size=${16} />${x}</span>`)}
+      </div>
+      ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the yoga classes for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
+      ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
+    </button>`)}
+    <p class="tiny muted">Demonstration prices. Sundays are weekly offs.</p>`;
 }
 
 export function NursingDates() {
   const { db, now, draft, setNursing, setDb } = useStore();
   const n = draft.nursing;
-  useEffect(() => { if (!n?.packageId) replace('/book/nursing'); }, []);
+  const back = draft.nurseBack ?? '/book/nursing';
+  useEffect(() => { if (!n?.packageId) replace(back); }, []);
   const [adding, setAdding] = useState(false);
   const [addr, setAddr] = useState({ label: 'Home', line1: '', line2: '', area: 'Whitefield', pincode: '' });
   if (!n?.packageId) return null;
   const pkg = getNursingPackage(n.packageId);
   const suggestedEnd = n.start ? serviceDates(n.start, pkg.serviceDays, pkg.weeklyOff).at(-1) : null;
-  const error = validateRange(pkg, n.start, n.end, now.date);
+  const first = firstCareDay(now, n, pkg);
+  const error = nursingDatesError(pkg, n, now);
   const shift = shiftOption(n.shiftType, n.shiftId);
   const address = db.addresses.find((a) => a.id === n.addressId);
   const offs = n.start && n.end && n.end >= n.start ? weeklyOffDates(n.start, n.end, pkg.weeklyOff) : [];
@@ -108,6 +133,11 @@ export function NursingDates() {
   const addrError = !address ? 'Add the full care address.' : null;
 
   const setStart = (v) => setNursing({ start: v, end: v ? serviceDates(v, pkg.serviceDays, pkg.weeklyOff).at(-1) : '' });
+  // A timing that has already started today moves a start date of today to the next possible day.
+  const pickTiming = (shiftId) => {
+    const f = firstCareDay(now, { ...n, shiftId }, pkg);
+    setNursing(n.start && n.start < f ? { shiftId, start: f, end: serviceDates(f, pkg.serviceDays, pkg.weeklyOff).at(-1) } : { shiftId });
+  };
   const saveAddress = () => {
     if (!addr.line1.trim() || !addr.pincode.trim()) return;
     const id = `A-${Date.now()}`;
@@ -117,24 +147,20 @@ export function NursingDates() {
   };
 
   return html`<div>
-    <${TopBar} title="Care dates" back="/book/nursing" />
+    <${TopBar} title="Care dates" back=${back} />
     <div class="page">
-      <div class="stage-bar"><span>${pkg.name} · ${rupees(pkg.price)}</span><button class="link-btn" onClick=${() => navigate('/book/nursing')}>Change</button></div>
+      <div class="stage-bar"><span>${pkg.name} · ${n.shiftType === 'night' ? 'Night' : 'Day'} · ${rupees(packagePrice(pkg, n.shiftType))}</span><button class="link-btn" onClick=${() => navigate(back)}>Change</button></div>
       <div class="grid2">
         <div class="field"><label for="start">Care start date</label>
-          <input id="start" type="date" class="input" min=${addDays(now.date, 1)} value=${n.start || ''} onInput=${(e) => setStart(e.target.value)} /></div>
+          <input id="start" type="date" class="input" min=${first} value=${n.start || ''} onInput=${(e) => setStart(e.target.value)} /></div>
         <div class="field"><label for="end">Care end date</label>
           <input id="end" type="date" class="input" min=${n.start || ''} value=${n.end || ''} onInput=${(e) => setNursing({ end: e.target.value })} /></div>
       </div>
       ${n.end !== suggestedEnd && suggestedEnd && html`<button class="link-btn" style="align-self:flex-start" onClick=${() => setNursing({ end: suggestedEnd })}>Use suggested end date (${fmtDate(suggestedEnd, 'short')})</button>`}
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
-      <div class="field"><label>Shift type</label>
-        <div class="btn-row">${pkg.shiftTypes.map((t) => html`<button class=${`opt ${n.shiftType === t ? 'selected' : ''}`} style="justify-content:center"
-          onClick=${() => setNursing({ shiftType: t, shiftId: SHIFT_OPTIONS[t][0].id })}><${Icon} name=${t === 'day' ? 'sun' : 'moon'} size=${18} />${t === 'day' ? 'Day' : 'Night'}</button>`)}</div>
-      </div>
-      <div class="field"><label>Preferred shift timings</label>
-        <div class="stack-sm">${SHIFT_OPTIONS[n.shiftType].map((s) => html`<button class=${`opt ${n.shiftId === s.id ? 'selected' : ''}`} onClick=${() => setNursing({ shiftId: s.id })}>
+      <div class="field"><label>Preferred ${n.shiftType === 'night' ? 'night' : 'day'} shift timings</label>
+        <div class="stack-sm">${SHIFT_OPTIONS[n.shiftType].map((s) => html`<button class=${`opt ${n.shiftId === s.id ? 'selected' : ''}`} onClick=${() => pickTiming(s.id)}>
           <span class="radio"></span>${fmtTimeRange(s.start, s.end)}${n.shiftType === 'night' ? html`<span class="muted small">(ends next morning)</span>` : ''}</button>`)}</div>
       </div>
 
@@ -165,7 +191,7 @@ export function NursingDates() {
           <dt>Weekly offs</dt><dd>${offs.length ? `Sundays (${fmtDateRuns(offs)})` : 'Sundays (none in range)'}</dd>
           <dt>Shift</dt><dd>${fmtTimeRange(shift.start, shift.end)}</dd>
           <dt>Location</dt><dd>${address ? address.area : '—'}</dd>
-          <dt>Total</dt><dd class="strong">${rupees(pkg.price)}</dd>
+          <dt>Total</dt><dd class="strong">${rupees(packagePrice(pkg, n.shiftType))}</dd>
         </dl>
       </div>
       <div class="sticky-cta">
@@ -179,24 +205,47 @@ export function NurseList() {
   const { db, now, nowMs, draft, setNursing, reserve, toast } = useStore();
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
-  const invalid = !pkg || validateRange(pkg, n.start, n.end, now.date);
+  const invalid = !pkg || nursingDatesError(pkg, n, now);
   useEffect(() => { if (invalid) replace(pkg ? '/book/nursing/dates' : '/book/nursing'); }, []);
   if (invalid) return null;
   const req = nursingRequest(db, n);
   // The customer's own active hold should not hide the nurse from her own search.
   const { available, unavailable } = searchNurses(nurses, req, nurseCtx(db, nowMs, draft.reservationId), pkg);
   const pref = draft.preferredNurseId;
-  available.sort((a, b) => (b.nurse.id === pref) - (a.nurse.id === pref));
+  const first = (a, b) => (b.nurse.id === pref) - (a.nurse.id === pref);
+  available.sort(first);
+  unavailable.sort(first);
+  const ext = draft.extendsBookingId;
+  // Extending care: the current nurse only (if free), else the other free nurses; or a different nurse.
+  // Unavailable nurses are shown only when no one is free, with when they are free next.
+  const choice = ext ? draft.nurseChoice ?? 'same' : null;
+  const current = available.find((x) => x.nurse.id === pref);
+  const shown = choice === 'same' ? (current ? [current] : available) : choice === 'different' ? available.filter((x) => x.nurse.id !== pref) : available;
+  // Same nurse asked for but not free: their card (with when they are free next) comes first, then the other free nurses.
+  const prefBusy = choice === 'same' && !current ? unavailable.find((x) => x.nurse.id === pref) : null;
+  const busy = shown.length ? [] : choice ? unavailable.filter((x) => x.nurse.id !== pref) : unavailable;
 
   const select = (nurse) => {
     const out = reserve(nurse.id);
     if (out.error) toast(out.error); else navigate('/book/review');
   };
   // Extending care: step 2 of 3, back goes to the extension screen.
-  const ext = draft.extendsBookingId;
   const datesPage = ext ? `/bookings/extend/${ext}` : '/book/nursing/dates';
   const changeTo = (next) => { setNursing({ start: next.start, end: next.end }); navigate(datesPage); };
   const meta = (x) => html`<span class="small muted">${x.qualification} · ${x.experience} years of experience</span>`;
+  // A nurse who is not free for these dates: only when they are free next (start date) for this package.
+  const busyCard = ({ nurse, next }, mine) => html`<article class="card stack busy-nurse" style="background:#FCFDFE">
+    <div class="row top">
+      <${Avatar} person=${nurse} size=${64} />
+      <div class="grow stack-sm" style="gap:2px">
+        <span class="strong">${nurse.name}${mine ? html` <span class="chip lav">Current nurse</span>` : ''}</span>
+        ${meta(nurse)}
+        ${mine && html`<span class="small muted">${nurse.languages.join(', ')}</span>`}
+      </div>
+    </div>
+    ${next && html`<div class="chip lav" style="align-self:flex-start"><${Icon} name="calendar" size=${14} /> Available from ${fmtDate(next.start, 'long')}</div>`}
+    <button class="btn soft block" disabled=${!next} onClick=${() => changeTo(next)}>${next ? `Change start date to ${fmtDate(next.start, 'short')}` : 'Change Dates'}</button>
+  </article>`;
 
   return html`<div>
     <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} back=${datesPage} />
@@ -204,14 +253,15 @@ export function NurseList() {
       ${ext && html`<${Steps} steps=${EXTEND_STEPS} current=${1} />`}
       <div class="stage-bar" style="flex-wrap:wrap">
         <span class="small">${pkg.name} · ${fmtRange(n.start, n.end)} · ${fmtTimeRange(req.shiftStart, req.shiftEnd)}</span>
-        <button class="link-btn" onClick=${() => navigate(datesPage)}>Change</button>
+        ${!ext && html`<button class="link-btn" onClick=${() => navigate(datesPage)}>Change</button>`}
       </div>
 
-      <div class="section-title">Available nurses (${available.length})</div>
-      ${available.length === 0 && html`<div class="card muted small">No nurse can cover every day of this request. Try the suggested dates below.</div>`}
-      ${available.map(({ nurse }) => html`<article class="card stack">
+      ${prefBusy && html`<div class="section-title">Your current nurse</div>${busyCard(prefBusy, true)}`}
+      ${shown.length > 0 && html`<div class="section-title" style=${prefBusy ? 'margin-top:8px' : ''}>${choice === 'same' && current ? 'Your nurse is available' : prefBusy ? `Other available nurses (${shown.length})` : `Available nurses (${shown.length})`}</div>`}
+      ${shown.length === 0 && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
+      ${shown.map(({ nurse }) => html`<article class="card stack">
         <div class="row top">
-          <${Avatar} person=${nurse} size=${64} onClick=${() => navigate(`/pro/${nurse.id}`)} />
+          <${Avatar} person=${nurse} size=${64} />
           <div class="grow stack-sm" style="gap:2px">
             <span class="strong">${nurse.name}${nurse.id === pref ? html` <span class="chip lav">${ext ? 'Current nurse' : 'Your pick'}</span>` : ''}</span>
             ${meta(nurse)}
@@ -220,35 +270,11 @@ export function NurseList() {
             <${SampleTag} person=${nurse} />
           </div>
         </div>
-        <span class="chip ok" style="align-self:flex-start"><${Icon} name="circle-check" size=${14} /> Available for all ${req.dates.length} requested days</span>
-        <div class="btn-row">
-          <button class="btn secondary sm" onClick=${() => navigate(`/pro/${nurse.id}`)}>View Profile</button>
-          <button class="btn primary sm" onClick=${() => select(nurse)}>Select Nurse</button>
-        </div>
+        <button class="btn primary block" onClick=${() => select(nurse)}>Select Nurse</button>
       </article>`)}
 
-      ${unavailable.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${unavailable.length})</div>`}
-      ${unavailable.map(({ nurse, conflicts, reasons, next }) => html`<article class="card stack" style="background:#FCFDFE">
-        <div class="row top">
-          <${Avatar} person=${nurse} size=${56} onClick=${() => navigate(`/pro/${nurse.id}`)} />
-          <div class="grow stack-sm" style="gap:2px">
-            <span class="strong">${nurse.name}</span>
-            ${meta(nurse)}
-          </div>
-        </div>
-        <div class="alert bad small" style="flex-direction:column;gap:2px">
-          ${reasons.length > 0
-            ? reasons.map((r) => html`<span>${r}.</span>`)
-            : html`<span>Unavailable for ${fmtDateRuns(conflicts.map((c) => c.date))}${conflicts.every((c) => c.reason === conflicts[0].reason) ? ` (${conflicts[0].reason.toLowerCase()})` : ''}.</span>`}
-        </div>
-        ${next
-          ? html`<div class="small"><span class="muted">Next available ${pkg.name.toLowerCase()}:</span> <span class="strong">${fmtRange(next.start, next.end)}</span></div>`
-          : html`<div class="small muted">Not available for this package type.</div>`}
-        <div class="btn-row">
-          <button class="btn secondary sm" onClick=${() => navigate(`/pro/${nurse.id}`)}>View Profile</button>
-          <button class="btn soft sm" disabled=${!next} onClick=${() => changeTo(next)}>Change Dates</button>
-        </div>
-      </article>`)}
+      ${busy.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${busy.length})</div>`}
+      ${busy.map((x) => busyCard(x))}
       <p class="tiny muted">We never show other families' details. Booked dates appear only as unavailable.</p>
     </div>
   </div>`;

@@ -1,6 +1,6 @@
 // Cradlewell demo inside Expo Go.
 // The whole demo (screens, data, photos, font) is bundled into webapp.js, so the app works on its own:
-// no PC web server and no browser needed. Rebuild after changing the demo: npm run build:mobile (in the parent folder).
+// no PC web server and no browser needed. npm run app rebuilds it on every save (or run npm run build:mobile in the parent folder).
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Linking, Modal, Platform, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';

@@ -42,7 +42,7 @@ export const getConsultOption = (serviceId, optionId) => consultOptions(serviceI
 export const nursingPackages = (withExpert) => packages.nursing.filter((p) => p.enabled && !p.extension && (DEMO_MODE || !p.demoOnly)
   && (withExpert === undefined || !!p.withExpert === withExpert));
 export const extensionPackages = () => packages.nursing.filter((p) => p.enabled && p.extension);
-// Night care costs more on extensions; every other package has one price.
+// Night care costs more (nightPrice); packages without one cost the same day or night.
 export const packagePrice = (pkg, shiftType) => (shiftType === 'night' && pkg.nightPrice) || pkg.price;
 export const getNursingPackage = (id) => packages.nursing.find((p) => p.id === id);
 
@@ -78,6 +78,7 @@ export function eligibleServices(stage) {
 }
 
 export function isEligible(serviceId, stage) {
+  if (getService(serviceId)?.packageOnly) return false; // e.g. childbirth education: only inside packages
   if (stage.type === 'pregnancy') {
     const range = rules.pregnancy[serviceId];
     return !!range && stage.month >= range[0] && stage.month <= range[1];
@@ -91,5 +92,18 @@ export function isEnquiryOnly(serviceId, stage) {
   const list = rules.enquiryOnly?.[stage?.type]?.[serviceId];
   return !!list && list.includes(stage.age);
 }
+
+// Online sessions included in a nurse + expert package ("2 online lactation sessions") as { label, serviceId, sessions }.
+const INCLUDE_SERVICE = [[/lactation/i, 'lactation'], [/wellness|mental/i, 'mental-wellness'], [/yoga/i, 'postnatal-yoga'], [/nutrition/i, 'nutrition']];
+export function expertIncludes(pkg) {
+  return (pkg?.withExpert ? pkg.includes ?? [] : []).filter((x) => typeof x === 'string').map((label) => ({
+    label: label[0].toUpperCase() + label.slice(1),
+    serviceId: INCLUDE_SERVICE.find(([re]) => re.test(label))?.[1] ?? null,
+    sessions: Number(label.match(/^\d+/)?.[0] ?? 1),
+  }));
+}
+
+// What a family can take instead of all the yoga classes in a nurse + expert package.
+export const yogaSwapOptions = (pkg) => pkg?.yogaSwap ?? [];
 
 export const expertsForService = (serviceId) => professionals.filter((p) => p.active !== false && p.services.includes(serviceId));
