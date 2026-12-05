@@ -205,7 +205,7 @@ export function Home() {
     setDraft({ stage, focus: type }); // Book Care shows only this stage (no Pregnancy / Postpartum switch)
     navigate('/book');
   };
-  const viewPlans = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing' }); navigate('/book/nursing'); };
+  const viewPlans = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing' }); navigate('/book/nurse-type'); };
 
   return html`<div class="home">
     <header class="home-bar">
@@ -231,7 +231,7 @@ export function Home() {
         <h2 class="section-title">How can we care for you?</h2>
         <div class="care-circles">
           ${[['Pregnancy Care', 'assets/home/illustrations/pregnancy.jpg', 'heart', () => exploreCare('pregnancy')],
-             ['Postpartum Care', 'assets/home/illustrations/postpartum.jpg', 'baby', () => exploreCare('postpartum')],
+             ['Book an Expert', 'assets/home/illustrations/expert.jpg', 'stethoscope', () => navigate('/book-expert')],
              ['Book a Nurse', 'assets/home/illustrations/nurse.jpg', 'heart-handshake', viewPlans]].map(([label, photo, icon, go]) =>
             html`<button class="care-circle" onClick=${go}>
               <${Photo} src=${photo} alt="" icon=${icon} cls="circle-photo" />

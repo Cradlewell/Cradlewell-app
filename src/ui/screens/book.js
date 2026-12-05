@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, SampleTag, ProLine } from '../components.js';
 import {
-  babyAges, stageLabel, eligibleServices, getService, services, rules, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+  babyAges, stageLabel, eligibleServices, getService, services, rules, pregnancyPackages, laterPregnancyPackages, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
@@ -46,12 +46,12 @@ export function BookStart() {
   const list = answered ? eligibleServices(stage) : [];
   const tiles = list.filter((s) => s.id !== 'free-consult');
   const free = list.find((s) => s.id === 'free-consult');
-  // Pregnancy: also list services that open later in pregnancy (not ones that have closed, e.g. Garbha Samskar after month 4).
-  const later = stage?.type === 'pregnancy'
-    ? services.filter((s) => rules.pregnancy[s.id] && rules.pregnancy[s.id][0] > stage.month)
-      .sort((a, b) => rules.pregnancy[a.id][0] - rules.pregnancy[b.id][0])
-    : [];
   const open = (id) => { setDraft({ stage }); navigate(`/book/service/${id}`); };
+  // Pregnancy: combination packages only (no single services). Picking one goes to review and pay.
+  const pregnant = stage?.type === 'pregnancy' && stage.month;
+  const pkgs = pregnant ? pregnancyPackages(stage.month) : [];
+  const laterPkgs = pregnant ? laterPregnancyPackages(stage.month) : [];
+  const pickPackage = (pkg) => { setDraft({ stage, kind: 'package', packageId: pkg.id }); navigate('/book/review'); };
 
   return html`<div class="page" style="padding-top:20px">
     <div class="page-intro">
@@ -87,23 +87,21 @@ export function BookStart() {
 
     ${answered && html`<section class="stack">
       <div class="section-head">
-        <span class="section-title">Available services</span>
+        <span class="section-title">${stage.type === 'pregnancy' ? `Care packages for month ${stage.month}` : 'Available services'}</span>
         <span class="chip lav">${stageLabel(stage).split(' — ')[1]}</span>
       </div>
       ${stage.age === 'hospital' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Home nursing starts after discharge. You can send an advance nursing enquiry now.</span></div>`}
-      <div class="grid3">
+      ${stage.type === 'pregnancy' ? html`<div class="card-grid">
+        ${pkgs.map((pkg) => html`<${PregnancyPackageCard} pkg=${pkg} onPick=${() => pickPackage(pkg)} />`)}
+        ${pkgs.length === 0 && html`<p class="muted small">No packages for this month yet. Book a free consultation below and we'll help you plan.</p>`}
+      </div>` : html`<div class="grid3">
         ${tiles.map((s) => html`<button class="tile" onClick=${() => open(s.id)}>
           <${ServiceArt} service=${s} />
           ${s.short}${isEnquiryOnly(s.id, stage) ? html`<span class="tiny muted">Enquiry</span>` : ''}
         </button>`)}
-      </div>
-      ${later.length > 0 && html`<div class="section-title" style="margin-top:4px">Later in your pregnancy</div>
-      <div class="grid3">
-        ${later.map((s) => html`<div class="tile later" aria-disabled="true">
-          <${ServiceArt} service=${s} />${s.short}
-          <span class="tiny muted">From month ${rules.pregnancy[s.id][0]}</span>
-        </div>`)}
       </div>`}
+      ${laterPkgs.length > 0 && html`<div class="section-title" style="margin-top:4px">Later in your pregnancy</div>
+      <div class="card-grid">${laterPkgs.map((pkg) => html`<${PregnancyPackageCard} pkg=${pkg} later />`)}</div>`}
       ${free && html`<button class="card lav selectable row" onClick=${() => open('free-consult')}>
         <span class="ic" style="color:var(--primary)"><${Icon} name="message-circle-heart" size=${26} /></span>
         <span class="grow"><span class="strong">Not sure where to start?</span><br/><span class="small">Free care consultation with your care coordinator.</span></span>
@@ -111,16 +109,46 @@ export function BookStart() {
       </button>`}
       <p class="tiny muted">Services follow Cradlewell's catalogue for your stage. Each professional also checks suitability before care begins.</p>
     </section>`}
+  </div>`;
+}
 
-    <${OurExperts} type=${focus} />
+// Pregnancy care: one combination package (several services, one price). Tap to review and pay.
+const monthsLabel = ([a, b]) => (a <= 3 && b >= 9 ? 'Any month' : a === b ? `Month ${a}` : `Months ${a}–${b}`);
+function PregnancyPackageCard({ pkg, onPick, later }) {
+  const total = pkg.includes.reduce((x, i) => x + i.sessions, 0);
+  const body = html`
+    <div class="row between top">
+      <span class="strong" style="font-size:17px">${pkg.name}</span>
+      ${!later && html`<span class="price">${rupees(pkg.price)}</span>`}
+    </div>
+    ${pkg.about && html`<span class="small muted">${pkg.about}</span>`}
+    <ul class="pkg-includes">
+      ${pkg.includes.map((i) => { const sv = getService(i.serviceId); return html`<li><${Icon} name=${sv?.icon ?? 'check'} size=${16} />${i.sessions} × ${sv?.name ?? i.serviceId}</li>`; })}
+    </ul>
+    <div class="row between tiny muted">
+      <span>${later ? `From month ${pkg.months[0]}` : `${total} online sessions · use within ${pkg.validityDays} days`}</span>
+      <span class="chip lav">${monthsLabel(pkg.months)}</span>
+    </div>
+    ${!later && pkg.demoOnly && html`<span class="demo-tag">Sample package · replace before launch</span>`}`;
+  return later
+    ? html`<div class="card stack-sm pkg-card later" aria-disabled="true">${body}</div>`
+    : html`<button class="card selectable stack-sm pkg-card" onClick=${onPick}>${body}</button>`;
+}
+
+// Book Expert tab: every care expert as a photo circle (name + speciality). Tap one to see the profile and book.
+export function BookExpert() {
+  return html`<div class="page" style="padding-top:20px">
+    <div class="page-intro">
+      <h1 class="page-title">Book an Expert</h1>
+      <p class="sub">Tap an expert to see their profile and book a session.</p>
+    </div>
+    <${OurExperts} />
   </div>`;
 }
 
 // Every active expert, including ones the care team adds in the dashboard. Tap to see the profile and book.
-// type 'pregnancy' / 'postpartum': only experts (and services) for that stage. The free consultation counts for neither.
-function OurExperts({ type = null }) {
-  const fits = (id) => !type || (id !== 'free-consult' && !!rules[type][id]);
-  const experts = professionals.filter((p) => p.role === 'consultant' && p.active !== false && p.services.some(fits));
+function OurExperts() {
+  const experts = professionals.filter((p) => p.role === 'consultant' && p.active !== false);
   if (!experts.length) return null;
   return html`<section class="stack-sm">
     <h2 class="section-title">Our care experts</h2>
@@ -146,7 +174,7 @@ export function ServiceRouter({ id }) {
     if (s.kind === 'nursing') {
       if (stage && isEnquiryOnly(id, stage)) { setDraft({ kind: 'enquiry', serviceId: id }); return replace('/book/enquiry'); }
       setDraft({ kind: 'nursing', serviceId: id });
-      return replace('/book/nursing');
+      return replace('/book/nurse-type');
     }
     if (s.kind === 'free') {
       setDraft({ kind: 'consult', serviceId: id, proId: 'CW-E-001', optionId: 'free-20', date: null, time: null, sessions: [] });

@@ -201,3 +201,10 @@ textarea.input { height: auto; min-height: 84px; padding: 9px 11px; resize: vert
 
 /* Messages */
 .msg-body { white-space: pre-line; margin: 10px 0; line-height: 1.5; }
+
+/* Pregnancy package scheduling */
+.pkg-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.pkg-item { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fff; font: inherit; cursor: pointer; }
+.pkg-item.on { border-color: var(--primary); outline: 2px solid var(--lavender); }
+.pkg-item:disabled { opacity: .5; cursor: default; }
+.slot-grid { display: flex; flex-wrap: wrap; gap: 6px; }

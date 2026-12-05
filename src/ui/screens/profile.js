@@ -1,7 +1,7 @@
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip } from '../components.js';
-import { getPerson, getService, getNursingPackage, babyAges, stageLabel } from '../../lib/catalog.js';
+import { getPerson, getService, getNursingPackage, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange } from '../../lib/dates.js';
 import { SUPPORT, DEMO_MODE } from '../../config.js';
@@ -145,7 +145,7 @@ function Payments() {
   return html`<div class="stack">
     <div class="list">${list.map((p) => {
       const b = db.bookings.find((x) => x.id === p.bookingId);
-      const title = b.type === 'nursing' ? getNursingPackage(b.packageId).name : getService(b.serviceId).name;
+      const title = bookingTitle(b);
       return html`<button class="list-row" onClick=${() => navigate(`/receipt/${p.id}`)}>
         <span class="ic"><${Icon} name="receipt" size=${18} /></span>
         <span class="grow"><span class="strong small">${title}</span><br/><span class="tiny muted">${p.invoiceNo} · ${fmtDate(p.date)} · ${p.method}</span></span>

@@ -13,9 +13,39 @@ export const AREAS = ['Whitefield', 'Marathahalli', 'KR Puram', 'Indiranagar', '
 // Default first service day: the first non-Sunday at least 4 days ahead (7 Dec in the demo).
 const defaultStart = (today) => { let d = addDays(today, 4); while (dow(d) === 0) d = addDays(d, 1); return d; };
 
+// Book a Nurse, step 1: with or without expert sessions. Then the matching packages.
+const NURSE_TYPES = [
+  ['nurse', 'Without expert', 'A trained newborn nurse at your home, day or night.', 'assets/home/illustrations/nurse.jpg', 'heart-handshake'],
+  ['expert', 'With expert', 'Nurse at home, plus online sessions with our care experts.', 'assets/home/illustrations/expert.jpg', 'stethoscope'],
+];
+export function NurseType() {
+  const { draft, setDraft } = useStore();
+  const choose = (type) => { setDraft({ kind: 'nursing', serviceId: draft.serviceId ?? 'newborn-nursing', nurseType: type }); navigate('/book/nursing'); };
+  return html`<div>
+    <${TopBar} title="Book a Nurse" back="/home" />
+    <div class="page">
+      <div class="page-intro">
+        <h1 class="page-title" style="font-size:21px">How would you like your care?</h1>
+        <p class="sub">Choose one to see its packages.</p>
+      </div>
+      ${NURSE_TYPES.map(([id, title, sub, photo, icon]) => html`<button class=${`card selectable nurse-type ${draft.nurseType === id ? 'selected' : ''}`} onClick=${() => choose(id)}>
+        <${TypePhoto} src=${photo} icon=${icon} />
+        <span class="grow"><span class="strong" style="font-size:17px">${title}</span><br /><span class="small muted">${sub}</span></span>
+        <${Icon} name="chevron-right" size=${20} />
+      </button>`)}
+    </div>
+  </div>`;
+}
+function TypePhoto({ src, icon }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? html`<span class="type-photo fallback"><${Icon} name=${icon} size=${34} /></span>` : html`<img class="type-photo" src=${src} alt="" onError=${() => setFailed(true)} />`;
+}
+
 export function NursingPackages() {
   const { db, now, draft, setDraft } = useStore();
   const current = draft.nursing?.packageId;
+  const withExpert = draft.nurseType === 'expert';
+  const list = nursingPackages(withExpert);
   const pick = (pkg) => {
     const prev = (!draft.extendsBookingId && draft.nursing) || {};
     const start = prev.start && !validateRange({ ...pkg }, prev.start, serviceDates(prev.start, pkg.serviceDays, pkg.weeklyOff).at(-1), now.date) ? prev.start : defaultStart(now.date);
@@ -35,15 +65,16 @@ export function NursingPackages() {
   };
   const preferred = draft.preferredNurseId && getPerson(draft.preferredNurseId);
   return html`<div>
-    <${TopBar} title="Newborn nursing" back="/book" />
+    <${TopBar} title=${withExpert ? 'Nurse with expert' : 'Newborn nursing'} back="/book/nurse-type" />
     <div class="page">
       <div class="page-intro">
         <h1 class="page-title" style="font-size:21px">Choose a care package</h1>
-        <p class="sub">A trained newborn nurse at your home. Sundays are weekly offs.</p>
+        <p class="sub">${withExpert ? 'A trained newborn nurse at your home, plus online expert sessions. Our care team schedules the sessions with you.' : 'A trained newborn nurse at your home.'} Sundays are weekly offs.</p>
       </div>
       ${draft.serviceId === 'advance-nursing' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Booking in advance? Choose a start date close to your expected delivery date. You can change it later with your care coordinator.</span></div>`}
       ${preferred && html`<div class="alert info small"><${Icon} name="heart-handshake" size=${18} /><span>You picked ${preferred.name}. Choose a package and dates to check her availability.</span></div>`}
-      ${nursingPackages().map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
+      ${list.length === 0 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>No packages here yet. Please check the other option.</span></div>`}
+      ${list.map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
         <div class="row between">
           <span class="strong" style="font-size:17px">${p.name}</span>
           <span class="price">${rupees(p.price)}</span>
@@ -51,6 +82,7 @@ export function NursingPackages() {
         <div class="stack-sm small">
           <span class="row" style="gap:8px"><${Icon} name="calendar" size=${16} />${p.durationLabel}</span>
           <span class="row" style="gap:8px"><${Icon} name=${p.shiftTypes.includes('night') && !p.shiftTypes.includes('day') ? 'moon' : 'sun'} size=${16} />${p.hoursLabel}</span>
+          ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name="video" size=${16} />${x}</span>`)}
         </div>
         ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
       </button>`)}

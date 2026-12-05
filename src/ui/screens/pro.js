@@ -77,7 +77,7 @@ function NurseSections({ nurse }) {
   const pkg = n?.packageId && getNursingPackage(n.packageId);
   const hasDates = draft.kind === 'nursing' && pkg && !validateRange(pkg, n.start, n.end, now.date);
 
-  const viewPackages = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', preferredNurseId: nurse.id }); navigate('/book/nursing'); };
+  const viewPackages = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', preferredNurseId: nurse.id }); navigate('/book/nurse-type'); };
   // Book Session: with a package and dates already chosen, reserve this nurse; otherwise choose them first.
   const book = () => {
     if (!hasDates) { viewPackages(); toast(`Choose a package and dates to book ${nurse.name}.`); return; }

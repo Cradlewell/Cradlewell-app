@@ -56,6 +56,29 @@ export default {
       { "id": "free-20", "label": "Free care consultation", "sessions": 1, "duration": 20, "price": 0 }
     ]
   },
+  "_pregnancyNote": "Pregnancy care is sold only as combination packages. months: [first, last] month of pregnancy the package can be bought in. includes: the sessions in the package (service id + number of sessions). The care team schedules each session after payment. SAMPLE DATA: replace with the real packages and set demoOnly to false.",
+  "pregnancy": [
+    {
+      "id": "preg-early", "name": "Early Pregnancy Care", "price": 4999, "months": [3, 4], "validityDays": 60, "enabled": true, "demoOnly": true,
+      "about": "Settle into pregnancy with gentle movement, good food and Garbha Samskar.",
+      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "nutrition", "sessions": 2 }, { "serviceId": "garbha-samskar", "sessions": 4 }]
+    },
+    {
+      "id": "preg-second", "name": "Second Trimester Care", "price": 5999, "months": [5, 6], "validityDays": 60, "enabled": true, "demoOnly": true,
+      "about": "Stay strong and comfortable as your baby grows.",
+      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "physiotherapy", "sessions": 2 }, { "serviceId": "nutrition", "sessions": 2 }]
+    },
+    {
+      "id": "preg-birth", "name": "Third Trimester & Birth Prep", "price": 8999, "months": [7, 9], "validityDays": 75, "enabled": true, "demoOnly": true,
+      "about": "Get ready for birth, feeding and the first days with your baby.",
+      "includes": [{ "serviceId": "birth-prep", "sessions": 4 }, { "serviceId": "lactation-prep", "sessions": 1 }, { "serviceId": "newborn-care-prep", "sessions": 1 }, { "serviceId": "prenatal-yoga", "sessions": 4 }]
+    },
+    {
+      "id": "preg-wellness", "name": "Pregnancy Wellness", "price": 4499, "months": [3, 9], "validityDays": 90, "enabled": true, "demoOnly": true,
+      "about": "Body and mind care through every month of pregnancy.",
+      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "mental-wellness", "sessions": 2 }, { "serviceId": "nutrition", "sessions": 2 }]
+    }
+  ],
   "nursing": [
     {
       "id": "trial-3", "name": "3-Day Trial", "price": 10000, "serviceDays": 3, "durationLabel": "3 service days",
@@ -72,6 +95,21 @@ export default {
     {
       "id": "monthly-night", "name": "Monthly Night Care", "price": 75000, "serviceDays": 26, "durationLabel": "Monthly · 26 service days",
       "shiftTypes": ["night"], "hoursLabel": "9 hours per night", "weeklyOff": [0], "enabled": true
+    },
+    {
+      "id": "trial-3-expert", "name": "3-Day Trial + Expert", "price": 12000, "serviceDays": 3, "durationLabel": "3 service days",
+      "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true, "demoOnly": true,
+      "withExpert": true, "includes": ["1 online lactation session"]
+    },
+    {
+      "id": "monthly-day-expert", "name": "Monthly Day Care + Expert", "price": 58000, "serviceDays": 26, "durationLabel": "Monthly · 26 service days",
+      "shiftTypes": ["day"], "hoursLabel": "8 hours per day", "weeklyOff": [0], "enabled": true, "demoOnly": true,
+      "withExpert": true, "includes": ["2 online lactation sessions", "1 online paediatric check-in", "1 online postnatal wellness session"]
+    },
+    {
+      "id": "monthly-night-expert", "name": "Monthly Night Care + Expert", "price": 83000, "serviceDays": 26, "durationLabel": "Monthly · 26 service days",
+      "shiftTypes": ["night"], "hoursLabel": "9 hours per night", "weeklyOff": [0], "enabled": true, "demoOnly": true,
+      "withExpert": true, "includes": ["2 online lactation sessions", "1 online paediatric check-in", "1 online postnatal wellness session"]
     },
     {
       "id": "ext-3", "name": "Care extension · 3 days", "short": "3 additional days", "price": 10000, "serviceDays": 3,

@@ -192,8 +192,10 @@ function StatusChip({ status }) {
 // ---------- Action needed ----------
 function Actions({ actions: a }) {
   const [replace, setReplace] = useState(null);
+  const [pkg, setPkg] = useState(null);
   const [busy, setBusy] = useState(false);
-  const empty = !a.cover.length && !a.replacements.length && !a.enquiries.length && !a.endingSoon.length && !a.reschedules.length;
+  const packages = a.packages ?? [];
+  const empty = !a.cover.length && !a.replacements.length && !a.enquiries.length && !a.endingSoon.length && !a.reschedules.length && !packages.length;
   const auto = async () => {
     setBusy(true);
     try {
@@ -234,12 +236,65 @@ function Actions({ actions: a }) {
       <h3><span class="chip warn">${a.endingSoon.length}</span> Nursing care ending soon: offer an extension</h3>
       ${a.endingSoon.map((p) => html`<div class="act"><span class="strong">${p.customer}</span> <span class="muted">· ${p.nurse} · ends ${fmtDate(p.end, 'long')}</span></div>`)}
     </div>`}
+    ${packages.length > 0 && html`<div class="act-group">
+      <h3><span class="chip info">${packages.length}</span> Pregnancy packages: schedule sessions</h3>
+      ${packages.map((x) => html`<div class="act row">
+        <div class="grow"><div class="strong">${x.customer}${x.phone ? html` · <span class="muted">${x.phone}</span>` : ''}</div>
+          <div class="small muted">${x.name} · ${x.left} of ${x.total} sessions to schedule · paid ${fmtDate(x.createdAt, 'short')} · ${x.bookingId}</div></div>
+        <button class="btn sm primary" onClick=${() => setPkg(x.bookingId)}><${Icon} name="calendar-plus" size=${15} />Schedule sessions</button>
+      </div>`)}
+    </div>`}
     ${a.reschedules.length > 0 && html`<div class="act-group">
       <h3><span class="chip">${a.reschedules.length}</span> Rescheduled by families</h3>
       ${a.reschedules.map((s) => html`<div class="act small"><span class="strong">${s.title}</span> with ${s.pro} · ${s.customer}<br /><span class="muted">Now ${fmtDate(s.date)} ${fmtTime(s.start)} (was ${fmtDate(s.from.date)} ${fmtTime(s.from.start)})</span></div>`)}
     </div>`}
     ${replace && html`<${ReplaceModal} request=${replace} onClose=${() => setReplace(null)} />`}
+    ${pkg && html`<${PackageModal} id=${pkg} onClose=${() => setPkg(null)} />`}
   </section>`;
+}
+
+// Schedule the sessions of a paid pregnancy package: pick a service, an expert, a day and a free time.
+// The family sees each session in the app (My Bookings and Home) as soon as it is saved.
+function PackageModal({ id, onClose }) {
+  const state = useData(`/admin/packages/${id}`);
+  const d = state.data;
+  const [serviceId, setServiceId] = useState(null);
+  const [proId, setProId] = useState(null);
+  const [date, setDate] = useState('');
+  const [slots, setSlots] = useState(null);
+  const [time, setTime] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const item = d?.items.find((i) => i.serviceId === serviceId);
+  useEffect(() => {
+    setSlots(null); setTime(null);
+    if (!serviceId || !proId || !date) return;
+    api(`/admin/packages/${id}/slots?${new URLSearchParams({ serviceId, proId, date })}`).then((r) => setSlots(r.slots)).catch((e) => toast(e.message));
+  }, [serviceId, proId, date]);
+  const pickService = (sid) => { setServiceId(sid); const it = d.items.find((i) => i.serviceId === sid); setProId(it?.experts.length === 1 ? it.experts[0].id : null); };
+  const save = async () => {
+    setSaving(true);
+    const ok = await act(() => api(`/admin/packages/${id}/sessions`, { method: 'POST', body: { serviceId, proId, date, start: time } }), 'Session scheduled. The family sees it in the app.');
+    setSaving(false);
+    if (ok) { state.reload?.(); setTime(null); setSlots(null); setDate(''); }
+  };
+  const footer = d && item && html`<button class="btn primary" disabled=${!time || saving} onClick=${save}>
+    ${saving ? 'Saving…' : time ? `Schedule ${item.name} · ${fmtDate(date, 'short')}, ${fmtTime(time)}` : 'Choose a free time'}</button>`;
+  return html`<${Modal} title=${d ? `${d.name} · ${d.customer}` : 'Schedule sessions'} onClose=${onClose} footer=${footer}>
+    ${!d ? html`<${Loading} state=${state} />` : html`
+      <p class="muted" style="margin-top:0">${d.left} of ${d.total} sessions left to schedule · valid until ${fmtDate(d.validUntil)}${d.phone ? ` · ${d.phone}` : ''}</p>
+      <div class="pkg-items">${d.items.map((i) => html`<button class=${`pkg-item ${serviceId === i.serviceId ? 'on' : ''}`} disabled=${i.scheduled >= i.sessions} onClick=${() => pickService(i.serviceId)}>
+        <span class="strong">${i.name}</span><span class="small muted">${i.scheduled} of ${i.sessions} scheduled · ${i.duration} min</span></button>`)}</div>
+      ${item && html`<div class="fgrid" style="margin-top:14px">
+        <label class="f">Expert<select class="input" value=${proId ?? ''} onChange=${(e) => setProId(e.target.value || null)}>
+          <option value="">Choose an expert</option>${item.experts.map((x) => html`<option value=${x.id}>${x.name}</option>`)}</select></label>
+        <label class="f">Date<input class="input" type="date" min=${d.now.date} max=${d.validUntil} value=${date} onInput=${(e) => setDate(e.target.value)} /></label>
+      </div>`}
+      ${item && item.experts.length === 0 && html`<div class="error-box">No active expert offers ${item.name}. Add one in Team first.</div>`}
+      ${slots && html`<div class="slot-grid" style="margin-top:12px">${slots.map((x) => html`<button class=${`btn sm ${time === x.time ? 'primary' : ''}`} disabled=${!x.available} title=${x.reason ?? ''} onClick=${() => setTime(x.time)}>${fmtTime(x.time)}</button>`)}
+        ${slots.length === 0 && html`<span class="muted small">No working hours on this day.</span>`}</div>`}
+      ${d.sessions.length > 0 && html`<h3 style="margin:18px 0 6px;font-size:14px">Scheduled</h3>
+        <ul class="small" style="margin:0;padding-left:18px">${d.sessions.map((x) => html`<li>${fmtDate(x.date, 'short')} · ${fmtTimeRange(x.start, x.end)} · ${x.title} with ${x.pro}</li>`)}</ul>`}`}
+  <//>`;
 }
 
 // Every nurse for a cover or replacement, grouped: free on every day, free on some days only,
@@ -626,16 +681,17 @@ function Bookings() {
   const state = useData('/admin/bookings');
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
+  const [pkg, setPkg] = useState(null);
   const d = state.data;
   const today = '2026-12-03';
   const F = {
-    all: () => true, consult: (b) => b.type === 'consult', nursing: (b) => b.type === 'nursing',
+    all: () => true, consult: (b) => b.type === 'consult', nursing: (b) => b.type === 'nursing', package: (b) => b.type === 'package',
     upcoming: (b) => b.status !== 'cancelled' && (b.next || (b.end && b.end >= today)), cancelled: (b) => b.status === 'cancelled',
   };
   const rows = (d ?? []).filter(F[filter]).filter((b) => !q || `${b.id} ${b.customer} ${b.pro} ${b.service}`.toLowerCase().includes(q.toLowerCase()));
   return html`
     <div class="toolbar">
-      <div class="seg" role="tablist">${[['all', 'All'], ['upcoming', 'Upcoming'], ['consult', 'Consultations'], ['nursing', 'Nursing'], ['cancelled', 'Cancelled']].map(([k, l]) =>
+      <div class="seg" role="tablist">${[['all', 'All'], ['upcoming', 'Upcoming'], ['consult', 'Consultations'], ['nursing', 'Nursing'], ['package', 'Packages'], ['cancelled', 'Cancelled']].map(([k, l]) =>
         html`<button role="tab" aria-selected=${filter === k} class=${filter === k ? 'on' : ''} onClick=${() => setFilter(k)}>${l}</button>`)}</div>
       <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search family, professional, booking ID" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
       <span class="muted" style="margin-left:auto">${rows.length} booking${rows.length === 1 ? '' : 's'}</span>
@@ -646,14 +702,15 @@ function Bookings() {
         <td><div class="strong small">${b.id}</div><div class="small muted">${fmtDate(b.createdAt, 'short')}</div></td>
         <td>${b.customer}</td>
         <td><div>${b.service}</div><div class="small muted">${b.extendsBookingId ? `Extension of ${b.extendsBookingId}` : b.option ?? ''}${b.shiftType ? ` · ${cap(b.shiftType)}` : ''}</div></td>
-        <td>${b.pro}</td>
+        <td>${b.pro}${b.type === 'package' && b.status !== 'cancelled' ? html`<div><button class="btn sm" style="margin-top:4px" onClick=${() => setPkg(b.id)}>Schedule sessions</button></div>` : ''}</td>
         <td class="small">${b.type === 'nursing' ? `${fmtDate(b.start, 'short')} – ${fmtDate(b.end, 'short')}` : b.next ? `Next ${fmtDate(b.next.slice(0, 10), 'short')}, ${fmtTime(b.next.slice(11))}` : b.start ? fmtDate(b.start, 'short') : '—'}
           ${b.sessions > 1 ? html`<div class="muted">${b.sessions} ${b.type === 'nursing' ? 'days' : 'sessions'}</div>` : ''}</td>
         <td class="num">${b.amount ? rupees(b.amount) : 'Free'}</td>
         <td><${StatusChip} status=${b.paymentStatus} /></td>
         <td><${StatusChip} status=${b.status} /></td>
       </tr>`)}
-      ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No bookings.</td></tr>`}</tbody></table></div>`}`;
+      ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No bookings.</td></tr>`}</tbody></table></div>`}
+    ${pkg && html`<${PackageModal} id=${pkg} onClose=${() => setPkg(null)} />`}`;
 }
 
 // Payments

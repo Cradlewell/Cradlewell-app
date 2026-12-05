@@ -6,8 +6,8 @@ import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
 import { PlanDetail } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { VisitDetails } from './ui/screens/visit.js';
-import { BookStart, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
-import { NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
+import { BookStart, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
+import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
 import { Review, Confirmed, Receipt } from './ui/screens/checkout.js';
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 
@@ -27,6 +27,7 @@ const ROUTES = [
   ['/visit/:id', VisitDetails, null], // one home nursing visit (shift)
   ['/pro/:id/visit', ProProfile, null], // from Home > Nurse visits: the profile only, no booking buttons
   ['/pro/:id', ProProfile, null],
+  ['/book-expert', BookExpert, 'experts'],
   ['/book', BookStart, 'book'],
   ['/book/services', BookStart, 'book'], // old link, same single page
   ['/book/service/:id', ServiceRouter, 'book'],
@@ -34,6 +35,7 @@ const ROUTES = [
   ['/book/options', ConsultOptions, 'book'],
   ['/book/slot', SlotPicker, 'book'],
   ['/book/enquiry', Enquiry, 'book'],
+  ['/book/nurse-type', NurseType, 'book'],
   ['/book/nursing', NursingPackages, 'book'],
   ['/book/nursing/dates', NursingDates, 'book'],
   ['/book/nursing/nurses', NurseList, 'book'],
@@ -48,6 +50,7 @@ const TABS = [
   ['home', '/home', 'house', 'Home'],
   ['bookings', '/bookings', 'calendar-clock', 'My Bookings'],
   ['book', '/book', 'calendar-plus', 'Book Care'],
+  ['experts', '/book-expert', 'stethoscope', 'Book Expert'],
   ['profile', '/profile', 'user', 'Profile'],
 ];
 

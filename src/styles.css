@@ -362,6 +362,15 @@ h2.section-title { margin: 0; }
 .care-circle { border: 0; background: none; padding: 4px 0; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.25; text-align: center; cursor: pointer; }
 .care-circle .circle-photo { width: 72px; height: 72px; aspect-ratio: 1; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 3px #fff, 0 6px 18px -6px rgba(31, 41, 75, 0.28); transition: transform .3s var(--ease), box-shadow .3s var(--ease); }
 .care-circle:active .circle-photo { transform: scale(0.96); }
+.pkg-card { width: 100%; text-align: left; }
+.pkg-card.later { opacity: 0.6; }
+.pkg-includes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.pkg-includes li { display: flex; align-items: center; gap: 10px; }
+.pkg-includes li > svg { color: var(--primary); flex: none; }
+.pkg-includes li.done > svg { color: var(--ok); }
+.nurse-type { display: flex; align-items: center; gap: 16px; width: 100%; text-align: left; }
+.nurse-type .type-photo { width: 84px; height: 84px; flex: none; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 3px #fff, 0 6px 18px -6px rgba(31, 41, 75, 0.28); }
+.nurse-type .type-photo.fallback { display: grid; place-items: center; background: var(--lavender); color: var(--primary); }
 .care-circle .photo-fallback.circle-photo { display: grid; place-items: center; background: var(--lavender); color: var(--primary); }
 .btn.outline { background: rgba(255, 255, 255, 0.55); border-color: #C5CADA; color: var(--text); border-radius: 999px; }
 .btn.outline:hover { background: #fff; border-color: var(--primary); }

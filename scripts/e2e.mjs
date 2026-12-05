@@ -10,7 +10,8 @@ const check = (name, cond, extra = '') => results.push((cond ? 'PASS  ' : 'FAIL 
 const step = async (name, fn) => { try { await fn(); } catch (e) { results.push(`ERROR ${name}: ${e.message}`); } };
 const t = () => p.text();
 // Text of the service tiles only (Book Care also lists every expert with their services).
-const tiles = () => p.evaluate('[...document.querySelectorAll(".tile")].map((x) => x.innerText).join(" | ")');
+const pkgNames = () => p.evaluate('[...document.querySelectorAll(".pkg-card:not(.later) .strong")].map((x) => x.innerText)');
+const tiles = () => p.evaluate('[...document.querySelectorAll(".tile, .pkg-head")].map((x) => x.innerText).join(" | ")');
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const store = (expr) => p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("cradlewell:demo:v4")); return ${expr}; })()`);
@@ -35,8 +36,8 @@ await p.hash('/home');
 
 await step('home', async () => {
   await p.hash('/home'); const h = await t();
-  check('01 Same Home for every customer (banners, care, help; no experts row)', ['A little care makes a big difference.', 'Talk to an expert', 'Explore your care options', 'Prepare for motherhood with confidence.', 'Find your nurse', 'Find feeding support', 'Explore wellness care', 'How can we care for you?', 'Pregnancy Care', 'Postpartum Care', 'Book a Nurse'].every((x) => h.includes(x)) && !h.includes('Contact care team') && !h.includes('Upcoming') && !h.includes('Professional care at home') && !h.includes('Your care experts'));
-  check('    Bottom bar has My Bookings tab', (await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map(b => b.innerText.trim()).join("|")')) === 'Home|My Bookings|Book Care|Profile');
+  check('01 Same Home for every customer (banners, care, help; no experts row)', ['A little care makes a big difference.', 'Talk to an expert', 'Explore your care options', 'Prepare for motherhood with confidence.', 'Find your nurse', 'Find feeding support', 'Explore wellness care', 'How can we care for you?', 'Pregnancy Care', 'Book an Expert', 'Book a Nurse'].every((x) => h.includes(x)) && !h.includes('Postpartum Care') && !h.includes('Contact care team') && !h.includes('Upcoming') && !h.includes('Professional care at home') && !h.includes('Your care experts'));
+  check('    Bottom bar has My Bookings tab', (await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map(b => b.innerText.trim()).join("|")')) === 'Home|My Bookings|Book Care|Book Expert|Profile');
   await shot('01-home');
   const head = await p.evaluate('document.querySelector(".home-bar").innerText.replace(/\\s+/g, " ").trim()');
   check('    Header: only the customer (PS, Priya) and notifications', head === 'PS Priya' && !h.includes('Good afternoon') && !h.includes('Here for you') && !h.includes('cradlewell'), head);
@@ -91,15 +92,18 @@ await step('home', async () => {
   const listed = await p.evaluate('document.querySelectorAll(".list .list-row").length');
   check('    View all lists only the booked experts', listed === booked && (await t()).includes('Your care experts'), JSON.stringify({ listed, booked }));
   await p.hash('/book'); await sleep(200);
-  const all = await p.evaluate('[...document.querySelectorAll(".experts-grid .team-item .n")].map((r) => r.innerText)');
-  const role = await p.evaluate('document.querySelector(".experts-grid .team-item .d")?.innerText ?? ""');
-  check('    Book Care shows every expert as a circle with name and speciality', (await t()).includes('Our care experts') && all.length === 8 && all.includes('Meera S.') && all.includes('Rohan S.') && role.length > 0, JSON.stringify({ all, role }));
+  check('    Book Care no longer lists the experts (they are on the Book Expert tab)', !(await t()).includes('Our care experts') && !(await p.evaluate('!!document.querySelector(".experts-grid")')));
+  // Book Expert tab: every expert as a photo circle; tap opens the profile to book.
+  await p.hash('/home'); await p.click('Book Expert', '.bottom-nav button'); await sleep(250);
+  const ex = await p.evaluate('[...document.querySelectorAll(".experts-grid .team-item .n")].map((r) => r.innerText)');
+  const exImgs = await p.evaluate('[...document.querySelectorAll(".experts-grid .team-item img")].filter((i) => i.complete && i.naturalWidth > 0).length');
+  check('    Book Expert tab: all 8 experts with photos, name and speciality', (await p.evaluate('location.hash')) === '#/book-expert' && (await t()).includes('Book an Expert') && ex.length === 8 && exImgs === 8, JSON.stringify({ ex, exImgs }));
   await p.click('Meera S.', '.experts-grid .team-item'); await sleep(250);
-  check('    Tapping an expert circle opens their profile', /^#\/pro\/CW-E-/.test(await p.evaluate('location.hash')) && (await t()).includes('Meera S.'), await p.evaluate('location.hash'));
-  await p.hash('/book'); await sleep(200);
+  check('    Tapping an expert opens their profile with Book Session (Book Expert tab stays selected)', (await p.evaluate('location.hash')) === '#/pro/CW-E-002' && (await t()).includes('Book Session')
+    && (await p.evaluate('document.querySelector(".bottom-nav button.active").innerText.trim()')) === 'Book Expert');
   await p.hash('/home');
   const imgs = await p.evaluate('[...document.querySelectorAll("img.photo")].map(i => i.naturalWidth > 0).join(",")');
-  check('    All Home photos load (6 banners, 3 care circles)', imgs === Array(9).fill('true').join(','), imgs);
+  check('    All Home photos load (6 banners, 3 care circles incl. Book an Expert)', imgs === Array(9).fill('true').join(','), imgs);
 });
 
 await step('my bookings', async () => {
@@ -150,18 +154,20 @@ await step('book care single page', async () => {
   await p.click('Pregnancy', '.type-toggle button');
   check('    Switch asks the month question', (await t()).includes('Which month of pregnancy are you in?'));
   check('    Months 3–9 only, month 3 selected by default', (await p.evaluate('[...document.querySelectorAll(".mchip")].map(b => b.innerText).join(",")')) === '3,4,5,6,7,8,9' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText')) === '3');
-  check('    Later pregnancy services listed with start month', (await t()).includes('Later in your pregnancy') && (await t()).includes('From month 7'));
+  check('    Later pregnancy packages listed with start month', (await t()).includes('Later in your pregnancy') && (await t()).includes('From month 7'));
+  check('    Pregnancy shows only combination packages (no single services)', !(await p.evaluate('document.querySelector(".page .grid3 .tile")')) && (await pkgNames()).length > 0);
   await p.click('Month 4', 'button.mchip');
-  const m4 = await tiles();
-  check('07 Month 4 shows Garbha Samskar (same page)', m4.includes('Garbha Samskar') && (await p.evaluate('location.hash')) === '#/book');
+  const m4 = await pkgNames(); const m4t = await t();
+  check('07 Month 4: packages for month 4 (Early Pregnancy Care with Garbha Samskar)', m4.includes('Early Pregnancy Care') && m4.includes('Pregnancy Wellness') && m4t.includes('4 × Garbha Samskar') && m4t.includes('₹4,999') && (await p.evaluate('location.hash')) === '#/book', JSON.stringify(m4));
   await shot('07-catalogue-month4');
   await p.click('Month 5', 'button.mchip');
-  const m5 = await tiles();
-  check('08 Month 5 hides Garbha Samskar', !m5.includes('Garbha Samskar') && m5.includes('Physiotherapy'));
+  const m5 = await pkgNames();
+  check('08 Month 5: month-4 package gone, Second Trimester Care shown', !m5.includes('Early Pregnancy Care') && m5.includes('Second Trimester Care'), JSON.stringify(m5));
   await p.click('Postpartum', '.type-toggle button');
   check('    Switching back restores baby age', await p.evaluate('document.querySelector(".achip.selected")?.innerText') === '15–30 days');
   await p.click('Pregnancy', '.type-toggle button');
   check('    ...and month is remembered', await p.evaluate('document.querySelector(".mchip.selected")?.innerText') === '5');
+  await p.hash('/book'); await sleep(200);
 });
 
 await step('postpartum ages', async () => {
@@ -176,7 +182,9 @@ await step('postpartum ages', async () => {
 });
 
 await step('nursing booking', async () => {
-  await p.click('Newborn Nursing', 'button.tile');
+  await p.click('Newborn Nursing', 'button.tile'); await sleep(200);
+  check('    Newborn Nursing in Book Care asks with or without expert first', (await p.evaluate('location.hash')) === '#/book/nurse-type');
+  await p.click('Without expert', '.nurse-type'); await sleep(200);
   await shot('10-nursing-packages');
   await p.click('3-Day Trial');
   const v = await p.evaluate('[document.getElementById("start").value, document.getElementById("end").value]');
@@ -209,7 +217,7 @@ await step('nursing booking', async () => {
 });
 
 await step('availability after booking', async () => {
-  await p.hash('/book/nursing'); await p.click('3-Day Trial'); await p.click('Find Available Nurses');
+  await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial'); await p.click('Find Available Nurses');
   const [a1, u1] = split(await t());
   check('14 Booking blocks Priya for 7–9 Dec immediately', !a1.includes('Priya R.') && u1.includes('Priya R.'));
   check('13 Next full-package availability shown for Priya', u1.includes('10–12 December'), u1.slice(0, 300));
@@ -284,7 +292,7 @@ await step('payments', async () => {
 });
 
 await step('failed payment', async () => {
-  await p.hash('/book/nursing'); await p.click('3-Day Trial');
+  await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial');
   await p.setInput('#start', '2026-12-21'); await p.click('Find Available Nurses');
   await p.click('Select Nurse');
   check('    Hold created (amber on calendar)', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 1);
@@ -430,14 +438,22 @@ await step('reset + new customer', async () => {
   check('    Pregnancy care opens Book Care with month 3', (await p.evaluate('location.hash')) === '#/book' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText.trim()')) === '3');
   const pg = await t();
   check('    Pregnancy care: pregnancy only (no switch, no postpartum services or experts)', pg.includes('Pregnancy Care') && !(await p.evaluate('!!document.querySelector(".type-toggle")')) && !/postpartum|postnatal|baby is|infant massage/i.test(pg) && pg.includes('Garbha Samskar'), pg.slice(0, 400));
-  await p.hash('/home'); await p.click('Postpartum Care', 'button.care-circle'); await sleep(200);
-  const pp = await t();
-  check('    Postpartum care: 0–7 days selected by default', (await p.evaluate('document.querySelector(".achip.selected")?.innerText.trim()')) === '0–7 days');
-  check('    Postpartum care: postpartum only (no switch, no pregnancy services or experts)', pp.includes('Postpartum Care') && !(await p.evaluate('!!document.querySelector(".type-toggle")')) && !/pregnan|garbha|birth prep/i.test(pp), pp.slice(0, 400));
+  await p.hash('/home'); await p.click('Book an Expert', 'button.care-circle'); await sleep(200);
+  check('    Book an Expert circle opens the Book Expert tab', (await p.evaluate('location.hash')) === '#/book-expert' && (await p.evaluate('document.querySelectorAll(".experts-grid .team-item").length')) === 8
+    && (await p.evaluate('document.querySelector(".bottom-nav button.active").innerText.trim()')) === 'Book Expert');
   await p.click('Book Care', '.bottom-nav button'); await sleep(200);
   check('    Book Care tab still offers both stages', (await p.evaluate('[...document.querySelectorAll(".type-toggle button")].map(b => b.innerText.trim()).join("|")')) === 'Pregnancy|Postpartum');
   await p.hash('/home'); await p.click('Book a Nurse', 'button.care-circle');
-  check('    Book a Nurse opens the nursing packages', (await p.evaluate('location.hash')) === '#/book/nursing');
+  const nt = await t();
+  const ntImgs = await p.evaluate('[...document.querySelectorAll(".nurse-type img.type-photo")].filter((i) => i.complete && i.naturalWidth > 0).length');
+  check('    Book a Nurse asks: without expert or with expert (each with a picture)', (await p.evaluate('location.hash')) === '#/book/nurse-type' && nt.includes('Without expert') && nt.includes('With expert') && ntImgs === 2, String(ntImgs));
+  await p.click('Without expert', '.nurse-type'); await sleep(200);
+  const pkN = await p.evaluate('[...document.querySelectorAll(".card.selectable .strong")].map((e) => e.innerText)');
+  check('    Without expert shows the nurse-only packages', (await p.evaluate('location.hash')) === '#/book/nursing' && pkN.includes('3-Day Trial') && pkN.includes('Monthly Night Care') && !pkN.some((x) => x.includes('Expert')), JSON.stringify(pkN));
+  await p.click('Back', '.topbar button'); await sleep(200);
+  await p.click('With expert', '.nurse-type'); await sleep(200);
+  const pkE = await p.evaluate('[...document.querySelectorAll(".card.selectable .strong")].map((e) => e.innerText)');
+  check('    With expert shows only the expert packages, with their sessions listed', (await p.evaluate('location.hash')) === '#/book/nursing' && pkE.length === 3 && pkE.every((x) => x.includes('+ Expert')) && (await t()).includes('online lactation session'), JSON.stringify(pkE));
   await p.hash('/bookings');
   const nb = await t();
   check('    New customer: no bookings yet (counts 0, Book Care button)', nb.includes('No upcoming sessions.') && nb.includes('Book Care') && (await p.evaluate('[...document.querySelectorAll(".stat-tabs .count")].map(e => e.textContent).join("|")')) === '0|0|0');
@@ -471,7 +487,7 @@ await step('no tracking', async () => {
 
 await step('320px', async () => {
   await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 2, mobile: true });
-  for (const h of ['/home', '/bookings', '/care', '/book', '/book/services', '/book/nursing', '/pro/CW-N-001', '/pro/CW-E-002', '/profile', '/notifications']) {
+  for (const h of ['/home', '/bookings', '/care', '/book', '/book-expert', '/book/services', '/book/nurse-type', '/book/nursing', '/pro/CW-N-001', '/pro/CW-E-002', '/profile', '/notifications']) {
     await p.hash(h);
     check(`    320px: no horizontal overflow ${h}`, !(await p.evaluate('document.documentElement.scrollWidth > window.innerWidth')));
   }
@@ -495,6 +511,36 @@ await step('landscape and desktop', async () => {
   await p.hash('/bookings'); await sleep(200);
   check('    Desktop: sidebar menu and bookings two per row', (await navSide()) && (await cols('.card-grid')) === 2);
   await p.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+});
+
+await step('pregnancy combination package', async () => {
+  // Buy a package, see it in My Bookings, then the care team schedules a session (same rules the dashboard uses).
+  await p.hash('/home'); await sleep(200);
+  await p.click('Pregnancy Care', 'button.care-circle'); await sleep(200);
+  await p.click('Month 5', 'button.mchip'); await sleep(150);
+  await p.click('Second Trimester Care', '.pkg-card'); await sleep(250);
+  const rv = await t();
+  check('    Package review: what is included, price and how scheduling works', (await p.evaluate('location.hash')) === '#/book/review' && rv.includes('Second Trimester Care')
+    && rv.includes('4 × Prenatal Yoga') && rv.includes('2 × Physiotherapy') && rv.includes('8 online sessions') && rv.includes('will call you within a day') && rv.includes('Pay ₹5,999'), rv.slice(0, 400));
+  await p.click('Pay ₹5,999'); await sleep(1300);
+  const cf = await t();
+  check('    Paid: confirmation says the coordinator will schedule the sessions', /#\/book\/confirmed\//.test(await p.evaluate('location.hash')) && cf.includes('Booking Confirmed!') && cf.includes('8 online sessions'), cf.slice(0, 300));
+  await p.click('View My Bookings'); await sleep(250);
+  const mb = await p.evaluate('document.querySelector(".pkg-booking")?.innerText ?? ""');
+  check('    My Bookings shows the package: 0 of 8 scheduled, each service listed', mb.includes('Second Trimester Care') && mb.includes('0 of 8 sessions scheduled') && mb.includes('8 to schedule') && mb.includes('Physiotherapy'), mb);
+  const bid = await store('s.db.bookings.filter((b) => b.type === "package").slice(-1)[0].id');
+  const out = await p.evaluate(`(async () => {
+    const { schedulePackageSession } = await import('/src/lib/bookings.js');
+    const K = "cradlewell:demo:v4"; const st = JSON.parse(localStorage.getItem(K));
+    const r = schedulePackageSession(st.db, { bookingId: "${bid}", serviceId: "prenatal-yoga", proId: "CW-E-004", date: "2026-12-08", start: "17:00" }, st.db.demoClock);
+    if (r.error) return r.error;
+    const bad = schedulePackageSession(r.db, { bookingId: "${bid}", serviceId: "garbha-samskar", proId: "CW-E-007", date: "2026-12-09", start: "11:00" }, st.db.demoClock).error;
+    st.db = r.db; localStorage.setItem(K, JSON.stringify(st)); return "ok|" + bad;
+  })()`);
+  check('    Scheduling: a yoga session is added; a service not in the package is refused', out.startsWith('ok|') && out.includes('not part of this package'), out);
+  await p.reload(); await sleep(500); await p.hash('/bookings'); await sleep(300);
+  const mb2 = await p.evaluate('document.querySelector(".pkg-booking")?.innerText ?? ""');
+  check('    After scheduling: 1 of 8 scheduled and the session is an upcoming appointment', mb2.includes('1 of 8 sessions scheduled') && (await t()).includes('Prenatal Yoga') && (await t()).includes('Prenatal Yoga · 1 of 4'), mb2);
 });
 
 await step('real clock', async () => {

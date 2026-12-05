@@ -7,6 +7,9 @@ import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages,
 import { DEMO_CLOCK } from '../src/config.js';
 import { addDays, dow, toMin, datesBetween, realNowIST } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
+import { schedulePackageSession, packageProgress } from '../src/lib/bookings.js';
+import { daySlots } from '../src/lib/slots.js';
+import { sessionMinutes } from '../src/lib/catalog.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
 const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
@@ -225,7 +228,7 @@ async function lookups() {
   const [cust] = await db().query('SELECT id, name, area, mobile FROM customers');
   const customers = Object.fromEntries(cust.map((c) => [c.id, c]));
   const proName = (id) => pros.find((p) => p.id === id)?.name ?? former[id] ?? id;
-  const serviceName = (id) => services.find((s) => s.id === id)?.name ?? id;
+  const serviceName = (id) => services.find((s) => s.id === id)?.name ?? (id === 'pregnancy-package' ? 'Pregnancy packages' : id);
   return { pros, customers, proName, serviceName };
 }
 
@@ -366,6 +369,7 @@ route('GET', '/api/admin/overview', async () => {
     revenueByService[name] = (revenueByService[name] ?? 0) + p.amount;
   }
   const cover = await coverItems(L);
+  const toSchedule = await packagesToSchedule(L, bookings);
   return {
     now: t,
     kpis: {
@@ -374,7 +378,7 @@ route('GET', '/api/admin/overview', async () => {
       activePlans: roots.filter((b) => bookings.some((x) => (x.id === b.id || x.extends_booking_id === b.id) && x.end_date >= t.date)).length,
       revenueMonth: paid.filter((x) => x.date.startsWith(month)).reduce((a, x) => a + x.amount, 0),
       bookingsMonth: bookings.filter((b) => b.created_at.startsWith(month)).length,
-      actions: cover.length + requests.length + enquiries.length,
+      actions: cover.length + requests.length + enquiries.length + toSchedule.length,
     },
     schedule,
     actions: {
@@ -383,12 +387,73 @@ route('GET', '/api/admin/overview', async () => {
       enquiries: enquiries.map((e) => ({ id: e.id, customer: L.customers[e.customer_id]?.name ?? e.customer_id, phone: L.customers[e.customer_id]?.mobile, createdAt: e.created_at, ...e.data })),
       reschedules: moved.map((s) => ({ id: s.id, title: s.title, pro: L.proName(s.pro_id), customer: L.customers[s.customer_id]?.name, date: s.date, start: s.start, from: s.data.rescheduledFrom })),
       endingSoon,
+      packages: toSchedule,
     },
     charts: {
       bookingsByDay: days.map((d) => ({ date: d, consult: bookings.filter((b) => b.created_at === d && b.type === 'consult').length, nursing: bookings.filter((b) => b.created_at === d && b.type === 'nursing' && !b.extends_booking_id).length })),
       revenueByService: Object.entries(revenueByService).map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount),
     },
   };
+});
+
+// ===== Admin: pregnancy combination packages (paid in the app; the care team schedules each session) ====
+// A package booking row as the shared booking rules expect it.
+const pkgBooking = (b) => ({ ...b.data, id: b.id, proId: b.pro_id, status: b.status, customerId: b.customer_id });
+async function packagesToSchedule(L, bookings) {
+  const pkgs = bookings.filter((b) => b.type === 'package' && b.status !== 'cancelled');
+  if (!pkgs.length) return [];
+  const [sess] = await db().query(`SELECT booking_id AS bookingId, service_id AS serviceId, status FROM sessions WHERE booking_id IN (?)`, [pkgs.map((b) => b.id)]);
+  return pkgs.map((b) => {
+    const pr = packageProgress({ sessions: sess }, pkgBooking(b));
+    return { bookingId: b.id, name: b.option_label, customer: L.customers[b.customer_id]?.name ?? b.customer_id, phone: L.customers[b.customer_id]?.mobile,
+      left: pr.left, total: pr.total, createdAt: b.created_at };
+  }).filter((x) => x.left > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+async function loadPackage(id) {
+  const [[b]] = await db().query(`SELECT * FROM bookings WHERE id = ? AND type = 'package'`, [id]);
+  if (!b) throw fail(404, 'Package booking not found.');
+  return b;
+}
+// Other families' sessions with this expert: busy times only.
+async function othersBusy(proId, customerId) {
+  const [rows] = await db().query(`SELECT date, start, end FROM sessions WHERE pro_id = ? AND customer_id <> ? AND status <> 'cancelled'`, [proId, customerId]);
+  return rows.map((r) => ({ proId, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) }));
+}
+
+route('GET', '/api/admin/packages/:id', async ({ params }) => {
+  const L = await lookups();
+  const b = await loadPackage(params.id);
+  const [sess] = await db().query('SELECT * FROM sessions WHERE booking_id = ? ORDER BY date, start', [b.id]);
+  const pr = packageProgress({ sessions: sess.map((s) => ({ bookingId: s.booking_id, serviceId: s.service_id, status: s.status })) }, pkgBooking(b));
+  return {
+    id: b.id, name: b.option_label, customer: L.customers[b.customer_id]?.name ?? b.customer_id, phone: L.customers[b.customer_id]?.mobile,
+    amount: b.amount, validUntil: b.data.validUntil, createdAt: b.created_at, left: pr.left, total: pr.total, now: now(),
+    items: pr.items.map((i) => ({ ...i, name: L.serviceName(i.serviceId), duration: sessionMinutes(i.serviceId),
+      experts: L.pros.filter((p) => p.role === 'consultant' && p.active !== false && p.services?.includes(i.serviceId)).map((p) => ({ id: p.id, name: p.name, photo: p.photo })) })),
+    sessions: sess.filter((s) => s.status !== 'cancelled').map((s) => ({ id: s.id, title: s.title, pro: L.proName(s.pro_id), date: s.date, start: s.start, end: s.end })),
+  };
+});
+
+// Free times of one expert on one day for a package session (this family's other sessions count too).
+route('GET', '/api/admin/packages/:id/slots', async ({ params, query }) => {
+  const L = await lookups();
+  const b = await loadPackage(params.id);
+  const pro = L.pros.find((p) => p.id === query.get('proId'));
+  const serviceId = query.get('serviceId'); const date = query.get('date');
+  if (!pro || !serviceId || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) throw fail(400, 'Choose a service, an expert and a date.');
+  const data = await loadCustomer(b.customer_id);
+  const ctx = { now: now(), sessions: data.sessions, external: await othersBusy(pro.id, b.customer_id) };
+  return { slots: daySlots(pro, date, sessionMinutes(serviceId), ctx) };
+});
+
+route('POST', '/api/admin/packages/:id/sessions', async ({ params, body }) => {
+  await loadPros(); // the shared booking rules see the current team
+  const b = await loadPackage(params.id);
+  const external = body.proId ? await othersBusy(String(body.proId), b.customer_id) : [];
+  const out = await changeCustomer(b.customer_id, (data) => schedulePackageSession(data, {
+    bookingId: b.id, serviceId: String(body.serviceId ?? ''), proId: String(body.proId ?? ''), date: String(body.date ?? ''), start: String(body.start ?? ''),
+  }, now(), external));
+  return { ok: true, session: out.session };
 });
 
 // ===== Admin: bookings and payments ===============================================================
@@ -400,7 +465,7 @@ route('GET', '/api/admin/bookings', async () => {
   return rows.map((b) => {
     const s = sess.filter((x) => x.booking_id === b.id && x.status !== 'cancelled');
     const next = s.find((x) => x.date > t.date || (x.date === t.date && x.start >= t.time));
-    return { id: b.id, type: b.type, service: L.serviceName(b.service_id), option: b.option_label, customer: L.customers[b.customer_id]?.name ?? b.customer_id,
+    return { id: b.id, type: b.type, service: b.type === 'package' ? b.option_label : L.serviceName(b.service_id), option: b.option_label, customer: L.customers[b.customer_id]?.name ?? b.customer_id,
       customerId: b.customer_id, pro: L.proName(b.pro_id), proId: b.pro_id, amount: b.amount, status: b.status, paymentStatus: b.payment_status,
       start: b.start_date ?? s[0]?.date, end: b.end_date ?? s.at(-1)?.date, next: next ? `${next.date} ${next.start}` : null,
       sessions: s.length, extendsBookingId: b.extends_booking_id, createdAt: b.created_at, shiftType: b.shift_type };

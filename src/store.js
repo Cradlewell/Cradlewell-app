@@ -8,7 +8,7 @@ import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
 import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState } from './lib/sync.js';
 import {
-  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, submitEnquiry, nursingRequest, rescheduleSession,
+  reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession,
   requestReplacement,
 } from './lib/bookings.js';
 
@@ -128,7 +128,8 @@ export function StoreProvider({ children }) {
         return { error: isNursing ? 'Payment failed (simulated). The nurse hold has been released.' : 'Payment failed (simulated). You have not been charged.' };
       }
       const ctx = { now: nowRef(s), nowMs: Date.now(), method };
-      const out = isNursing ? confirmNursingBooking(s.db, s.draft, ctx) : confirmConsultBooking(s.db, s.draft, ctx);
+      const out = isNursing ? confirmNursingBooking(s.db, s.draft, ctx)
+        : s.draft.kind === 'package' ? confirmPackageBooking(s.db, s.draft, ctx) : confirmConsultBooking(s.db, s.draft, ctx);
       if (out.error) { commit({ ...s, db: out.db, draft: isNursing ? { ...s.draft, reservationId: null } : s.draft }); return { error: out.error }; }
       commit({ db: out.db, draft: emptyDraft(s.draft.stage) });
       return { booking: out.booking };

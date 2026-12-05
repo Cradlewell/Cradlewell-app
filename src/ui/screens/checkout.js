@@ -2,8 +2,8 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, SampleTag, Steps } from '../components.js';
 import { EXTEND_STEPS } from './nursing-care.js';
-import { getPerson, getService, getConsultOption, getNursingPackage } from '../../lib/catalog.js';
-import { nursingRequest, nurseCtx, priceSummary } from '../../lib/bookings.js';
+import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle } from '../../lib/catalog.js';
+import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { setBookingsTab } from './bookings.js';
@@ -22,14 +22,24 @@ export function Review() {
   const [error, setError] = useState(null);
 
   const isNursing = draft.kind === 'nursing';
-  const ready = isNursing ? draft.nursing && draft.nurseId : draft.proId && draft.optionId && draft.time;
+  const isPackage = draft.kind === 'package';
+  const pkg = isPackage ? getPregnancyPackage(draft.packageId) : null;
+  const ready = isPackage ? !!pkg : isNursing ? draft.nursing && draft.nurseId : draft.proId && draft.optionId && draft.time;
   useEffect(() => { if (!ready) replace('/book'); }, []);
   if (!ready) return null;
 
-  const pro = getPerson(isNursing ? draft.nurseId : draft.proId);
+  const pro = getPerson(isPackage ? COORDINATOR_ID : isNursing ? draft.nurseId : draft.proId);
   let amount; let summary; let checks = null; let expired = false; let secondsLeft = 0;
 
-  if (isNursing) {
+  if (isPackage) {
+    amount = pkg.price;
+    summary = html`<dl class="kv">
+      <dt>Package</dt><dd>${pkg.name}</dd>
+      <dt>Includes</dt><dd>${pkg.includes.map((i) => html`<div>${i.sessions} × ${getService(i.serviceId)?.name ?? i.serviceId}</div>`)}</dd>
+      <dt>Sessions</dt><dd>${pkg.includes.reduce((a, i) => a + i.sessions, 0)} online sessions</dd>
+      <dt>Valid for</dt><dd>${pkg.validityDays} days from today</dd>
+    </dl>`;
+  } else if (isNursing) {
     const req = nursingRequest(db, draft.nursing);
     const pkg = getNursingPackage(draft.nursing.packageId);
     const hold = db.reservations.find((r) => r.id === draft.reservationId);
@@ -96,10 +106,11 @@ export function Review() {
       <div class="card stack">
         <div class="row">
           <${Avatar} person=${pro} size=${56} onClick=${() => navigate(`/pro/${pro.id}`)} />
-          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} person=${pro} /></div>
+          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isPackage ? 'Your care coordinator' : isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} person=${pro} /></div>
         </div>
         ${summary}
       </div>
+      ${isPackage && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>After payment, ${pro.name} will call you within a day to fix a time for each session with our experts. Sessions appear in My Bookings as they are scheduled.</span></div>`}
 
       ${isNursing && !expired && html`<div class="alert warn small"><${Icon} name="hourglass" size=${18} />
         <span>${pro.name} is held for you for <strong>${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}</strong>. Complete payment to confirm.</span></div>`}
@@ -147,27 +158,28 @@ export function Confirmed({ id }) {
   const pro = getPerson(booking.proId);
   const sessions = db.sessions.filter((s) => s.bookingId === id).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
   const payment = db.payments.find((p) => p.id === booking.paymentId);
-  const title = booking.type === 'nursing' ? getNursingPackage(booking.packageId).name : getService(booking.serviceId).name;
+  const title = bookingTitle(booking);
   const first = sessions[0];
+  const isPackage = booking.type === 'package';
   const viewSchedule = () => { setBookingsTab('upcoming'); navigate('/bookings'); }; // sessions and nursing packages are both in My Bookings > Upcoming
   return html`<div class="page" style="padding-top:28px">
     <div class="center stack-sm">
       <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
       <h1 class="page-title">Booking Confirmed!</h1>
       <p class="muted">We've added this to your schedule and care team.</p>
-      ${first.calUid && db.customer.email && html`<p class="small muted">Confirmation and meeting link sent to <strong>${db.customer.email}</strong>.</p>`}
+      ${first?.calUid && db.customer.email && html`<p class="small muted">Confirmation and meeting link sent to <strong>${db.customer.email}</strong>.</p>`}
     </div>
     <div class="card stack">
       <div class="row">
         <${Avatar} person=${pro} size=${56} />
-        <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${booking.type === 'nursing' ? 'Newborn Nurse' : pro.designation}</div></div>
+        <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isPackage ? 'Your care coordinator' : booking.type === 'nursing' ? 'Newborn Nurse' : pro.designation}</div></div>
       </div>
       <dl class="kv">
         <dt>Booking ID</dt><dd>${booking.id}</dd>
         <dt>Service</dt><dd>${title}</dd>
-        <dt>${booking.type === 'nursing' ? 'Care dates' : 'Appointment'}</dt>
-        <dd>${booking.type === 'nursing' ? `${fmtRange(booking.start, booking.end)} · ${fmtTimeRange(booking.shiftStart, booking.shiftEnd)}` : `${fmtDate(first.date)} · ${fmtTime(first.start)}`}</dd>
-        ${sessions.length > 1 && booking.type !== 'nursing' && html`<dt>Sessions</dt><dd>${sessions.length} scheduled</dd>`}
+        <dt>${booking.type === 'nursing' ? 'Care dates' : isPackage ? 'Sessions' : 'Appointment'}</dt>
+        <dd>${isPackage ? `${booking.sessionsTotal} online sessions · ${pro.name} will call you to schedule them` : booking.type === 'nursing' ? `${fmtRange(booking.start, booking.end)} · ${fmtTimeRange(booking.shiftStart, booking.shiftEnd)}` : `${fmtDate(first.date)} · ${fmtTime(first.start)}`}</dd>
+        ${sessions.length > 1 && booking.type === 'consult' && html`<dt>Sessions</dt><dd>${sessions.length} scheduled</dd>`}
         <dt>Amount</dt><dd>${rupees(booking.amount)}</dd>
         <dt>Payment status</dt><dd><${StatusChip} status=${booking.paymentStatus} /></dd>
       </dl>
@@ -185,7 +197,7 @@ export function Receipt({ id }) {
   if (!p) return html`<div><${TopBar} title="Receipt" back="/profile/payments" /><div class="page"><${Empty} title="Receipt not found." /></div></div>`;
   const b = db.bookings.find((x) => x.id === p.bookingId);
   const pro = getPerson(b.proId);
-  const title = b.type === 'nursing' ? getNursingPackage(b.packageId).name : getService(b.serviceId).name;
+  const title = bookingTitle(b);
   return html`<div>
     <${TopBar} title="Receipt" back="/profile/payments" />
     <div class="page">

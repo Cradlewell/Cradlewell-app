@@ -2,10 +2,10 @@
 // Home nursing shows as one card per plan (not one per day), with View plan and Extend care.
 import { html, useState, Icon, navigate, replace } from '../core.js';
 import { useStore } from '../../store.js';
-import { AppointmentCard, Empty, TopBar, ProLine, DateStrip, Avatar } from '../components.js';
+import { AppointmentCard, Empty, TopBar, ProLine, DateStrip, Avatar, Progress } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin } from '../../lib/dates.js';
-import { getPerson, getService } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary } from '../../lib/bookings.js';
+import { getPerson, getService, bookingTitle } from '../../lib/catalog.js';
+import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary, packageProgress } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { useCalSlots, calDayStatus, rescheduleOnCal } from '../cal.js';
@@ -43,6 +43,10 @@ export function MyBookings() {
   const activeNursing = plans.filter((p) => careSummary(db, p, now).remaining > 0);
   const endedNursing = plans.filter((p) => careSummary(db, p, now).remaining === 0);
   const planCards = tab === 'upcoming' ? activeNursing : tab === 'completed' ? endedNursing : [];
+  // Pregnancy combination packages: active while sessions are left to schedule or still to come.
+  const pkgBookings = db.bookings.filter((b) => b.type === 'package' && b.customerId === db.customer.id && b.status !== 'cancelled');
+  const pkgDone = (b) => packageProgress(db, b).left === 0 && !lists.upcoming.some((s) => s.bookingId === b.id);
+  const pkgCards = tab === 'upcoming' ? pkgBookings.filter((b) => !pkgDone(b)) : tab === 'completed' ? pkgBookings.filter(pkgDone) : [];
   const counts = { upcoming: lists.upcoming.length, completed: lists.completed.length + endedNursing.length, rescheduled: lists.rescheduled.length };
   const [, , , listTitle] = TABS.find(([id]) => id === tab);
 
@@ -66,7 +70,11 @@ export function MyBookings() {
         <h2 class="section-title">${tab === 'upcoming' ? 'Active nursing package' : 'Nursing packages'}</h2>
         <div class="card-grid">${planCards.map((p) => html`<${NursingCareCard} plan=${p} />`)}</div>
       </section>`}
-      ${items.length === 0 && planCards.length === 0
+      ${pkgCards.length > 0 && html`<section class="stack-sm">
+        <h2 class="section-title">${tab === 'upcoming' ? 'Care packages' : 'Completed packages'}</h2>
+        <div class="card-grid">${pkgCards.map((b) => html`<${PackageCard} booking=${b} />`)}</div>
+      </section>`}
+      ${items.length === 0 && planCards.length === 0 && pkgCards.length === 0
         ? html`<${Empty} title=${EMPTY[tab][0]} body=${EMPTY[tab][1]}>
             <button class="btn primary" style="margin-top:8px" onClick=${() => navigate('/book')}>Book Care</button>
           <//>`
@@ -82,6 +90,35 @@ export function MyBookings() {
       </button>
     </div>
   </div>`;
+}
+
+// A pregnancy combination package: what is included and how much is scheduled. The care team
+// schedules each session; scheduled sessions also show as appointments below.
+function PackageCard({ booking }) {
+  const { db } = useStore();
+  const pr = packageProgress(db, booking);
+  const coordinator = getPerson(booking.proId);
+  return html`<article class="card stack pkg-booking">
+    <div class="row between">
+      <span class="eyebrow">Pregnancy care package</span>
+      <span class=${`chip ${pr.left ? 'warn' : 'ok'}`}>${pr.left ? `${pr.left} to schedule` : 'All scheduled'}</span>
+    </div>
+    <div class="strong" style="font-size:17px;margin-top:-6px">${bookingTitle(booking)}</div>
+    <div class="shift-progress">
+      <div class="row between"><span class="small">${pr.scheduled} of ${pr.total} sessions scheduled</span><span class="small strong" style="color:var(--primary)">Valid until ${fmtDate(booking.validUntil, 'short')}</span></div>
+      <${Progress} value=${pr.scheduled} total=${pr.total} />
+    </div>
+    <ul class="pkg-includes">
+      ${pr.items.map((i) => { const sv = getService(i.serviceId); return html`<li class=${i.scheduled >= i.sessions ? 'done' : ''}>
+        <${Icon} name=${i.scheduled >= i.sessions ? 'circle-check' : (sv?.icon ?? 'calendar')} size=${16} />
+        <span class="grow">${sv?.name ?? i.serviceId}</span><span class="muted">${Math.min(i.scheduled, i.sessions)} of ${i.sessions}</span>
+      </li>`; })}
+    </ul>
+    ${pr.left > 0 && html`<div class="row small" style="gap:10px">
+      <${Avatar} person=${coordinator} size=${36} />
+      <span class="grow">${coordinator?.name ?? 'Your care coordinator'} will call you to schedule ${pr.scheduled ? 'the remaining sessions' : 'your sessions'} with our experts.</span>
+    </div>`}
+  </article>`;
 }
 
 export function Reschedule({ id }) {

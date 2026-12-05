@@ -38,11 +38,31 @@ export const consultOptions = (serviceId) => packages.consultation[serviceId] ??
 export const getConsultOption = (serviceId, optionId) => consultOptions(serviceId).find((o) => o.id === optionId);
 
 // Demo-only packages (e.g. Weekly Day Care) stay hidden in production until approved.
-export const nursingPackages = () => packages.nursing.filter((p) => p.enabled && !p.extension && (DEMO_MODE || !p.demoOnly));
+// withExpert: true = the 'With expert' packages (nursing plus expert sessions), false = nurse only, undefined = all.
+export const nursingPackages = (withExpert) => packages.nursing.filter((p) => p.enabled && !p.extension && (DEMO_MODE || !p.demoOnly)
+  && (withExpert === undefined || !!p.withExpert === withExpert));
 export const extensionPackages = () => packages.nursing.filter((p) => p.enabled && p.extension);
 // Night care costs more on extensions; every other package has one price.
 export const packagePrice = (pkg, shiftType) => (shiftType === 'night' && pkg.nightPrice) || pkg.price;
 export const getNursingPackage = (id) => packages.nursing.find((p) => p.id === id);
+
+// Pregnancy care: combination packages only. For a month: the ones on sale now, and the ones that open later.
+const pregnancyOnSale = () => (packages.pregnancy ?? []).filter((p) => p.enabled && (DEMO_MODE || !p.demoOnly));
+export const pregnancyPackages = (month) => pregnancyOnSale().filter((p) => month >= p.months[0] && month <= p.months[1]);
+export const laterPregnancyPackages = (month) => pregnancyOnSale().filter((p) => p.months[0] > month).sort((a, b) => a.months[0] - b.months[0]);
+export const getPregnancyPackage = (id) => (packages.pregnancy ?? []).find((p) => p.id === id);
+export const PACKAGE_SERVICE_ID = 'pregnancy-package';
+// Length of one session of a service (its single-session option).
+export const sessionMinutes = (serviceId) => {
+  const opts = packages.consultation[serviceId] ?? [];
+  return (opts.find((o) => o.sessions === 1) ?? opts[0])?.duration ?? 45;
+};
+// A booking's name as customers see it.
+export function bookingTitle(b) {
+  if (b.type === 'nursing') return getNursingPackage(b.packageId)?.name ?? b.optionLabel;
+  if (b.type === 'package') return getPregnancyPackage(b.packageId)?.name ?? b.optionLabel;
+  return getService(b.serviceId)?.name ?? b.optionLabel;
+}
 
 export function stageLabel(stage) {
   if (!stage) return '';

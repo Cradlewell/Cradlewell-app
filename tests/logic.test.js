@@ -229,3 +229,30 @@ describe('nursing care: extend and replace', () => {
     expect(out.db.notifications[0].title).toBe('Replacement request received');
   });
 });
+
+describe('pregnancy combination packages', () => {
+  it('lists packages by month: on sale now and later', async () => {
+    const { pregnancyPackages, laterPregnancyPackages } = await import('../src/lib/catalog.js');
+    expect(pregnancyPackages(4).map((p) => p.id).includes('preg-early')).toBe(true);
+    expect(pregnancyPackages(5).map((p) => p.id).includes('preg-early')).toBe(false);
+    expect(laterPregnancyPackages(5).map((p) => p.id).includes('preg-birth')).toBe(true);
+  });
+  it('is paid in the app, then the care team schedules each session within the package', async () => {
+    const { confirmPackageBooking, packageProgress, schedulePackageSession } = await import('../src/lib/bookings.js');
+    const db = buildSeed('new');
+    const bought = confirmPackageBooking(db, { packageId: 'preg-second' }, { now: NOW, method: 'UPI' });
+    expect(bought.booking.type).toBe('package');
+    expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === 5999)).toBe(true);
+    expect(packageProgress(bought.db, bought.booking).left).toBe(8);
+    const id = bought.booking.id;
+    const one = schedulePackageSession(bought.db, { bookingId: id, serviceId: 'physiotherapy', proId: 'CW-E-005', date: '2026-12-08', start: '09:00' }, NOW);
+    expect(one.error).toBe(undefined);
+    expect(packageProgress(one.db, bought.booking).left).toBe(7);
+    expect(one.session.of).toBe(2);
+    // Not in the package, wrong expert, and over the number of sessions are refused.
+    expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'garbha-samskar', proId: 'CW-E-007', date: '2026-12-09', start: '11:00' }, NOW).error).toContain('not part of this package');
+    expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'physiotherapy', proId: 'CW-E-002', date: '2026-12-09', start: '11:00' }, NOW).error).toContain('offers this service');
+    const two = schedulePackageSession(one.db, { bookingId: id, serviceId: 'physiotherapy', proId: 'CW-E-005', date: '2026-12-10', start: '09:00' }, NOW);
+    expect(schedulePackageSession(two.db, { bookingId: id, serviceId: 'physiotherapy', proId: 'CW-E-005', date: '2026-12-11', start: '09:00' }, NOW).error).toContain('already scheduled');
+  });
+});

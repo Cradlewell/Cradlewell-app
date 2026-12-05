@@ -1,6 +1,6 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, nurses, packagePrice } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, nurses, packagePrice, getPregnancyPackage, PACKAGE_SERVICE_ID, sessionMinutes } from './catalog.js';
 import { slotState } from './slots.js';
 import { checkNurse, countServiceDays } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin } from './dates.js';
@@ -165,6 +165,73 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
   next = note(next, n, 'payment', 'Payment successful', `₹${req.price.toLocaleString('en-IN')} received for ${req.pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
   next = note(next, n, 'nurse_assigned', 'Nurse assigned', `${nurse.name} will care for your baby from ${fmtDate(req.start)} (${fmtTime(req.shiftStart)} – ${fmtTime(req.shiftEnd)}).`, `/pro/${nurse.id}`, now);
   return { db: next, booking };
+}
+
+// --- Pregnancy combination packages: paid in the app, sessions scheduled by the care team -------
+
+export const COORDINATOR_ID = 'CW-E-001';
+
+export function confirmPackageBooking(db, draft, { now, method }) {
+  const pkg = getPregnancyPackage(draft.packageId);
+  if (!pkg) return { db, error: 'This package is no longer available.' };
+  let [next, n] = bump(db);
+  const bookingId = `CW-B-${n}`;
+  const paymentId = `CW-P-${n}`;
+  const booking = {
+    id: bookingId, type: 'package', customerId: db.customer.id, serviceId: PACKAGE_SERVICE_ID, proId: COORDINATOR_ID,
+    packageId: pkg.id, optionLabel: pkg.name, includes: pkg.includes.map((i) => ({ ...i })),
+    sessionsTotal: pkg.includes.reduce((a, i) => a + i.sessions, 0), amount: pkg.price, month: draft.stage?.month ?? null,
+    status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'pending', createdAt: now.date, paymentId,
+    validUntil: addDays(now.date, pkg.validityDays ?? 90),
+  };
+  next = {
+    ...next,
+    bookings: [...next.bookings, booking],
+    payments: [...next.payments, { id: paymentId, bookingId, amount: pkg.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }],
+  };
+  const coordinator = getPerson(COORDINATOR_ID);
+  next = note(next, n, 'booking', 'Package booked', `${pkg.name}: ${coordinator?.name ?? 'Your care coordinator'} will call you within a day to schedule your sessions.`, '/bookings', now);
+  next = note(next, n, 'payment', 'Payment successful', `₹${pkg.price.toLocaleString('en-IN')} received for ${pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
+  return { db: next, booking };
+}
+
+// Each included service with how many of its sessions are scheduled (cancelled ones do not count).
+export function packageProgress(db, booking) {
+  const mine = db.sessions.filter((s) => s.bookingId === booking.id && s.status !== 'cancelled');
+  const items = (booking.includes ?? []).map((i) => ({ ...i, scheduled: mine.filter((s) => s.serviceId === i.serviceId).length }));
+  const scheduled = items.reduce((a, i) => a + Math.min(i.scheduled, i.sessions), 0);
+  const total = items.reduce((a, i) => a + i.sessions, 0);
+  return { items, scheduled, total, left: total - scheduled };
+}
+
+// The care team schedules one session of a package with an expert. external: other families' sessions
+// (busy times only), so an expert is never booked twice.
+export function schedulePackageSession(db, { bookingId, serviceId, proId, date, start }, now, external = []) {
+  const b = db.bookings.find((x) => x.id === bookingId);
+  if (!b || b.type !== 'package') return { db, error: 'Package booking not found.' };
+  if (b.status === 'cancelled') return { db, error: 'This package was cancelled.' };
+  const item = packageProgress(db, b).items.find((i) => i.serviceId === serviceId);
+  const service = getService(serviceId);
+  if (!item || !service) return { db, error: 'That service is not part of this package.' };
+  if (item.scheduled >= item.sessions) return { db, error: `All ${item.sessions} ${service.name} sessions are already scheduled.` };
+  const pro = getPerson(proId);
+  if (!pro || pro.active === false || !pro.services?.includes(serviceId)) return { db, error: 'Choose an expert who offers this service.' };
+  if (!date || !start) return { db, error: 'Choose a date and time.' };
+  if (b.validUntil && date > b.validUntil) return { db, error: `The package is valid until ${fmtDate(b.validUntil)}. Choose an earlier date.` };
+  const duration = sessionMinutes(serviceId);
+  const reason = slotState(pro, date, start, duration, { now, sessions: db.sessions, external });
+  if (reason) return { db, error: `${pro.name} is not free then (${reason.toLowerCase()}).` };
+  let [next, n] = bump(db);
+  const session = {
+    id: `CW-S-${n}-1`, bookingId, customerId: b.customerId, proId, serviceId, title: service.name, packageId: b.packageId,
+    date, start, end: fromMin(toMin(start) + duration), mode: 'online', status: 'confirmed', meetUrl: DEMO_MEET_URL, seq: item.scheduled + 1, of: item.sessions,
+  };
+  next = { ...next, sessions: [...next.sessions, session] };
+  const left = packageProgress(next, b).left;
+  next = { ...next, bookings: next.bookings.map((x) => (x.id === bookingId ? { ...x, assignmentStatus: left === 0 ? 'assigned' : 'partial' } : x)) };
+  next = addToTeam(next, proId);
+  next = note(next, n, 'booking', 'Session scheduled', `${service.name} with ${pro.name} on ${fmtDate(date)} at ${fmtTime(start)} (${b.optionLabel}).`, `/appointment/${session.id}`, now);
+  return { db: next, session };
 }
 
 export function submitEnquiry(db, enquiry, now) {

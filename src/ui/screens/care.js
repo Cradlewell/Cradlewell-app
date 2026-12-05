@@ -1,7 +1,7 @@
 import { html, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { TopBar, Empty, StatusChip, ProLine } from '../components.js';
-import { getPerson, getService, getNursingPackage } from '../../lib/catalog.js';
+import { getPerson, getService, getNursingPackage, bookingTitle } from '../../lib/catalog.js';
 import { fmtDate, fmtTimeRange, diffDays } from '../../lib/dates.js';
 import { displayStatus, remainingServiceDays, careSummary, pendingReplacement } from '../../lib/bookings.js';
 
@@ -14,7 +14,7 @@ export function PlanDetail({ id }) {
   const pro = getPerson(booking.proId);
   const sessions = db.sessions.filter((s) => s.bookingId === id).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
   const isNursing = booking.type === 'nursing';
-  const title = isNursing ? getNursingPackage(booking.packageId).name : `${getService(booking.serviceId).name}`;
+  const title = bookingTitle(booking);
   return html`<div>
     <${TopBar} title=${isNursing ? 'Care details' : 'Schedule'} back="/bookings" />
     <div class="page">
