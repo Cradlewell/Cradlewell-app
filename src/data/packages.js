@@ -36,6 +36,9 @@ export default {
       { "id": "bp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 900 },
       { "id": "bp-4", "label": "Four-session course", "sessions": 4, "duration": 60, "price": 3000, "frequencyDays": 7, "validityDays": 60 }
     ],
+    "labour-prep": [
+      { "id": "lp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 1000 }
+    ],
     "starting-solids": [
       { "id": "ss-single", "label": "Guidance session", "sessions": 1, "duration": 30, "price": 700 }
     ],
@@ -43,30 +46,17 @@ export default {
       { "id": "free-20", "label": "Free care consultation", "sessions": 1, "duration": 20, "price": 0 }
     ]
   },
-  "_pregnancyNote": "Pregnancy care is sold only as combination packages. months: [first, last] month of pregnancy the package can be bought in. includes: the sessions in the package (service id + number of sessions). The care team schedules each session after payment. SAMPLE DATA: replace with the real packages and set demoOnly to false.",
+  "_pregnancyNote": "Pregnancy care is sold only as combination packages, one per month of pregnancy. months: [first, last] month the package can be bought in; label: what the card shows (default: Month N). includes: service id + number of sessions (+ optional note shown after the name, e.g. yoga 'with labour preparation' from month 7). Services with 1 session are one-to-one; multi-session yoga and Garbha Samskar are classes. The customer (or care team, for yoga) schedules each session after payment.",
   "pregnancy": [
-    {
-      "id": "preg-early", "name": "Early Pregnancy Care", "price": 4999, "months": [3, 4], "validityDays": 60, "enabled": true, "demoOnly": true,
-      "about": "Settle into pregnancy with gentle movement, good food and Garbha Samskar.",
-      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "nutrition", "sessions": 2 }, { "serviceId": "garbha-samskar", "sessions": 4 }]
-    },
-    {
-      "id": "preg-second", "name": "Second Trimester Care", "price": 5999, "months": [5, 6], "validityDays": 60, "enabled": true, "demoOnly": true,
-      "about": "Stay strong and comfortable as your baby grows.",
-      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "mental-wellness", "sessions": 2 }, { "serviceId": "nutrition", "sessions": 2 }]
-    },
-    {
-      "id": "preg-birth", "name": "Third Trimester & Birth Prep", "price": 8999, "months": [7, 9], "validityDays": 75, "enabled": true, "demoOnly": true,
-      "about": "Get ready for birth, feeding and the first days with your baby.",
-      "includes": [{ "serviceId": "birth-prep", "sessions": 4 }, { "serviceId": "lactation-prep", "sessions": 1 }, { "serviceId": "prenatal-yoga", "sessions": 4 }]
-    },
-    {
-      "id": "preg-wellness", "name": "Pregnancy Wellness", "price": 4499, "months": [3, 9], "validityDays": 90, "enabled": true, "demoOnly": true,
-      "about": "Body and mind care through every month of pregnancy.",
-      "includes": [{ "serviceId": "prenatal-yoga", "sessions": 4 }, { "serviceId": "mental-wellness", "sessions": 2 }, { "serviceId": "nutrition", "sessions": 2 }]
-    }
+    {"id": "preg-m3", "name": "Month 3 Pregnancy Care", "price": 12700, "months": [3, 3], "label": "Month 3–4", "validityDays": 60, "enabled": true, "about": "Settle into pregnancy with Garbha Samskar, gentle yoga and good food.", "includes": [{"serviceId": "garbha-samskar", "sessions": 8}, {"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}]},
+    {"id": "preg-m4", "name": "Month 4 Pregnancy Care", "price": 13500, "months": [4, 4], "validityDays": 30, "enabled": true, "about": "Garbha Samskar and yoga, with nutrition and emotional support.", "includes": [{"serviceId": "garbha-samskar", "sessions": 4}, {"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m5", "name": "Month 5 Pregnancy Care", "price": 11700, "months": [5, 5], "validityDays": 30, "enabled": true, "about": "Stay strong and comfortable as your baby grows.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m6", "name": "Month 6 Pregnancy Care", "price": 12200, "months": [6, 6], "validityDays": 30, "enabled": true, "about": "Keep moving, eat well and look after your mind.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m7", "name": "Month 7 Pregnancy Care", "price": 11900, "months": [7, 7], "validityDays": 30, "enabled": true, "about": "Yoga that prepares you for labour, with nutrition and emotional support.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8, "note": "with labour preparation"}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m8", "name": "Month 8 Pregnancy Care", "price": 10500, "months": [8, 8], "validityDays": 30, "enabled": true, "about": "One-to-one childbirth education, labour preparation, nutrition and emotional support.", "includes": [{"serviceId": "birth-prep", "sessions": 1}, {"serviceId": "labour-prep", "sessions": 1}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m9", "name": "Month 9 Pregnancy Care", "price": 10000, "months": [9, 9], "validityDays": 30, "enabled": true, "about": "Final one-to-one childbirth education and labour preparation, with nutrition and emotional support.", "includes": [{"serviceId": "birth-prep", "sessions": 1}, {"serviceId": "labour-prep", "sessions": 1}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]}
   ],
-  "_nursingNote": "Nurse packages: 3, 15, 30 and 45 service days, day or night shift (nightPrice). The 15/30/45-day packages also come with expert sessions. Yoga classes are group classes on Tuesdays and Fridays, 7:00-8:30 AM (YOGA_CLASS in src/lib/bookings.js); the family picks the first class; yogaSwap lists what a family can take instead of all its yoga classes (once, before the first class). A rescue night is one night shift by a nurse at home. SAMPLE PRICES: replace with the real ones.",
+  "_nursingNote": "Nurse packages: 3, 15, 30 and 45 service days (working days: Sundays are off and are added at the end); extensions 3 days, 1 week = 7, 2 weeks = 14, 1 month = 30 working days; day or night shift (nightPrice). The 15/30/45-day packages also come with expert sessions. Yoga classes are group classes on Tuesdays and Fridays, 7:00-8:30 AM (YOGA_CLASS in src/lib/bookings.js); the family picks the first class; yogaSwap lists what a family can take instead of all its yoga classes (once, before the first class). A rescue night is one night shift by a nurse at home. SAMPLE PRICES: replace with the real ones.",
   "nursing": [
     {
       "id": "trial-3", "name": "3-Day Trial", "price": 10000, "serviceDays": 3, "durationLabel": "3 service days",
@@ -119,15 +109,15 @@ export default {
       "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
     },
     {
-      "id": "ext-1w", "name": "Care extension · 1 week", "short": "1 week", "price": 15000, "nightPrice": 22500, "serviceDays": 6,
+      "id": "ext-1w", "name": "Care extension · 1 week", "short": "1 week", "price": 15000, "nightPrice": 22500, "serviceDays": 7,
       "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
     },
     {
-      "id": "ext-2w", "name": "Care extension · 2 weeks", "short": "2 weeks", "price": 27500, "nightPrice": 41250, "serviceDays": 13,
+      "id": "ext-2w", "name": "Care extension · 2 weeks", "short": "2 weeks", "price": 27500, "nightPrice": 41250, "serviceDays": 14,
       "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
     },
     {
-      "id": "ext-1m", "name": "Care extension · 1 month", "short": "1 month", "price": 50000, "nightPrice": 75000, "serviceDays": 26,
+      "id": "ext-1m", "name": "Care extension · 1 month", "short": "1 month", "price": 50000, "nightPrice": 75000, "serviceDays": 30,
       "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
     }
   ]

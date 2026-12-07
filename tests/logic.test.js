@@ -50,6 +50,9 @@ describe('nursing packages', () => {
     expect(serviceDates('2026-12-11', 3)).toEqual(['2026-12-11', '2026-12-12', '2026-12-14']);
     const monthly = serviceDates('2026-12-07', 26);
     expect(monthly.at(-1)).toBe('2027-01-05');
+    // Extensions count working days too: 1 week = 7, 2 weeks = 14, 1 month = 30 (Sundays added at the end).
+    expect(['ext-1w', 'ext-2w', 'ext-1m'].map((id) => getNursingPackage(id).serviceDays)).toEqual([7, 14, 30]);
+    expect(serviceDates('2026-12-10', 7)).toEqual(['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17']);
   });
   it('validates edited range', () => {
     const pkg = getNursingPackage('trial-3');
@@ -247,38 +250,44 @@ describe('nursing care: extend and replace', () => {
 
 describe('pregnancy combination packages', () => {
   it('lists packages by month: on sale now and later', async () => {
-    const { pregnancyPackages, laterPregnancyPackages } = await import('../src/lib/catalog.js');
-    expect(pregnancyPackages(4).map((p) => p.id).includes('preg-early')).toBe(true);
-    expect(pregnancyPackages(5).map((p) => p.id).includes('preg-early')).toBe(false);
-    expect(laterPregnancyPackages(5).map((p) => p.id).includes('preg-birth')).toBe(true);
+    const { pregnancyPackages, laterPregnancyPackages, includeText: includeTextOf } = await import('../src/lib/catalog.js');
+    // One package per month, 3 to 9; month 7 is 10,400.
+    expect([3, 4, 5, 6, 7, 8, 9].map((m) => pregnancyPackages(m).map((p) => p.id).join())).toEqual(['preg-m3', 'preg-m4', 'preg-m5', 'preg-m6', 'preg-m7', 'preg-m8', 'preg-m9']);
+    expect(pregnancyPackages(7)[0].price).toBe(11900);
+    expect(pregnancyPackages(7)[0].includes.map(includeTextOf).join()).toBe('8 × Prenatal Yoga with labour preparation,1-to-1 Nutrition Consultation,1-to-1 Mental Wellness Consultation');
+    expect(pregnancyPackages(6)[0].price).toBe(12200);
+    expect(pregnancyPackages(3)[0].label).toBe('Month 3–4');
+    expect(laterPregnancyPackages(5)[0].id).toBe('preg-m6');
+    const { includeText } = await import('../src/lib/catalog.js');
+    expect(pregnancyPackages(8)[0].includes.map(includeText)).toEqual(['1-to-1 Childbirth Education', '1-to-1 Labour Preparation', '1-to-1 Nutrition Consultation', '1-to-1 Mental Wellness Consultation']);
+    expect(includeText({ serviceId: 'prenatal-yoga', sessions: 8 })).toBe('8 × Prenatal Yoga');
   });
   it('is paid in the app, then the care team schedules each session within the package', async () => {
     const { confirmPackageBooking, packageProgress, schedulePackageSession } = await import('../src/lib/bookings.js');
     const db = buildSeed('new');
-    const bought = confirmPackageBooking(db, { packageId: 'preg-second' }, { now: NOW, method: 'UPI' });
+    const bought = confirmPackageBooking(db, { packageId: 'preg-m5' }, { now: NOW, method: 'UPI' });
     expect(bought.booking.type).toBe('package');
-    expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === 5999)).toBe(true);
-    expect(packageProgress(bought.db, bought.booking).left).toBe(8);
+    expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === 11700)).toBe(true);
+    expect(packageProgress(bought.db, bought.booking).left).toBe(10);
     const id = bought.booking.id;
     const one = schedulePackageSession(bought.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-08', start: '10:00' }, NOW);
     expect(one.error).toBe(undefined);
-    expect(packageProgress(one.db, bought.booking).left).toBe(7);
-    expect(one.session.of).toBe(2);
+    expect(packageProgress(one.db, bought.booking).left).toBe(9);
+    expect(one.session.of).toBe(1);
     // Not in the package, wrong expert, and over the number of sessions are refused.
     expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'garbha-samskar', proId: 'CW-E-007', date: '2026-12-09', start: '11:00' }, NOW).error).toContain('not part of this package');
-    expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-002', date: '2026-12-09', start: '11:00' }, NOW).error).toContain('offers this service');
-    const two = schedulePackageSession(one.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-10', start: '10:00' }, NOW);
-    expect(schedulePackageSession(two.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-11', start: '10:00' }, NOW).error).toContain('already scheduled');
+    expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'nutrition', proId: 'CW-E-002', date: '2026-12-09', start: '11:00' }, NOW).error).toContain('offers this service');
+    expect(schedulePackageSession(one.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-11', start: '10:00' }, NOW).error).toContain('already scheduled');
   });
 
   it('customers schedule included consultations themselves (not yoga) and cannot double-book a time', async () => {
     const { confirmPackageBooking, schedulePackageSession, sessionsToSchedule } = await import('../src/lib/bookings.js');
     const base = buildSeed('new');
     const nurse = { id: 'CW-B-NX', type: 'nursing', customerId: base.customer.id, packageId: 'care-45-expert', start: '2026-12-07', end: '2027-01-30', dates: [], status: 'confirmed' };
-    let db = confirmPackageBooking({ ...base, bookings: [...base.bookings, nurse] }, { packageId: 'preg-second' }, { now: NOW, method: 'UPI' }).db;
+    let db = confirmPackageBooking({ ...base, bookings: [...base.bookings, nurse] }, { packageId: 'preg-m5' }, { now: NOW, method: 'UPI' }).db;
     const pkgId = db.bookings.find((b) => b.type === 'package').id;
     const todo = sessionsToSchedule(db, NOW).map((i) => `${i.booking.id === 'CW-B-NX' ? 'nurse' : 'pkg'}:${i.serviceId}:${i.left}`);
-    expect(todo.join(',')).toBe('nurse:lactation:1,nurse:mental-wellness:1,nurse:nutrition:1,pkg:mental-wellness:2,pkg:nutrition:2'); // yoga is left to the care team
+    expect(todo.join(',')).toBe('nurse:lactation:1,nurse:mental-wellness:1,nurse:nutrition:1,pkg:nutrition:1,pkg:mental-wellness:1'); // yoga is left to the care team
     const by = { byCustomer: true };
     expect(schedulePackageSession(db, { bookingId: pkgId, serviceId: 'prenatal-yoga', proId: 'CW-E-004', date: '2026-12-08', start: '17:00' }, NOW, [], by).error).toContain('care team');
     // A date and time when both the lactation expert and a nutritionist are free.
@@ -399,5 +408,17 @@ describe('pregnancy combination packages', () => {
     expect(out.sessions.map((s) => `${s.seq}/${s.of}`).join(',')).toBe('1/4,2/4,3/4,4/4');
     expect(yogaToPlan(out.db, NOW).length).toBe(0);
     expect(scheduleYogaClasses(out.db, { bookingId: 'CW-B-NG', date: '2026-12-15' }, NOW).error).toContain('no yoga classes');
+  });
+});
+
+describe('nurse visit PINs', () => {
+  it('check-in opens 1 hour before the shift starts, check-out 1 hour before it ends (night shifts end next morning)', async () => {
+    const { pinOpensAbs, absMin } = await import('../src/lib/dates.js');
+    const day = { date: '2026-12-03', start: '09:00', end: '17:00' };
+    expect(pinOpensAbs(day, 'check-in', 60)).toBe(absMin('2026-12-03', '08:00'));
+    expect(pinOpensAbs(day, 'check-out', 60)).toBe(absMin('2026-12-03', '16:00'));
+    const night = { date: '2026-12-03', start: '20:00', end: '08:00' };
+    expect(pinOpensAbs(night, 'check-in', 60)).toBe(absMin('2026-12-03', '19:00'));
+    expect(pinOpensAbs(night, 'check-out', 60)).toBe(absMin('2026-12-04', '07:00'));
   });
 });

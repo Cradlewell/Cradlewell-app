@@ -6,7 +6,7 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
-import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState } from './lib/sync.js';
+import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, registerInstall, setToken } from './lib/sync.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
   requestReplacement, swapYoga, scheduleYogaClasses,
@@ -20,6 +20,19 @@ const emptyDraft = (stage = null) => ({
   nursing: null, nurseId: null, reservationId: null, preferredNurseId: null, extendsBookingId: null,
 });
 
+// The signed-in account: { customerId, name, token }. Only used with the Cradlewell server;
+// without it (offline demo) the app opens with the demo customer as before.
+const SESSION_KEY = 'cradlewell:session';
+function loadSession() {
+  try { const s = JSON.parse(localStorage.getItem(SESSION_KEY)); if (s?.token && s?.customerId) return s; } catch { /* none */ }
+  return null;
+}
+// Local data for an account before the server's copy arrives (nothing of another customer is kept).
+const accountDb = (session) => ({
+  ...buildSeed('new'), persona: 'account', addresses: [], family: [], notifications: [],
+  customer: { id: session.customerId, name: session.name, mobile: '', email: '', location: '', careStage: null },
+});
+
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -30,6 +43,10 @@ function load() {
 
 export function StoreProvider({ children }) {
   const [state, setState] = useState(load);
+  const [session, setSession] = useState(loadSession);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  setToken(session?.token ?? null);
   const [toastMsg, setToast] = useState(null);
   const [tick, setTick] = useState(0);
   const ref = useRef(state);
@@ -44,8 +61,16 @@ export function StoreProvider({ children }) {
 
   // ---- server sync (optional) ----
   const sync = useRef({ base: apiBase(), on: false, customerVersion: null, lastKey: null, version: 0, timer: null, busy: false, force: false });
+  // With the server, the app needs a signed-in account; nothing is loaded or saved until then.
+  const needsAuth = sync.current.base !== null && !session;
+  const forget = () => {
+    localStorage.removeItem(SESSION_KEY); setToken(null); sessionRef.current = null; setSession(null);
+    Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
+    commit({ db: buildSeed('new'), draft: emptyDraft() });
+  };
   const applyServer = (server) => {
     const S = sync.current;
+    if (server.customer?.customer?.id !== ref.current.db.customer.id) return; // an answer for the account before a sign-in or sign-out
     const out = adopt(ref.current.db, server, S.base);
     S.customerVersion = out.customerVersion;
     S.lastKey = ownKey(out.db);
@@ -58,14 +83,17 @@ export function StoreProvider({ children }) {
     let stopped = false;
     const id = () => ref.current.db.customer.id;
     const connect = async () => {
+      if (!sessionRef.current) return; // signed out: wait for sign-in
       try {
         let st = await fetchState(S.base, id());
         if (!st.customer) { await pushState(S.base, ref.current.db, null, true); st = await fetchState(S.base, id()); }
         if (stopped) return;
         S.on = true;
         applyServer(st);
-      } catch { S.on = false; /* no server yet: offline demo data, try again shortly */ }
+        if (!S.installed) { S.installed = true; registerInstall(S.base, id()); }
+      } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: offline demo data, try again shortly */ }
     };
+    S.connect = connect;
     connect();
     const poll = setInterval(async () => {
       if (!S.on) { if (!S.busy) { S.busy = true; await connect(); S.busy = false; } return; }
@@ -73,7 +101,7 @@ export function StoreProvider({ children }) {
       try {
         const v = await fetchVersion(S.base);
         if (v !== S.version && !S.busy && !S.timer) applyServer(await fetchState(S.base, id()));
-      } catch { /* server unreachable for now */ }
+      } catch (e) { if (e.status === 401) forget(); /* else server unreachable for now */ }
     }, 4000);
     return () => { stopped = true; clearInterval(poll); };
   }, []);
@@ -90,7 +118,7 @@ export function StoreProvider({ children }) {
         S.force = false;
         if (r.conflict) { applyServer(r); setToast(r.conflict); } else if (wasReset) applyServer(await fetchState(S.base, db.customer.id));
         else { S.customerVersion = r.customerVersion; S.lastKey = ownKey(db); S.version = r.version; }
-      } catch { /* kept locally; saved with the next change */ } finally { S.busy = false; }
+      } catch (e) { if (e.status === 401) forget(); /* else kept locally; saved with the next change */ } finally { S.busy = false; }
     }, 400);
   }, [state.db]);
   const update = (fn) => commit(fn(ref.current));
@@ -172,11 +200,20 @@ export function StoreProvider({ children }) {
     setClock: (time) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time } } })),
     shiftClock: (mins) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time: fromMin(Math.min(1439, Math.max(0, toMin(s.db.demoClock.time) + mins))) } } })),
     resetDemo: (persona = 'new') => { sync.current.force = true; commit({ db: buildSeed(persona), draft: emptyDraft() }); },
-    logout: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: false } })),
+    logout: () => (sessionRef.current ? forget() : update((s) => ({ ...s, db: { ...s.db, loggedIn: false } }))),
+    // After sign up, sign in or Google: keep the account and load its data from the server.
+    signedIn(out) {
+      const next = { customerId: out.customerId, name: out.name, token: out.token };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      setToken(next.token); sessionRef.current = next; setSession(next);
+      Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null, force: false });
+      commit({ db: accountDb(next), draft: emptyDraft() });
+      sync.current.connect?.();
+    },
     login: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: true } })),
   };
 
-  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
+  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
     ${children}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}
   <//>`;

@@ -20,7 +20,7 @@ export default [
     "education": ["B.Sc. Nursing"], "certifications": ["IBCLC (demo record)", "Childbirth Education Certification (demo record)"],
     "specialisations": ["Latch and positioning", "Low milk supply", "Pumping and storage", "Breastfeeding after C-section", "Childbirth education", "Labour preparation"],
     "mode": "Online (Google Meet)", "verified": false,
-    "services": ["lactation", "lactation-prep", "birth-prep"],
+    "services": ["lactation", "lactation-prep", "birth-prep", "labour-prep"],
     "schedule": { "workDays": [1, 2, 3, 4, 5, 6], "slots": ["09:00", "10:00", "11:30", "14:00", "16:00"] },
     "leave": [{ "from": "2026-12-08", "to": "2026-12-08", "reason": "Leave" }]
   },

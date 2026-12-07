@@ -1,7 +1,8 @@
 // Admin dashboard walkthrough in headless Chrome, against a running server with MySQL.
 // It changes data, so it only runs against a separate test server and test database, never the real one:
 //   npm run db                                                  (terminal 1)
-//   CRADLEWELL_FIXED_CLOCK=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs    (terminal 2)
+//   CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs    (terminal 2)
+//   (CRADLEWELL_MAIL_TEST=1: sign-up codes are not emailed; the test reads them from the test server)
 //   BASE=http://localhost:5198 npm run test:admin               (terminal 3)
 // Afterwards: MYSQL_DATABASE=cradlewell_test npm run db:reset
 import { readFileSync } from 'node:fs';
@@ -26,6 +27,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
 const api = (path, method = 'GET', body) => p.evaluate(`fetch('/api${path}', { method: '${method}', headers: {'Content-Type':'application/json'}, body: ${body ? `'${JSON.stringify(body)}'` : 'undefined'} }).then(r => r.json())`);
 
+// The demo database starts with every nurse free. This test needs nurses at work, so it books them the way
+// the family app does (PUT /api/app/state) before it starts.
+const datesFrom = (from, to) => { const out = []; for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) if (d.getUTCDay() !== 0) out.push(d.toISOString().slice(0, 10)); return out; };
+const http = async (path, method = 'GET', body) => (await fetch(`${BASE}/api${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+// [bookingId, family, nurse, from, to, shift, start, end, package, amount, booked on]
+const NURSING = [
+  ['EXT-1', 'CW-C-0101', 'CW-N-002', '2026-12-07', '2026-12-09', 'day', '09:00', '17:00', 'trial-3', 10000, '2026-11-28'],
+  ['EXT-2', 'CW-C-0105', 'CW-N-003', '2026-12-07', '2026-12-15', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-11-29'],
+  ['EXT-3', 'CW-C-0103', 'CW-N-004', '2026-12-10', '2026-12-12', 'day', '09:00', '17:00', 'trial-3', 10000, '2026-12-01'],
+  ['EXT-4', 'CW-C-0104', 'CW-N-005', '2026-12-14', '2026-12-19', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-12-02'],
+  ['EXT-5', 'CW-C-0106', 'CW-N-007', '2026-11-30', '2026-12-05', 'day', '09:00', '17:00', 'weekly-day', 15000, '2026-11-26'],
+  ['EXT-6', 'CW-C-0102', 'CW-N-002', '2026-12-01', '2026-12-03', 'night', '21:00', '06:00', 'trial-3', 10000, '2026-11-27'],
+];
+for (const [id, cid, nurseId, from, to, shiftType, start, end, packageId, amount, created] of NURSING) {
+  const { customer: d } = await http(`/app/state?customer=${cid}`);
+  const dates = datesFrom(from, to);
+  const title = `Newborn Nursing — ${shiftType === 'night' ? 'Night' : 'Day'} shift`;
+  d.bookings = [...(d.bookings ?? []), {
+    id, type: 'nursing', customerId: cid, serviceId: 'newborn-nursing', proId: nurseId, packageId, optionLabel: packageId === 'trial-3' ? '3-Day Trial' : 'Weekly Day Care',
+    sessionsTotal: dates.length, amount, start: from, end: to, dates, shiftType, shiftStart: start, shiftEnd: end, address: d.addresses[0],
+    status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'confirmed', createdAt: created, paymentId: `P-${id}`,
+  }];
+  d.sessions = [...(d.sessions ?? []), ...dates.map((date, k) => ({ id: `${id}-S${k + 1}`, bookingId: id, customerId: cid, proId: nurseId, serviceId: 'newborn-nursing', title, date, start, end, mode: 'home', status: 'confirmed', seq: k + 1, of: dates.length }))];
+  d.payments = [...(d.payments ?? []), { id: `P-${id}`, bookingId: id, customerId: cid, amount, method: 'UPI', status: 'paid', date: created, invoiceNo: `INV-${id}` }];
+  d.nurseShifts = [...(d.nurseShifts ?? []).filter((s) => s.customerId === cid), ...dates.map((date) => ({ nurseId, date, start, end, shiftType, customerId: cid, bookingId: id }))];
+  const saved = await http('/app/state', 'PUT', { db: d, force: true });
+  if (!saved.customerVersion) throw new Error(`Could not book ${id}: ${JSON.stringify(saved).slice(0, 200)}`);
+}
+
 await p.goto(`${BASE}/admin`);
 await sleep(600);
 await step('login', async () => {
@@ -35,13 +65,24 @@ await step('login', async () => {
   check('    Wrong password refused', (await t()).includes('Wrong email or password.'));
   await type('input[type=password]', PW);
   await p.click('Sign in'); await sleep(1200);
-  check('    Signed in to Overview', (await t()).includes("Today's schedule"));
+  check('    Signed in to Overview', (await t()).includes("Today's nurse check-ins"));
+  // Deepa is on leave for the rest of the month.
+  await api('/admin/pros/CW-N-006/leave', 'POST', { from: '2026-12-03', to: '2026-12-31', reason: 'Leave' });
+  await p.goto(`${BASE}/admin#/`); await sleep(1200);
 });
 
 await step('overview', async () => {
   const x = await t();
-  check('02 KPIs', ['Sessions today', 'Nurses on duty today', 'Active nursing plans', 'Revenue this month', 'Needs action'].every((k) => x.includes(k)));
-  check('    Today: home visits and online sessions', x.includes('Suma P. · Meghna Das (Indiranagar)') && x.includes('Lakshmi K. · Fatima Khan') && x.includes('Ananya S. · Kavitha Rao'));
+  check('02 KPIs', ['Sessions today', 'Nurses on duty today', 'Active nursing plans', 'Collected today', 'Needs action', 'Collected this month', 'Refunds this month', 'App downloads'].every((k) => x.includes(k)));
+  // Fixed clock: Thu 3 Dec, 3:52 PM. Suma's day shift started at 9:00 with no check-in; Lakshmi's night shift starts at 9:00 PM.
+  check('    Check-ins: late nurse and later today', x.includes('Suma P. · Meghna Das') && x.includes('6 h 52 min late') && x.includes('Lakshmi K. · Fatima Khan') && x.includes('Check-in PIN opens 8:00 PM'), x.slice(x.indexOf("Today's nurse check-ins"), x.indexOf("Today's nurse check-ins") + 400));
+  check('    The three package cards', ['Pregnancy packages', 'Nursing care packages', 'Expert session packages', 'Month 3–4', '3-Day Trial', 'Care extensions', 'Postnatal Yoga · 4 sessions'].every((k) => x.includes(k)));
+  const before = (await api('/admin/overview')).downloads;
+  await api('/app/install', 'POST', { installId: 'test-phone-0001', platform: 'android' });
+  await api('/app/install', 'POST', { installId: 'test-phone-0001', platform: 'android' });
+  await api('/app/install', 'POST', { installId: 'test-browser-01', platform: 'web' });
+  const after = (await api('/admin/overview')).downloads;
+  check('    App downloads: each phone counted once, browsers apart', after.total === before.total + 1 && after.android === before.android + 1 && after.web === before.web + 1, JSON.stringify({ before, after }));
   check('    Action needed: enquiry and care ending soon', x.includes('Nursing enquiries') && x.includes('Nursing care ending soon'));
   check('    Charts', x.includes('New bookings, last 14 days') && x.includes('Revenue by service') && (await p.evaluate('document.querySelectorAll(".chart rect").length')) === 28);
   await shot('a01-overview');
@@ -103,6 +144,9 @@ await step('messages', async () => {
   await p.hash('/messages'); await sleep(800);
   const x = await t();
   check('    Messages page: to-send list and sidebar count', x.includes(`Needs attention (${m.toSend + m.alerts})`) && x.includes('Add a phone number for') && (await p.evaluate('document.querySelector(".nav .count")?.innerText')) === String(m.toSend + m.alerts), x.slice(0, 400));
+  const pageBar = await p.evaluate('document.querySelector(".pager")?.innerText.replace(/\\s+/g, " ") ?? ""');
+  const need = m.items.filter((x) => x.status === 'to_send' || x.status === 'new').length;
+  check('    Messages page numbers', pageBar.includes(`Showing 1–${Math.min(10, need)} of ${need} messages`) && (await p.evaluate('document.querySelectorAll(".msg").length')) === Math.min(10, need), pageBar);
   await shot('a04b-messages');
   await p.click('Mark as sent'); await sleep(900);
   check('    Mark as sent', (await api('/admin/messages')).toSend === m.toSend - 1);
@@ -156,12 +200,24 @@ await step('experts calendar', async () => {
 });
 
 await step('new nurse in the customer app', async () => {
+  // The app with the server needs a signed-in family: make (or sign into) a test account first.
+  await p.evaluate(`(async () => {
+    const post = (path, body) => fetch('/api/app/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+    let s = await post('signin', { login: '9123400001', password: 'testpass1' });
+    if (!s.token) {
+      await post('signup/start', { name: 'Test Family', mobile: '9123400001', email: 'family.e2e@example.net', password: 'testpass1' });
+      const { code } = await fetch('/api/app/test/code?purpose=signup&email=family.e2e@example.net').then((r) => r.json());
+      s = await post('signup/verify', { email: 'family.e2e@example.net', code });
+    }
+    localStorage.setItem('cradlewell:session', JSON.stringify(s));
+  })()`);
   await p.goto(`${BASE}/#/home`); await sleep(2500);
   await p.hash('/pro/CW-N-008'); await sleep(500);
   const x = await p.text();
   check('12 App shows the nurse added in the dashboard (real profile, no sample label)', x.includes('Rekha T.') && x.includes('Calm and experienced with newborn routines.') && !x.includes('Fictional demonstration profile') && !x.includes('Sample profile'), x.slice(0, 300));
-  await p.hash('/pro/CW-N-001'); await sleep(400);
-  check('    Built-in sample nurses keep the sample label', (await p.text()).includes('Fictional demonstration profile'));
+  // The profile page no longer shows the sample label; lists and checkout still do, from this flag.
+  const priya = (await api('/app/state?customer=CW-C-0001')).shared.pros.find((x) => x.id === 'CW-N-001');
+  check('    Built-in sample nurses keep the sample flag', priya?.sample === true, JSON.stringify(priya?.sample));
   await p.goto(`${BASE}/admin#/bookings`); await sleep(800);
 });
 
@@ -197,6 +253,20 @@ await step('whatsapp link', async () => {
 await step('bookings & payments', async () => {
   await p.hash('/bookings'); await sleep(600);
   check('10 Bookings list', (await t()).includes('Kavitha Rao') && (await t()).includes('Newborn Nursing'));
+  const all = (await api('/admin/bookings')).length;
+  const bar = () => p.evaluate('document.querySelector(".pager")?.innerText.replace(/\\s+/g, " ") ?? ""');
+  check('    Page numbers: 10 per page, total shown', (await bar()).includes(`Showing 1–10 of ${all} bookings`) && (await p.evaluate('document.querySelectorAll(".content > .card.table-wrap tbody tr").length')) === 10, await bar());
+  await p.click('2', '.pager button'); await sleep(200);
+  check('    Page 2', (await bar()).includes(`Showing 11–${Math.min(20, all)} of ${all}`), await bar());
+  check('    Monthly record hidden until Month is picked', !(await t()).includes('Monthly record'));
+  await p.click('Month', '.period button'); await sleep(300);
+  const dec = (await api('/admin/bookings')).filter((b) => b.createdAt.startsWith('2026-12')).length;
+  check('    Date filter: this month, back to page 1', (await bar()).includes(`Showing 1–${Math.min(10, dec)} of ${dec} bookings`), await bar());
+  check('    Monthly record lists the months', (await t()).includes('Monthly record') && (await t()).includes('November 2026'));
+  await p.click('November 2026', '.link'); await sleep(300);
+  const nov = (await api('/admin/bookings')).filter((b) => b.createdAt.startsWith('2026-11')).length;
+  check('    Clicking a month filters to it', (await bar()).includes(`of ${nov} bookings`), await bar());
+  await p.click('Clear filter'); await sleep(200);
   await p.click('Nursing', '[role=tab]'); await sleep(200);
   check('    Nursing filter', !(await t()).includes('Lactation Consultation'));
   await shot('a08-bookings');

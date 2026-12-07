@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, SampleTag, Steps } from '../components.js';
 import { EXTEND_STEPS } from './nursing-care.js';
-import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle } from '../../lib/catalog.js';
+import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle, includeText } from '../../lib/catalog.js';
 import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
@@ -35,7 +35,7 @@ export function Review() {
     amount = pkg.price;
     summary = html`<dl class="kv">
       <dt>Package</dt><dd>${pkg.name}</dd>
-      <dt>Includes</dt><dd>${pkg.includes.map((i) => html`<div>${i.sessions} × ${getService(i.serviceId)?.name ?? i.serviceId}</div>`)}</dd>
+      <dt>Includes</dt><dd>${pkg.includes.map((i) => html`<div>${includeText(i)}</div>`)}</dd>
       <dt>Sessions</dt><dd>${pkg.includes.reduce((a, i) => a + i.sessions, 0)} online sessions</dd>
       <dt>Valid for</dt><dd>${pkg.validityDays} days from today</dd>
     </dl>`;
@@ -141,6 +141,7 @@ export function Review() {
 
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
+      <p class="tiny muted agree">By continuing, you agree to our <button class="link-inline" onClick=${() => navigate('/profile/terms')}>Terms & Conditions</button>, <button class="link-inline" onClick=${() => navigate('/profile/privacy')}>Privacy Policy</button> and <button class="link-inline" onClick=${() => navigate('/profile/refunds')}>Cancellation & Refund Policy</button>.</p>
       <div class="sticky-cta stack-sm">
         <button class="btn primary block" disabled=${busy || blocked} onClick=${() => submit('success')}>
           ${busy ? html`<span class="spin"></span> Processing…` : price.total > 0 ? `Pay ${rupees(price.total)} (simulated)` : 'Confirm free consultation'}
@@ -281,7 +282,6 @@ export function Receipt({ id }) {
           <dt>Method</dt><dd>${p.method}</dd>
           <dt>Billed to</dt><dd>${db.customer.name}</dd>
         </dl>
-        <div class="alert warn small"><${Icon} name="info" size=${18} /><span>Demo receipt. No money was collected.</span></div>
       </div>
       <button class="btn secondary block" onClick=${() => printReceipt({ p, b, pro, title, customer: db.customer })}><${Icon} name="file-text" /> Print / save as PDF</button>
     </div>
@@ -300,9 +300,9 @@ function receiptHtml({ p, b, pro, title, customer }) {
 <style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1A1E2B;margin:32px;max-width:560px}
 h1{font-size:22px;margin:0 0 4px;color:#5878DF}.sub{color:#646978;margin:0 0 24px}.amt{font-size:32px;font-weight:700;margin:0 0 20px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 0;border-bottom:1px solid #E1E4EE;font-size:14px}th{color:#646978;font-weight:500;width:40%}
-.note{margin-top:24px;font-size:12px;color:#646978}</style></head><body>
+</style></head><body>
 <h1>Cradlewell</h1><p class="sub">Payment receipt</p><div class="amt">${esc(rupees(p.amount))}</div><table>${rows}</table>
-<p class="note">Demo receipt. No money was collected.</p></body></html>`;
+</body></html>`;
 }
 
 function printReceipt(data) {

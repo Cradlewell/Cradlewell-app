@@ -1,0 +1,17 @@
+// Splash screen shown for 3 seconds each time the app opens (web and phone app), over the first screen.
+// The logo files are in assets/brand/ (swap them for the original logo files for a sharper logo).
+import { html, useState, useEffect } from './core.js';
+
+const SPLASH_MS = 3000;
+
+export function Splash() {
+  const [on, setOn] = useState(true);
+  useEffect(() => { const t = setTimeout(() => setOn(false), SPLASH_MS); return () => clearTimeout(t); }, []);
+  if (!on) return null;
+  return html`<div class="splash" role="img" aria-label="Cradlewell — Your comfort is our care">
+    <div class="wave w1"></div><div class="wave w2"></div><div class="wave w3"></div><div class="wave w4"></div>
+    <img class="splash-icon" src="assets/brand/logo-icon-white.webp" alt="" />
+    <div class="splash-word" aria-hidden="true"><div class="name"><b>Cradle</b>well</div><div class="tag">Your comfort is our care</div></div>
+    <div class="splash-loading"><span class="spin"></span>Loading with care</div>
+  </div>`;
+}

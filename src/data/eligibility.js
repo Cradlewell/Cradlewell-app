@@ -16,6 +16,7 @@ export default {
     "prenatal-yoga": [3, 9],
     "garbha-samskar": [3, 4],
     "birth-prep": [7, 9],
+    "labour-prep": [7, 9],
     "lactation-prep": [7, 9],
     "advance-nursing": [7, 9],
     "free-consult": [1, 9]

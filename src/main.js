@@ -10,6 +10,8 @@ import { BookStart, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotP
 import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
 import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/checkout.js';
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
+import { Auth } from './ui/screens/auth.js';
+import { Splash } from './ui/splash.js';
 
 const ROUTES = [
   ['/home', Home, 'home'],
@@ -64,8 +66,9 @@ const TABS = [
 
 function App() {
   const path = useRoute();
-  const { db, startBooking } = useStore();
+  const { db, startBooking, needsAuth } = useStore();
   const lastTab = useRef('home');
+  if (needsAuth) return html`<div class="app auth-app"><${Auth} path=${path} /></div>`;
   if (!db.loggedIn) return html`<div class="app"><${SignedOut} /></div>`;
 
   let Screen = Home; let params = {}; let tab = 'home';
@@ -86,4 +89,4 @@ function App() {
   </div>`;
 }
 
-render(html`<${StoreProvider}><${App} /><//>`, document.getElementById('root'));
+render(html`<${StoreProvider}><${App} /><${Splash} /><//>`, document.getElementById('root'));

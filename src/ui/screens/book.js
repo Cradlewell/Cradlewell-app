@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, SampleTag, ProLine } from '../components.js';
 import {
-  stageLabel, eligibleServices, getService, services, rules, pregnancyPackages, laterPregnancyPackages, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+  stageLabel, eligibleServices, getService, services, rules, pregnancyPackages, laterPregnancyPackages, includeText, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
@@ -39,7 +39,7 @@ export function BookStart() {
   const pick = (id) => setDraft(id === 'pregnancy' ? { bookChoice: id, stage: { type: 'pregnancy', month: clampMonth(lastAnswer.pregnancy) } } : { bookChoice: id });
   const free = stage && eligibleServices(stage).find((s) => s.id === 'free-consult');
   const pkgs = stage ? pregnancyPackages(stage.month) : [];
-  const laterPkgs = stage ? laterPregnancyPackages(stage.month) : [];
+  const laterPkgs = stage ? laterPregnancyPackages(stage.month).slice(0, 1) : [];
   // Picking a pregnancy package goes to review and pay.
   const pickPackage = (pkg) => { setDraft({ stage, kind: 'package', packageId: pkg.id }); navigate('/book/review'); };
   const openFree = () => { setDraft({ stage }); navigate('/book/service/free-consult'); };
@@ -108,11 +108,11 @@ function PregnancyPackageCard({ pkg, onPick, later }) {
     </div>
     ${pkg.about && html`<span class="small muted">${pkg.about}</span>`}
     <ul class="pkg-includes">
-      ${pkg.includes.map((i) => { const sv = getService(i.serviceId); return html`<li><${Icon} name=${sv?.icon ?? 'check'} size=${16} />${i.sessions} × ${sv?.name ?? i.serviceId}</li>`; })}
+      ${pkg.includes.map((i) => { const sv = getService(i.serviceId); return html`<li><${Icon} name=${sv?.icon ?? 'check'} size=${16} />${includeText(i)}</li>`; })}
     </ul>
     <div class="row between tiny muted">
       <span>${later ? `From month ${pkg.months[0]}` : `${total} online sessions · use within ${pkg.validityDays} days`}</span>
-      <span class="chip lav">${monthsLabel(pkg.months)}</span>
+      <span class="chip lav">${pkg.label ?? monthsLabel(pkg.months)}</span>
     </div>
     ${!later && pkg.demoOnly && html`<span class="demo-tag">Sample package · replace before launch</span>`}`;
   return later

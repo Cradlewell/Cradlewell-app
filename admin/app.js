@@ -67,6 +67,7 @@ const PAGES = [
   ['/', 'Overview', 'layout-dashboard'],
   ['/nurses', 'Nurse availability', 'calendar-days'],
   ['/experts', 'Expert calendar', 'calendar-clock'],
+  ['/expert-bookings', 'Expert bookings', 'chart-column'],
   ['/team', 'Nurses & experts', 'users'],
   ['/bookings', 'Bookings', 'receipt'],
   ['/payments', 'Payments', 'indian-rupee'],
@@ -100,10 +101,10 @@ function App() {
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const page = PAGES.find(([p]) => p === path) ?? PAGES[0];
-  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/messages': Messages }[page[0]];
+  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/messages': Messages }[page[0]];
   return html`<div class="shell">
     <aside class="side">
-      <div class="brand"><b>cradlewell</b><span>Admin</span></div>
+      <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
       ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/messages' && outbox.data?.toSend + outbox.data?.alerts > 0 && html`<span class="count" aria-label=${`${outbox.data.toSend + outbox.data.alerts} need attention`}>${outbox.data.toSend + outbox.data.alerts}</span>`}</a>`)}
       <div class="side-foot">
         <button class="nav" style="border:0;background:none;width:100%" onClick=${() => api('/admin/logout', { method: 'POST' }).finally(() => setAuth(false))}><${Icon} name="log-out" />Sign out</button>
@@ -130,7 +131,7 @@ function Login({ onDone }) {
     try { await api('/admin/login', { method: 'POST', body: { email, password: pw } }); onDone(); } catch (x) { setErr(x.message); } finally { setBusy(false); }
   };
   return html`<main class="login"><form class="card stack" onSubmit=${submit}>
-    <div class="brand"><b>cradlewell</b><span>Admin</span></div>
+    <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
     <p class="muted" style="margin:0">Sign in to manage nurses, experts and bookings.</p>
     <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
     <label class="f">Password<input class="input" type="password" autocomplete="current-password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></label>
@@ -145,39 +146,80 @@ function Overview() {
   const state = useData('/admin/overview');
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
-  const k = d.kpis;
+  const k = d.kpis, m = d.money, dl = d.downloads;
+  const change = m.collectedLastMonth ? Math.round((m.collectedMonth - m.collectedLastMonth) / m.collectedLastMonth * 100) : null;
+  const up = (n) => html`<span class="up">+${n}</span>`;
   return html`
     <div class="kpis">
       <${Kpi} icon="video" label="Sessions today" value=${k.sessionsToday} />
       <${Kpi} icon="house" label="Nurses on duty today" value=${k.nursesOnDuty} />
       <${Kpi} icon="baby" label="Active nursing plans" value=${k.activePlans} />
-      <${Kpi} icon="indian-rupee" label="Revenue this month" value=${rupees(k.revenueMonth)} />
+      <${Kpi} icon="indian-rupee" label="Collected today" value=${rupees(k.collectedToday)} sub=${`${k.paymentsToday} payment${k.paymentsToday === 1 ? '' : 's'}`} />
       <${Kpi} icon="triangle-alert" label="Needs action" value=${k.actions} alerting=${k.actions > 0} />
     </div>
-    <div class="cols">
-      <section class="card" aria-labelledby="sched-h">
-        <div class="card-h"><h2 id="sched-h">Today's schedule</h2><span class="muted small">${fmtDate(d.now.date, 'long')}</span></div>
-        ${d.schedule.length === 0 ? html`<div class="empty">No sessions or home visits today.</div>` : html`<ul class="sched">
-          ${d.schedule.map((s) => html`<li>
-            <span class="when">${fmtTimeRange(s.start, s.end)}</span>
-            <span class=${`kind-ic ${s.kind}`}><${Icon} name=${s.kind === 'home' ? 'house' : 'video'} size=${16} /></span>
-            <div class="grow"><div class="strong">${s.title}</div><div class="small muted">${s.pro} · ${s.customer}${s.area ? ` (${s.area})` : ''}</div></div>
-            <${StatusChip} status=${s.status} />
-          </li>`)}
-        </ul>`}
-      </section>
-      <${Actions} actions=${d.actions} />
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+      <${Kpi} icon="indian-rupee" label="Collected this month" value=${rupees(m.collectedMonth)}
+        sub=${change === null ? `Nothing collected in ${monthName(m.lastMonth).split(' ')[0]}` : html`<span class=${change >= 0 ? 'up' : 'down'}>${change >= 0 ? '▲' : '▼'} ${Math.abs(change)}%</span> vs ${monthName(m.lastMonth).split(' ')[0]} (${rupees(m.collectedLastMonth)})`} />
+      <${Kpi} icon="refresh-cw" label="Refunds this month" value=${rupees(m.refundsMonth)}
+        sub=${m.refunds ? `${m.refunds} refund${m.refunds === 1 ? '' : 's'} · ${m.refundedTo.slice(0, 2).join(', ')}${m.refundedTo.length > 2 ? '…' : ''}` : 'No refunds'} />
+      <${Kpi} icon="smartphone" label="App downloads" value=${dl.total.toLocaleString('en-IN')}
+        sub=${html`${up(dl.thisMonth)} this month · Android ${dl.android} · iPhone ${dl.ios}${dl.web ? ` · ${dl.web} on the web (not counted)` : ''}`} />
+    </div>
+    <${Checkins} list=${d.checkins} />
+    <div style="margin-top:20px"><${Actions} actions=${d.actions} /></div>
+    <div class="cols-3">
+      <${PackageCard} title="Pregnancy packages" month=${m.month} p=${d.packages.pregnancy} second=${['Sessions to schedule', d.packages.pregnancy.toSchedule, true]} color="var(--primary)" />
+      <${PackageCard} title="Nursing care packages" month=${m.month} p=${d.packages.nursing} second=${['Active plans now', d.packages.nursing.activePlans]} color="var(--teal)" />
+      <${PackageCard} title="Expert session packages" month=${m.month} p=${d.packages.expert} second=${['Sessions to schedule', d.packages.expert.toSchedule, true]} color="#8B6BC7" />
     </div>
     <div class="cols-2">
       <section class="card"><div class="card-h"><h2>New bookings, last 14 days</h2><div class="legend" style="margin-left:auto"><span><i style="background:var(--primary)"></i>Consultations</span><span><i style="background:var(--teal)"></i>Nursing</span></div></div>
         <div class="card-b chart"><${StackedBars} data=${d.charts.bookingsByDay} /></div></section>
-      <section class="card"><div class="card-h"><h2>Revenue by service</h2><span class="muted small">December</span></div>
+      <section class="card"><div class="card-h"><h2>Revenue by service</h2><span class="muted small">${monthName(m.month)}</span></div>
         <div class="card-b"><${HBars} data=${d.charts.revenueByService} /></div></section>
     </div>`;
 }
 
-function Kpi({ icon, label, value, alerting }) {
-  return html`<div class=${`card kpi ${alerting ? 'alerting' : ''}`}><div class="label"><${Icon} name=${icon} size=${16} />${label}</div><div class="value num">${value}</div></div>`;
+function Kpi({ icon, label, value, alerting, sub }) {
+  return html`<div class=${`card kpi ${alerting ? 'alerting' : ''}`}><div class="label"><${Icon} name=${icon} size=${16} />${label}</div><div class="value num">${value}</div>${sub && html`<div class="small muted sub">${sub}</div>`}</div>`;
+}
+
+// Today's home visits: has the nurse checked in with the family's PIN?
+const CHECK = { late: ['bad', 'Not checked in'], cover: ['bad', 'Needs backup'], in: ['ok', 'Checked in'], later: ['', 'Later today'], out: ['', 'Checked out'] };
+function Checkins({ list }) {
+  const n = (st) => list.filter((c) => c.status === st).length;
+  const summary = [`${list.length} visit${list.length === 1 ? '' : 's'}`, n('in') && `${n('in')} checked in`, n('late') && `${n('late')} late`, n('later') && `${n('later')} later today`, n('out') && `${n('out')} done`].filter(Boolean).join(' · ');
+  const late = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min late` : `${min} min late`);
+  return html`<section class="card" aria-labelledby="ci-h">
+    <div class="card-h"><h2 id="ci-h">Today's nurse check-ins</h2><span class="muted small" style="margin-left:auto">${summary}</span></div>
+    ${list.length === 0 ? html`<div class="empty">No home visits today.</div>` : html`<ul class="sched checkins">${list.map((c) => html`<li>
+      <span class="when">${fmtTimeRange(c.start, c.end)}</span>
+      <div><div class="strong">${c.nurse} · ${c.customer}</div><div class="small muted">${c.area}</div></div>
+      <div class="small">${c.status === 'late' ? html`<span class="late">${late(c.lateMin)}</span>${c.nursePhone && html` · <a class="link" href=${`tel:${c.nursePhone}`}>Call nurse</a>`} · <a class="link" href="#/nurses">Find backup</a>`
+        : c.status === 'cover' ? html`Nurse is away · <a class="link" href="#/nurses">Find backup</a>`
+        : c.status === 'in' ? `In at ${fmtTime(c.inAt)} · check-out PIN opens ${fmtTime(c.pinOpens)}`
+        : c.status === 'out' ? `In ${fmtTime(c.inAt)} · out ${fmtTime(c.outAt)}`
+        : `Check-in PIN opens ${fmtTime(c.pinOpens)}`}</div>
+      <span class=${`chip ${CHECK[c.status][0]}`}>${CHECK[c.status][1]}</span>
+    </li>`)}</ul>`}
+  </section>`;
+}
+
+// Packages sold this month, one line per package.
+function PackageCard({ title, month, p, second, color }) {
+  const max = Math.max(...p.rows.map((r) => r.count), 1);
+  return html`<section class="card">
+    <div class="card-h"><h2>${title}</h2><span class="muted small" style="margin-left:auto">${monthName(month)}</span></div>
+    <div class="pkg-top">
+      <div><div class="small muted">Sold this month</div><div class="big">${p.count} <span class="small muted">${rupees(p.amount)}</span></div></div>
+      <div><div class="small muted">${second[0]}</div><div class=${`big ${second[2] && second[1] ? 'warn' : ''}`}>${second[1]}</div></div>
+    </div>
+    <div class="pkg-rows">${p.rows.map((r) => html`<div class="pkg-row">
+      <span class="small">${r.label}</span>
+      <div class="bar"><div style=${`width:${r.count / max * 100}%;background:${color}`}></div></div>
+      <span class="small num strong">${r.count}</span>
+    </div>`)}</div>
+  </section>`;
 }
 
 const STATUS = {
@@ -501,6 +543,81 @@ function ExpertCalendar() {
 }
 
 // =================================================================================================
+// Expert bookings: daily and monthly records. Day: every session with how many people are booked into it.
+// Month: totals per expert and a day-by-day record.
+const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+function SessionLine({ s, showDate }) {
+  return html`<li class="stat-sess">
+    <span class="when">${showDate ? `${fmtDate(s.date, 'short')}, ` : ''}${fmtTimeRange(s.start, s.end)}</span>
+    <div class="grow"><div class="strong">${s.title}</div><div class="small muted">${s.people.join(', ')}</div></div>
+    <span class=${`chip ${s.count > 1 ? 'lav' : ''}`}>${people(s.count)}</span>
+    ${s.done && html`<span class="chip ok">Done</span>`}
+  </li>`;
+}
+
+function ExpertBookings() {
+  const [mode, setMode] = useState('day');
+  const [day, setDay] = useState(null);
+  const [month, setMonth] = useState(null);
+  const [today, setToday] = useState(null);
+  const state = useData(mode === 'day' ? `/admin/experts/stats${day ? `?date=${day}` : ''}` : month ? `/admin/experts/stats?month=${month}` : null);
+  const d = state.data;
+  useEffect(() => { if (d && !today) setToday(d.now.date); }, [d]);
+  const curDay = day ?? today;
+  const curMonth = month ?? (curDay ?? '').slice(0, 7);
+  const go = (n) => (mode === 'day' ? setDay(addDays(curDay, n)) : setMonth(n < 0 ? addDays(`${curMonth}-01`, -1).slice(0, 7) : addDays(`${curMonth}-28`, 4).slice(0, 7)));
+  const openDay = (date) => { setDay(date); setMode('day'); };
+  const tt = d?.totals;
+  return html`
+    <div class="toolbar">
+      <div class="seg" role="tablist">${[['day', 'Daily'], ['month', 'Monthly']].map(([k, l]) =>
+        html`<button role="tab" aria-selected=${mode === k} class=${mode === k ? 'on' : ''} onClick=${() => { if (k === 'month') setMonth(curMonth); setMode(k); }}>${l}</button>`)}</div>
+      <button class="icon-btn" aria-label=${mode === 'day' ? 'Previous day' : 'Previous month'} disabled=${!curDay} onClick=${() => go(-1)}><${Icon} name="chevron-left" size=${16} /></button>
+      <button class="btn sm" disabled=${!today} onClick=${() => (mode === 'day' ? setDay(today) : setMonth(today.slice(0, 7)))}>${mode === 'day' ? 'Today' : 'This month'}</button>
+      <button class="icon-btn" aria-label=${mode === 'day' ? 'Next day' : 'Next month'} disabled=${!curDay} onClick=${() => go(1)}><${Icon} name="chevron-right" size=${16} /></button>
+      <span class="strong">${mode === 'day' ? curDay && `${fmtDate(curDay, 'long')}${curDay === today ? ' (today)' : ''}` : curMonth && monthName(curMonth)}</span>
+      ${mode === 'day'
+        ? html`<input class="input" style="margin-left:auto;width:auto" type="date" aria-label="Choose a day" value=${curDay ?? ''} onInput=${(e) => e.target.value && setDay(e.target.value)} />`
+        : html`<input class="input" style="margin-left:auto;width:auto" type="month" aria-label="Choose a month" value=${curMonth} onInput=${(e) => e.target.value && setMonth(e.target.value)} />`}
+    </div>
+    ${!d || state.loading ? html`<${Loading} state=${state} />` : html`
+    <div class="kpis">
+      <${Kpi} icon="video" label="Sessions" value=${tt.sessions} />
+      <${Kpi} icon="users" label="People scheduled" value=${tt.bookings} />
+      <${Kpi} icon="user-round" label="Different families" value=${tt.people} />
+      <${Kpi} icon="calendar-plus" label="New bookings made" value=${tt.newBookings} />
+      <${Kpi} icon="calendar-x" label="Cancelled" value=${tt.cancelled} />
+    </div>
+    <section class="card" aria-labelledby="by-exp-h">
+      <div class="card-h"><h2 id="by-exp-h">By expert</h2><span class="muted small">${mode === 'day' ? 'Every session and who is booked into it' : 'Open an expert to see every session this month'}</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Expert</th><th class="num">Sessions</th><th class="num">People scheduled</th><th class="num">Different families</th><th class="num">New bookings made</th><th>${mode === 'day' ? 'Sessions' : ''}</th></tr></thead>
+        <tbody>${d.experts.map((e) => html`<tr class=${e.sessions ? '' : 'quiet'}>
+          <td><div class="row"><${Avatar} person=${e} size=${32} /><div><div class="strong">${e.name}</div><div class="small muted">${e.designation}</div></div></div></td>
+          <td class="num strong">${e.sessions}</td><td class="num">${e.bookings}</td><td class="num">${e.people}</td><td class="num">${e.newBookings}</td>
+          <td style="min-width:340px">${e.list.length === 0 ? html`<span class="muted small">No sessions</span>`
+            : mode === 'day' ? html`<ul class="stat-list">${e.list.map((s) => html`<${SessionLine} s=${s} />`)}</ul>`
+            : html`<details><summary class="small">Show ${e.list.length} session${e.list.length === 1 ? '' : 's'}</summary><ul class="stat-list">${e.list.map((s) => html`<${SessionLine} s=${s} showDate />`)}</ul></details>`}</td>
+        </tr>`)}</tbody>
+      </table></div>
+    </section>
+    ${mode === 'month' && html`<section class="card" style="margin-top:20px" aria-labelledby="daily-h">
+      <div class="card-h"><h2 id="daily-h">Daily record</h2><span class="muted small">Sessions / people scheduled for each expert. Click a day to see its sessions.</span></div>
+      <div class="table-wrap"><table class="daily">
+        <thead><tr><th>Date</th><th class="num">Sessions</th><th class="num">People</th><th class="num">New bookings</th>${d.experts.map((e) => html`<th class="num">${e.name}</th>`)}</tr></thead>
+        <tbody>${d.days.map((x) => html`<tr class=${`${x.sessions || x.newBookings ? '' : 'quiet'} ${x.date === today ? 'today' : ''}`}>
+          <td><button class="link" onClick=${() => openDay(x.date)}>${DAYS[dow(x.date)]}, ${fmtDate(x.date, 'short')}</button></td>
+          <td class="num strong">${x.sessions}</td><td class="num">${x.bookings}</td><td class="num">${x.newBookings}</td>
+          ${d.experts.map((e) => { const c = x.byExpert[e.id]; return html`<td class="num">${c.sessions ? `${c.sessions} / ${c.bookings}` : html`<span class="muted">–</span>`}</td>`; })}
+        </tr>`)}</tbody>
+        <tfoot><tr><th>Total</th><th class="num">${tt.sessions}</th><th class="num">${tt.bookings}</th><th class="num">${tt.newBookings}</th>${d.experts.map((e) => html`<th class="num">${e.sessions} / ${e.bookings}</th>`)}</tr></tfoot>
+      </table></div>
+    </section>`}`}`;
+}
+
+// =================================================================================================
 // Nurses & experts: list, add, edit
 function Team() {
   const [tab, setTab] = useState('nurse');
@@ -677,28 +794,121 @@ function LeaveEditor({ pro, leaves }) {
 
 // =================================================================================================
 // Bookings
+// ---------- date filter, monthly record and page numbers (Bookings and Payments) ----------
+// Today's date from the server (the test server can pin the clock).
+const useToday = () => useData('/admin/me').data?.now?.date;
+
+const PERIODS = [['all', 'All time'], ['day', 'Day'], ['month', 'Month'], ['range', 'Date range']];
+const inPeriod = (date, f) => !date ? f.kind === 'all'
+  : f.kind === 'day' ? date === f.day : f.kind === 'month' ? date.startsWith(f.month) : f.kind === 'range' ? date >= f.from && date <= f.to : true;
+const periodLabel = (f) => f.kind === 'day' ? fmtDate(f.day, 'long') : f.kind === 'month' ? monthName(f.month)
+  : f.kind === 'range' ? `${fmtDate(f.from, 'short')} – ${fmtDate(f.to, 'short')}` : 'All time';
+
+function usePeriod(today) {
+  const [f, setF] = useState({ kind: 'all' });
+  const t = today ?? '2026-01-01';
+  // Fill in sensible dates the first time a kind is picked.
+  const pick = (kind) => setF((x) => ({ day: t, month: t.slice(0, 7), from: `${t.slice(0, 7)}-01`, to: t, ...x, kind }));
+  return [f, setF, pick];
+}
+
+function PeriodFilter({ f, setF, pick, what }) {
+  const set = (k) => (e) => e.target.value && setF((x) => {
+    const y = { ...x, [k]: e.target.value };
+    if (y.kind === 'range' && y.from > y.to) k === 'from' ? (y.to = y.from) : (y.from = y.to);
+    return y;
+  });
+  return html`<div class="card period">
+    <${Icon} name="calendar-days" size=${18} />
+    <span class="strong">${what}</span>
+    <div class="seg" role="tablist" aria-label="Date filter">${PERIODS.map(([k, l]) =>
+      html`<button role="tab" aria-selected=${f.kind === k} class=${f.kind === k ? 'on' : ''} onClick=${() => pick(k)}>${l}</button>`)}</div>
+    ${f.kind === 'day' && html`<input class="input" type="date" aria-label="Day" value=${f.day} onInput=${set('day')} />`}
+    ${f.kind === 'month' && html`<input class="input" type="month" aria-label="Month" value=${f.month} onInput=${set('month')} />`}
+    ${f.kind === 'range' && html`<label class="row small muted">From <input class="input" type="date" aria-label="From" value=${f.from} onInput=${set('from')} /></label>
+      <label class="row small muted">To <input class="input" type="date" aria-label="To" value=${f.to} min=${f.from} onInput=${set('to')} /></label>`}
+    ${f.kind !== 'all' && html`<button class="btn sm" style="margin-left:auto" onClick=${() => setF((x) => ({ ...x, kind: 'all' }))}>Clear filter</button>`}
+  </div>`;
+}
+
+// Page numbers: all of them up to 7 pages, then 1 … 6 7 8 … 20.
+const pageList = (page, pages) => {
+  if (pages <= 7) return Array.from({ length: pages }, (_, k) => k + 1);
+  const keep = new Set([1, pages, page - 1, page, page + 1].filter((n) => n >= 1 && n <= pages));
+  const out = []; let last = 0;
+  for (const n of [...keep].sort((a, b) => a - b)) { if (n - last > 1) out.push('…'); out.push(n); last = n; }
+  return out;
+};
+
+function usePages(rows, resetKey) {
+  const [page, setPage] = useState(1);
+  const [per, setPer] = useState(10);
+  useEffect(() => setPage(1), [resetKey, per]);
+  const pages = Math.max(1, Math.ceil(rows.length / per));
+  const cur = Math.min(page, pages);
+  return { rows: rows.slice((cur - 1) * per, cur * per), page: cur, pages, per, setPage, setPer, total: rows.length };
+}
+
+function Pager({ p, noun }) {
+  if (p.total === 0) return null;
+  const from = (p.page - 1) * p.per + 1, to = Math.min(p.page * p.per, p.total);
+  return html`<nav class="pager" aria-label="Pages">
+    <span class="muted">Showing <b>${from}–${to}</b> of <b>${p.total}</b> ${noun}</span>
+    <div class="pages">
+      <button class="btn sm" disabled=${p.page === 1} onClick=${() => p.setPage(p.page - 1)}>‹ Previous</button>
+      ${pageList(p.page, p.pages).map((n) => n === '…' ? html`<span class="muted gap">…</span>`
+        : html`<button class=${`btn sm pg ${n === p.page ? 'on' : ''}`} aria-current=${n === p.page ? 'page' : undefined} onClick=${() => p.setPage(n)}>${n}</button>`)}
+      <button class="btn sm" disabled=${p.page === p.pages} onClick=${() => p.setPage(p.page + 1)}>Next ›</button>
+    </div>
+    <label class="row muted">Rows per page <select class="input" value=${p.per} onChange=${(e) => p.setPer(Number(e.target.value))}>${[10, 25, 50].map((n) => html`<option value=${n}>${n}</option>`)}</select></label>
+  </nav>`;
+}
+
+// Shown only when the Month filter is picked: one row per month (newest first); clicking a month shows it above.
+function MonthlyRecord({ rows, dateOf, cols, onPick, current }) {
+  const months = [...new Set(rows.map(dateOf).filter(Boolean).map((d) => d.slice(0, 7)))].sort().reverse();
+  return html`<section class="card" style="margin-top:20px" aria-labelledby="monthly-h">
+    <div class="card-h"><h2 id="monthly-h">Monthly record</h2><span class="muted small">Click a month to see only that month above.</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Month</th>${cols.map(([l, , right]) => html`<th style=${right ? 'text-align:right' : ''}>${l}</th>`)}</tr></thead>
+      <tbody>${months.map((m) => { const mine = rows.filter((r) => dateOf(r)?.startsWith(m)); return html`<tr class=${current === m ? 'picked' : ''}>
+        <td><button class="link" onClick=${() => onPick(m)}>${monthName(m)}</button></td>
+        ${cols.map(([, fn, right]) => html`<td class="num" style=${right ? 'text-align:right' : ''}>${fn(mine)}</td>`)}
+      </tr>`; })}
+      ${months.length === 0 && html`<tr><td colspan=${cols.length + 1} class="empty">Nothing yet.</td></tr>`}</tbody>
+    </table></div>
+  </section>`;
+}
+
 function Bookings() {
   const state = useData('/admin/bookings');
+  const today = useToday();
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
   const [pkg, setPkg] = useState(null);
+  const [period, setPeriod, pickPeriod] = usePeriod(today);
   const d = state.data;
-  const today = '2026-12-03';
+  const t = today ?? '';
   const F = {
     all: () => true, consult: (b) => b.type === 'consult', nursing: (b) => b.type === 'nursing', package: (b) => b.type === 'package',
-    upcoming: (b) => b.status !== 'cancelled' && (b.next || (b.end && b.end >= today)), cancelled: (b) => b.status === 'cancelled',
+    upcoming: (b) => b.status !== 'cancelled' && (b.next || (b.end && b.end >= t)), cancelled: (b) => b.status === 'cancelled',
   };
-  const rows = (d ?? []).filter(F[filter]).filter((b) => !q || `${b.id} ${b.customer} ${b.pro} ${b.service}`.toLowerCase().includes(q.toLowerCase()));
+  const rows = (d ?? []).filter((b) => inPeriod(b.createdAt, period)).filter(F[filter])
+    .filter((b) => !q || `${b.id} ${b.customer} ${b.pro} ${b.service}`.toLowerCase().includes(q.toLowerCase()));
+  const pg = usePages(rows, `${filter}|${q}|${JSON.stringify(period)}`);
+  const amount = rows.filter((b) => b.status !== 'cancelled').reduce((a, b) => a + (b.amount || 0), 0);
+  const count = (fn) => (l) => l.filter(fn).length;
   return html`
+    <${PeriodFilter} f=${period} setF=${setPeriod} pick=${pickPeriod} what="Booked on" />
     <div class="toolbar">
       <div class="seg" role="tablist">${[['all', 'All'], ['upcoming', 'Upcoming'], ['consult', 'Consultations'], ['nursing', 'Nursing'], ['package', 'Packages'], ['cancelled', 'Cancelled']].map(([k, l]) =>
         html`<button role="tab" aria-selected=${filter === k} class=${filter === k ? 'on' : ''} onClick=${() => setFilter(k)}>${l}</button>`)}</div>
       <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search family, professional, booking ID" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
-      <span class="muted" style="margin-left:auto">${rows.length} booking${rows.length === 1 ? '' : 's'}</span>
+      <span class="muted" style="margin-left:auto">${rows.length} booking${rows.length === 1 ? '' : 's'} · ${rupees(amount)}${period.kind !== 'all' ? ` · ${periodLabel(period)}` : ''}</span>
     </div>
     ${!d ? html`<${Loading} state=${state} />` : html`<div class="card table-wrap"><table>
       <thead><tr><th>Booking</th><th>Family</th><th>Service</th><th>Professional</th><th>Dates</th><th>Amount</th><th>Payment</th><th>Status</th></tr></thead>
-      <tbody>${rows.map((b) => html`<tr>
+      <tbody>${pg.rows.map((b) => html`<tr>
         <td><div class="strong small">${b.id}</div><div class="small muted">${fmtDate(b.createdAt, 'short')}</div></td>
         <td>${b.customer}</td>
         <td><div>${b.service}</div><div class="small muted">${b.extendsBookingId ? `Extension of ${b.extendsBookingId}` : b.option ?? ''}${b.shiftType ? ` · ${cap(b.shiftType)}` : ''}</div></td>
@@ -709,7 +919,13 @@ function Bookings() {
         <td><${StatusChip} status=${b.paymentStatus} /></td>
         <td><${StatusChip} status=${b.status} /></td>
       </tr>`)}
-      ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No bookings.</td></tr>`}</tbody></table></div>`}
+      ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No bookings${period.kind !== 'all' ? ` for ${periodLabel(period)}` : ''}.</td></tr>`}</tbody></table></div>
+      <${Pager} p=${pg} noun="bookings" />
+      ${period.kind === 'month' && html`<${MonthlyRecord} rows=${d} dateOf=${(b) => b.createdAt} current=${period.kind === 'month' ? period.month : null}
+        onPick=${(m) => setPeriod((x) => ({ ...x, kind: 'month', month: m }))}
+        cols=${[['Bookings', (l) => l.length], ['Consultations', count((b) => b.type === 'consult')], ['Nursing', count((b) => b.type === 'nursing')],
+          ['Packages', count((b) => b.type === 'package')], ['Cancelled', count((b) => b.status === 'cancelled')],
+          ['Amount', (l) => rupees(l.filter((b) => b.status !== 'cancelled').reduce((a, b) => a + (b.amount || 0), 0)), true]]} />`}`}
     ${pkg && html`<${PackageModal} id=${pkg} onClose=${() => setPkg(null)} />`}`;
 }
 
@@ -720,8 +936,9 @@ function Messages() {
   const state = useData('/admin/messages');
   const [show, setShow] = useState('to_send');
   const d = state.data;
+  const list = (d?.items ?? []).filter((m) => show === 'all' || (show === 'to_send' ? m.status === 'to_send' || m.status === 'new' : m.kind === show));
+  const pg = usePages(list, show);
   if (!d) return html`<${Loading} state=${state} />`;
-  const list = d.items.filter((m) => show === 'all' || (show === 'to_send' ? m.status === 'to_send' || m.status === 'new' : m.kind === show));
   const mark = (m, status) => act(() => api(`/admin/messages/${m.id}`, { method: 'POST', body: { status } }), status === 'sent' ? `Marked as sent to ${m.toName}.` : null);
   const STATUS = { delivered: ['ok', 'Delivered in app'], to_send: ['warn', 'To send'], sent: ['ok', 'Sent on WhatsApp'], new: ['bad', 'Needs action'], read: ['', 'Done'] };
   const WHO = { nurse: ['teal', 'Nurse'], family: ['lav', 'Family'], team: ['bad', 'Care team'] };
@@ -732,7 +949,7 @@ function Messages() {
         html`<button role="tab" aria-selected=${show === k} class=${show === k ? 'on' : ''} onClick=${() => setShow(k)}>${label}</button>`)}</div>
     </div>
     ${list.length === 0 ? html`<div class="card card-b muted">${show === 'to_send' ? 'Nothing needs attention. Every nurse has been told.' : 'No messages yet.'}</div>`
-      : html`<div class="stack">${list.map((m) => html`<div class="card card-b msg" key=${m.id}>
+      : html`<div class="stack">${pg.rows.map((m) => html`<div class="card card-b msg" key=${m.id}>
         <div class="row between wrap">
           <div class="row wrap"><span class=${`chip ${WHO[m.kind][0]}`}>${WHO[m.kind][1]}</span>
             <span class="strong">${m.toName}</span>${m.phone && html`<span class="small muted">${m.phone}</span>`}
@@ -751,33 +968,44 @@ function Messages() {
               <button class="btn" onClick=${() => mark(m, 'sent')}><${Icon} name="check" size=${16} />Mark as sent</button>`
             : html`<button class="link small" onClick=${() => mark(m, 'to_send')}>Not sent? Move back to To send</button>`}
         </div>`}
-      </div>`)}</div>`}`;
+      </div>`)}</div>
+      <${Pager} p=${pg} noun="messages" />`}`;
 }
 
 function Payments() {
   const state = useData('/admin/payments');
+  const today = useToday();
+  const [period, setPeriod, pickPeriod] = usePeriod(today);
   const d = state.data;
+  const rows = (d ?? []).filter((p) => inPeriod(p.date, period));
+  const pg = usePages(rows, JSON.stringify(period));
   if (!d) return html`<${Loading} state=${state} />`;
-  const month = d.filter((p) => p.date.startsWith('2026-12'));
-  const paid = (l) => l.filter((p) => p.status === 'paid').reduce((a, p) => a + p.amount, 0);
-  const refunded = d.filter((p) => p.status === 'refunded').reduce((a, p) => a + p.amount, 0);
+  const sum = (l, st) => l.filter((p) => p.status === st).reduce((a, p) => a + p.amount, 0);
+  const thisMonth = (today ?? '').slice(0, 7);
+  const [label, list] = period.kind === 'all' ? [thisMonth ? `in ${monthName(thisMonth).split(' ')[0]}` : 'this month', d.filter((p) => p.date.startsWith(thisMonth))] : [periodLabel(period), rows];
   return html`
+    <${PeriodFilter} f=${period} setF=${setPeriod} pick=${pickPeriod} what="Payment date" />
     <div class="kpis" style="grid-template-columns:repeat(4,1fr)">
-      <${Kpi} icon="indian-rupee" label="Collected in December" value=${rupees(paid(month))} />
-      <${Kpi} icon="indian-rupee" label="Collected, all time" value=${rupees(paid(d))} />
-      <${Kpi} icon="refresh-cw" label="Refunded" value=${rupees(refunded)} />
-      <${Kpi} icon="receipt" label="Payments" value=${d.length} />
+      <${Kpi} icon="indian-rupee" label=${period.kind === 'all' ? `Collected ${label}` : `Collected · ${label}`} value=${rupees(sum(list, 'paid'))} />
+      <${Kpi} icon="indian-rupee" label="Collected, all time" value=${rupees(sum(d, 'paid'))} />
+      <${Kpi} icon="refresh-cw" label=${period.kind === 'all' ? 'Refunded, all time' : `Refunded · ${label}`} value=${rupees(sum(rows, 'refunded'))} />
+      <${Kpi} icon="receipt" label=${period.kind === 'all' ? 'Payments' : `Payments · ${label}`} value=${rows.length} />
     </div>
     <div class="alert info" style="margin-bottom:14px"><${Icon} name="info" /><div>Demo payments only: no money was collected. Real payments will come from the payment gateway's verified webhooks.</div></div>
     <div class="card table-wrap"><table>
       <thead><tr><th>Date</th><th>Payment</th><th>Family</th><th>Service</th><th>Method</th><th style="text-align:right">Amount</th><th>Status</th></tr></thead>
-      <tbody>${d.map((p) => html`<tr>
+      <tbody>${pg.rows.map((p) => html`<tr>
         <td class="small">${fmtDate(p.date)}</td>
         <td><div class="small strong">${p.invoiceNo ?? p.id}</div><div class="small muted">${p.bookingId}</div></td>
         <td>${p.customer}</td><td>${p.service}</td><td>${p.method ?? '—'}</td>
         <td class="num strong" style="text-align:right">${rupees(p.amount)}</td>
         <td><${StatusChip} status=${p.status} /></td>
-      </tr>`)}</tbody></table></div>`;
+      </tr>`)}
+      ${rows.length === 0 && html`<tr><td colspan="7" class="empty">No payments for ${periodLabel(period)}.</td></tr>`}</tbody></table></div>
+    <${Pager} p=${pg} noun="payments" />
+    ${period.kind === 'month' && html`<${MonthlyRecord} rows=${d} dateOf=${(p) => p.date} current=${period.kind === 'month' ? period.month : null}
+      onPick=${(m) => setPeriod((x) => ({ ...x, kind: 'month', month: m }))}
+      cols=${[['Payments', (l) => l.length], ['Collected', (l) => rupees(sum(l, 'paid')), true], ['Refunded', (l) => rupees(sum(l, 'refunded')), true]]} />`}`;
 }
 
 render(html`<${App} />`, document.getElementById('root'));

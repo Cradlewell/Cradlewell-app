@@ -18,6 +18,8 @@ const store = (expr) => p.evaluate(`(() => { const s = JSON.parse(localStorage.g
 const activeTab = () => p.evaluate('document.querySelector(".bk-tabs .active .label").textContent');
 const split = (x) => { const [a, b = ''] = x.split('Unavailable for your dates'); return [a, b]; };
 
+// Care dates: the care address is required; choose the saved home address, then find nurses.
+const findNurses = async () => { await p.click('Flat 402', '.opt'); await p.click('Find Available Nurses'); };
 await p.goto(BASE);
 await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off"); localStorage.setItem("cradlewell:clock", "fixed")'); // fixed offline demo data and clock
 await p.evaluate('sessionStorage.clear(); history.replaceState(null, "", location.pathname)');
@@ -82,7 +84,7 @@ await step('home', async () => {
   const nv = await p.evaluate('document.querySelector(".nurse-visits")?.innerText ?? ""');
   const names = await p.evaluate('[...document.querySelectorAll(".nurse-visits .visit .strong")].map((x) => x.innerText)');
   check('    Nurse visits: who is coming today and tomorrow (not later days)', nv.includes('Nurse visits') && names.length === 2 && nv.includes('Today') && nv.includes('Tomorrow') && nv.includes('9:00 AM – 5:00 PM'), JSON.stringify({ names, nv }));
-  check('    Nurse visits: today under way, tomorrow a backup nurse', nv.includes('With you now') && nv.includes('Backup nurse') && nv.includes('Covering for ' + names[0]), nv);
+  check('    Nurse visits: today under way, tomorrow a backup nurse', !nv.includes('With you now') && nv.includes('Backup nurse') && nv.includes('Covering for ' + names[0]), nv);
   await p.click(names[0], '.nurse-visits .visit'); await sleep(200);
   const vd = await t();
   const steps = await p.evaluate('[...document.querySelectorAll(".timeline li")].map((li) => li.className + ":" + li.querySelector(".strong").innerText)');
@@ -177,15 +179,16 @@ await step('book care single page', async () => {
   await p.click('Pregnancy', '.care-choice button');
   check('    Pregnancy asks the month question', (await t()).includes('Which month of pregnancy are you in?'));
   check('    Months 3–9 only, month 3 selected by default', (await p.evaluate('[...document.querySelectorAll(".mchip")].map(b => b.innerText).join(",")')) === '3,4,5,6,7,8,9' && (await p.evaluate('document.querySelector(".mchip.selected")?.innerText')) === '3');
-  check('    Later pregnancy packages listed with start month', (await t()).includes('Later in your pregnancy') && (await t()).includes('From month 7'));
+  check('    Later pregnancy packages listed with start month', (await t()).includes('Later in your pregnancy') && (await t()).includes('From month 4'));
+  check('    Month 3 package card says Month 3–4 and marks single sessions 1-to-1', (await pkgNames()).join() === 'Month 3 Pregnancy Care' && (await t()).includes('Month 3–4') && (await t()).includes('8 × Garbha Samskar') && (await t()).includes('1-to-1 Nutrition Consultation') && (await t()).includes('₹12,700'));
   check('    Pregnancy shows only combination packages (no single services)', !(await p.evaluate('document.querySelector(".page .grid3 .tile")')) && (await pkgNames()).length > 0);
   await p.click('Month 4', 'button.mchip');
   const m4 = await pkgNames(); const m4t = await t();
-  check('07 Month 4: packages for month 4 (Early Pregnancy Care with Garbha Samskar)', m4.includes('Early Pregnancy Care') && m4.includes('Pregnancy Wellness') && m4t.includes('4 × Garbha Samskar') && m4t.includes('₹4,999') && (await p.evaluate('location.hash')) === '#/book', JSON.stringify(m4));
+  check('07 Month 4: the month 4 package (4 Garbha Samskar, 8 yoga, 1-to-1 nutrition and mental wellness)', m4.join() === 'Month 4 Pregnancy Care' && m4t.includes('4 × Garbha Samskar') && m4t.includes('1-to-1 Mental Wellness Consultation') && m4t.includes('₹13,500') && (await p.evaluate('location.hash')) === '#/book', JSON.stringify(m4));
   await shot('07-catalogue-month4');
   await p.click('Month 5', 'button.mchip');
   const m5 = await pkgNames();
-  check('08 Month 5: month-4 package gone, Second Trimester Care shown', !m5.includes('Early Pregnancy Care') && m5.includes('Second Trimester Care'), JSON.stringify(m5));
+  check('08 Month 5: month-4 package gone, Month 5 package shown', !m5.includes('Month 4 Pregnancy Care') && m5.includes('Month 5 Pregnancy Care'), JSON.stringify(m5));
   await p.click('Nurse with expert', '.care-choice button'); await sleep(150);
   const nx = await p.evaluate('[...document.querySelectorAll(".card.selectable .strong")].map((e) => e.innerText)');
   check('    Nurse with expert: Day / Night and 3 expert packages (15, 30, 45 days) on the same page', (await p.evaluate('location.hash')) === '#/book' && !(await t()).includes('Which month') && nx.length === 3 && nx.every((n) => n.includes('+ Expert')), JSON.stringify(nx));
@@ -220,7 +223,9 @@ await step('nursing booking', async () => {
   await p.setInput('#end', '2026-12-10');
   check('    Edited end date validated', (await t()).includes('exactly 3 service days'));
   await p.click('Use suggested end date');
-  await p.click('Find Available Nurses');
+  const noAddr = await p.evaluate('[...document.querySelectorAll(".sticky-cta button")].map((b) => b.disabled + ":" + b.innerText).join()');
+  check('    Care address is required: no address chosen, cannot continue', noAddr === 'true:Add the care address to continue' && (await t()).includes('Choose the address where the nurse will come'), noAddr);
+  await findNurses();
   const [avail, unav] = split(await t());
   const ALL_NURSES = ['Priya R.', 'Lakshmi K.', 'Sneha M.', 'Reshma S.', 'Asha V.', 'Deepa N.', 'Suma P.'];
   check('11 7–9 Dec: every nurse is available (no sample bookings or leave)', ALL_NURSES.every((n) => avail.includes(n)), avail.slice(0, 300));
@@ -354,7 +359,7 @@ await step('nursing booking', async () => {
 });
 
 await step('availability after booking', async () => {
-  await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial'); await p.click('Find Available Nurses');
+  await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial'); await findNurses();
   const [a1, u1] = split(await t());
   check('14 Booking blocks Priya for 7–9 Dec immediately; unavailable nurses hidden while others are free', !a1.includes('Priya R.') && !u1 && !(await p.evaluate('!!document.querySelector("button.avatar")')) && !a1.includes('View Profile'), u1.slice(0, 200));
   // No one free (the others on leave): then the unavailable nurses show, with when they are free next.
@@ -366,10 +371,10 @@ await step('availability after booking', async () => {
   await p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("${K4}")); s.db.nurseLeaves = s.db.nurseLeaves.filter((l) => !l.e2e); localStorage.setItem("${K4}", JSON.stringify(s)); })()`);
   await p.reload(); await sleep(400);
   check('    Every other nurse still available 7–9 Dec', ['Lakshmi K.', 'Sneha M.', 'Reshma S.', 'Asha V.', 'Deepa N.', 'Suma P.'].every((n) => a1.includes(n)));
-  await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-10'); await p.click('Find Available Nurses');
+  await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-10'); await findNurses();
   const [a2] = split(await t());
   check('15 Priya still available 10–12 Dec', a2.includes('Priya R.') && a2.includes('Lakshmi K.'));
-  await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-08'); await p.click('Find Available Nurses');
+  await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-08'); await findNurses();
   const [a3] = split(await t());
   check('16 Overlapping 8–10 Dec prevented for Priya (others free)', !a3.includes('Priya R.') && a3.includes('Lakshmi K.'));
   await p.hash('/book/nursing/dates'); await p.setInput('#start', '2026-12-13');
@@ -422,7 +427,7 @@ await step('payments', async () => {
   await p.hash('/profile/payments'); const x = await t();
   check('22 Receipts appear in Profile', x.includes('3-Day Trial') && x.includes('₹10,000'));
   await p.click('3-Day Trial');
-  check('    Receipt page', (await t()).includes('Demo receipt'));
+  check('    Receipt page (no demo note)', (await t()).includes('Print / save as PDF') && !(await t()).includes('Demo receipt'));
   // Browser: only the receipt is printed, from a hidden frame.
   await p.evaluate(`window.__printed = null; const ac = document.body.appendChild.bind(document.body);
     document.body.appendChild = (el) => { const r = ac(el); if (el.tagName === 'IFRAME') el.contentWindow.print = () => { window.__printed = el.contentDocument.body.innerText; }; return r; }`);
@@ -438,7 +443,7 @@ await step('payments', async () => {
 
 await step('failed payment', async () => {
   await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial');
-  await p.setInput('#start', '2026-12-21'); await p.click('Find Available Nurses');
+  await p.setInput('#start', '2026-12-21'); await findNurses();
   await p.click('Select Nurse');
   check('    Hold created (amber on calendar)', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 1);
   await p.click('Test: simulate a failed payment'); await sleep(1300);
@@ -473,7 +478,7 @@ await step('nursing in my bookings', async () => {
   await p.click('Check nurse availability');
   const nl = await t();
   check('37 Step 2: same nurse chosen and free, so only she is shown', nl.includes('Select nurse') && nl.includes('Current nurse') && nl.includes('Your nurse is available') && (await p.evaluate('document.querySelectorAll(".page article.card").length')) === 1 && split(nl)[0].includes('Priya R.'), nl.slice(0, 300));
-  check('    Extension summary card: no Change option, nothing to tap', !(await p.evaluate('!!document.querySelector(".stage-bar button")')));
+  check('    Extension summary card: 3 lines (plan, dates, times), no Change option', (await p.evaluate('document.querySelectorAll(".stage-card > span").length')) === 3 && !(await p.evaluate('!!document.querySelector(".stage-card button")')));
   await shot('37-extend-nurse');
   await p.hash(extHash); await sleep(200);
   await p.click('A different nurse', '.opt'); await p.click('Check nurse availability'); await sleep(200);
@@ -640,7 +645,7 @@ await step('reset + new customer', async () => {
   const opts = await p.evaluate('[...document.querySelectorAll(".page button.opt")].map((b) => b.innerText.trim())');
   const vn = await p.evaluate('[document.getElementById("start").value, document.getElementById("end").value]');
   check('    Night shift before 9 PM: care can start today (3 Dec), Sunday skipped (ends 5 Dec)', vn[0] === '2026-12-03' && vn[1] === '2026-12-05' && !(await p.evaluate('!!document.querySelector(".alert.bad")')), JSON.stringify(vn));
-  check('    Dates screen: shift is not asked again, only the night timings', (await p.evaluate('location.hash')) === '#/book/nursing/dates' && dn.includes('3-Day Trial · Night') && dn.includes('Preferred night shift timings')
+  check('    Dates screen: shift is not asked again, only the night timings', (await p.evaluate('location.hash')) === '#/book/nursing/dates' && dn.includes('3-Day Trial') && dn.includes('Night shift') && !(await p.evaluate('!!document.querySelector(".stage-card button")')) && dn.includes('Preferred night shift timings')
     && !dn.includes('Shift type') && !opts.includes('Day') && !opts.includes('Night') && dn.includes('ends next morning') && (await store('s.draft.nursing.shiftType')) === 'night', JSON.stringify(opts));
   await p.click('Back', '.topbar button'); await sleep(200);
   check('    Back returns to the packages with Night still selected', (await p.evaluate('location.hash')) === '#/book/nursing' && (await p.evaluate('document.querySelector(".shift-seg .active")?.innerText.trim()')) === 'Night');
@@ -721,16 +726,16 @@ await step('pregnancy combination package', async () => {
   await p.hash('/home'); await sleep(200);
   await p.click('Pregnancy Care', 'button.care-circle'); await sleep(200);
   await p.click('Month 5', 'button.mchip'); await sleep(150);
-  await p.click('Second Trimester Care', '.pkg-card'); await sleep(250);
+  await p.click('Month 5 Pregnancy Care', '.pkg-card'); await sleep(250);
   const rv = await t();
-  check('    Package review: what is included, price and how scheduling works', (await p.evaluate('location.hash')) === '#/book/review' && rv.includes('Second Trimester Care')
-    && rv.includes('4 × Prenatal Yoga') && rv.includes('2 × Mental Wellness Consultation') && rv.includes('8 online sessions') && rv.includes('choose a date and time for each consultation') && rv.includes('Pay ₹5,999'), rv.slice(0, 400));
-  await p.click('Pay ₹5,999'); await sleep(1300);
+  check('    Package review: what is included, price and how scheduling works', (await p.evaluate('location.hash')) === '#/book/review' && rv.includes('Month 5 Pregnancy Care')
+    && rv.includes('8 × Prenatal Yoga') && rv.includes('1-to-1 Mental Wellness Consultation') && rv.includes('10 online sessions') && rv.includes('choose a date and time for each consultation') && rv.includes('Pay ₹11,700'), rv.slice(0, 400));
+  await p.click('Pay ₹11,700'); await sleep(1300);
   const cf = await t();
-  check('    Paid: confirmation says the coordinator will schedule the sessions', /#\/book\/confirmed\//.test(await p.evaluate('location.hash')) && cf.includes('Booking Confirmed!') && cf.includes('8 online sessions'), cf.slice(0, 300));
+  check('    Paid: confirmation says the coordinator will schedule the sessions', /#\/book\/confirmed\//.test(await p.evaluate('location.hash')) && cf.includes('Booking Confirmed!') && cf.includes('10 online sessions'), cf.slice(0, 300));
   await p.click('View My Bookings'); await sleep(250);
   const mb = await p.evaluate('document.querySelector(".pkg-booking")?.innerText ?? ""');
-  check('    My Bookings shows the package: 0 of 8 scheduled, each service listed', mb.includes('Second Trimester Care') && mb.includes('0 of 8 sessions scheduled') && mb.includes('8 to schedule') && mb.includes('Mental Wellness'), mb);
+  check('    My Bookings shows the package: 0 of 10 scheduled, each service listed', mb.includes('Month 5 Pregnancy Care') && mb.includes('0 of 10 sessions scheduled') && mb.includes('10 to schedule') && mb.includes('Mental Wellness'), mb);
   const bid = await store('s.db.bookings.filter((b) => b.type === "package").slice(-1)[0].id');
   check('    Nothing is booked automatically', (await store(`s.db.sessions.filter((x) => x.bookingId === "${bid}").length`)) === 0);
   const out = await p.evaluate(`(async () => {
@@ -746,7 +751,7 @@ await step('pregnancy combination package', async () => {
   const mb2 = await p.evaluate('document.querySelector(".pkg-booking")?.innerText ?? ""');
   await p.click('View all (', '.appt-section button'); await sleep(200);
   const yogaCard = await p.evaluate('[...document.querySelectorAll(".appt-card")].find((c) => c.innerText.includes("Prenatal Yoga"))?.innerText ?? ""');
-  check('    After scheduling: 1 of 8 scheduled and the session is an upcoming individual appointment', mb2.includes('1 of 8 sessions scheduled') && yogaCard.includes('Prenatal Yoga') && !yogaCard.includes('Group'), mb2 + ' | ' + yogaCard);
+  check('    After scheduling: 1 of 10 scheduled and the session is an upcoming individual appointment', mb2.includes('1 of 10 sessions scheduled') && yogaCard.includes('Prenatal Yoga') && !yogaCard.includes('Group'), mb2 + ' | ' + yogaCard);
   // The customer schedules the other consultations themselves (not yoga): cards on Home and in My Bookings.
   const sc = await p.evaluate('[...document.querySelectorAll(".schedule-cards .sched-card")].map((x) => x.getAttribute("aria-label"))');
   check('    My Bookings: Schedule cards for mental wellness and nutrition, none for yoga', sc.includes('Schedule your Mental Wellness Consultation') && sc.includes('Schedule your Nutrition Consultation') && !sc.some((x) => /Yoga/.test(x)), JSON.stringify(sc));
@@ -754,7 +759,7 @@ await step('pregnancy combination package', async () => {
   const hc = await p.evaluate('[...document.querySelectorAll(".schedule-cards .sched-card")].map((x) => x.getAttribute("aria-label"))');
   check('    Home: the same Schedule your consultation cards', hc.length === sc.length && hc.includes('Schedule your Mental Wellness Consultation'), JSON.stringify(hc));
   await p.evaluate(`document.querySelector('.sched-card[aria-label="Schedule your Mental Wellness Consultation"]').click()`); await sleep(250);
-  check('    Schedule screen: service, session 1 of 2, expert, dates', (await p.evaluate('location.hash')).startsWith('#/schedule/') && (await t()).includes('Mental Wellness Consultation') && (await t()).includes('Session 1 of 2') && (await t()).includes('Choose a date'));
+  check('    Schedule screen: service, session 1 of 1, expert, dates', (await p.evaluate('location.hash')).startsWith('#/schedule/') && (await t()).includes('Mental Wellness Consultation') && (await t()).includes('Session 1 of 1') && (await t()).includes('Choose a date'));
   await p.evaluate('document.querySelector(".datechip:not([disabled])").click()'); await sleep(150);
   const slotTime = await p.evaluate('(() => { const b = document.querySelector(".slot:not([disabled])"); b.click(); return b.innerText.trim(); })()'); await sleep(100);
   const chosenDate = await p.evaluate('document.querySelector(".datechip.selected").getAttribute("aria-label")');

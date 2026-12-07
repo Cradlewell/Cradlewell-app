@@ -4,7 +4,7 @@
 // The server only ever sends other families' bookings as busy dates and times.
 import { setCatalog, setRemoved } from './catalog.js';
 
-const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version'];
+const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version', 'visitPins'];
 
 export function apiBase() {
   try { if (localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
@@ -31,17 +31,36 @@ export function adopt(local, server, base) {
       nurseShifts: [...server.shared.nurseShifts, ...mine.nurseShifts],
       nurseLeaves: server.shared.nurseLeaves,
       externalExpertSlots: server.shared.externalExpertSlots,
+      visitPins: server.shared.visitPins ?? [], // check-in / check-out PINs for nurse visits (only with the server)
     },
     customerVersion: version,
   };
 }
 
+// The signed-in customer's token (see server/accounts.mjs), sent with every call.
+let token = null;
+export const setToken = (t) => { token = t; };
+
 async function call(base, path, init) {
-  const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json' } });
+  const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) } });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status });
   return data;
 }
+
+// Sign up, sign in and Continue with Google. Each answers { customerId, name, token }
+// (Google: { needsMobile, name, email } first when the person is new).
+const post = (base, path, body) => call(base, path, { method: 'POST', body: JSON.stringify(body) });
+export const authConfig = (base) => call(base, '/app/auth/config');
+// Sign up and forgot password send a 6-digit code to the email first.
+export const signUpStart = (base, body) => post(base, '/app/signup/start', body);
+export const signUpVerify = (base, body) => post(base, '/app/signup/verify', body);
+export const passwordStart = (base, body) => post(base, '/app/password/start', body);
+export const passwordVerify = (base, body) => post(base, '/app/password/verify', body);
+export const passwordReset = (base, body) => post(base, '/app/password/reset', body);
+export const signIn = (base, body) => post(base, '/app/signin', body);
+export const googleSignIn = (base, body) => post(base, '/app/google', body);
+export const googleResult = (base, nonce) => call(base, `/app/google/result?nonce=${encodeURIComponent(nonce)}`).then((r) => r.ticket);
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
 export const fetchVersion = (base) => call(base, '/version').then((r) => r.version);
@@ -50,3 +69,19 @@ export const calSlots = (base, pro, start, end) => call(base, `/app/cal/slots?${
 export const calBook = (base, body) => call(base, '/app/cal/book', { method: 'POST', body: JSON.stringify(body) });
 export const calReschedule = (base, body) => call(base, '/app/cal/reschedule', { method: 'POST', body: JSON.stringify(body) });
 export const pushState = (base, db, baseVersion, force) => call(base, '/app/state', { method: 'PUT', body: JSON.stringify({ db, baseVersion, force }) });
+
+// Counts this phone or browser once for "App downloads" on the dashboard (sent once per launch).
+// The ID is random and made here the first time; it says nothing about the person.
+export function registerInstall(base, customerId) {
+  let installId;
+  try {
+    installId = localStorage.getItem('cradlewell:install');
+    if (!installId) {
+      installId = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+      localStorage.setItem('cradlewell:install', installId);
+    }
+  } catch { return; /* storage blocked: not counted */ }
+  // The phone app shows this page inside a WebView; a plain browser is "web".
+  const platform = typeof window !== 'undefined' && window.ReactNativeWebView ? (/iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'ios' : 'android') : 'web';
+  call(base, '/app/install', { method: 'POST', body: JSON.stringify({ installId, platform, customerId }) }).catch(() => {});
+}

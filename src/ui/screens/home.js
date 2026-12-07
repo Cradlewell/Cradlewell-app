@@ -1,15 +1,15 @@
 import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, SampleTag } from '../components.js';
-import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin } from '../../lib/dates.js';
+import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs } from '../../lib/dates.js';
 import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule } from '../../lib/bookings.js';
-import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN } from '../../config.js';
+import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
 
-export const Logo = () => html`<div class="logo">
-  <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#E8ECF7"/><path d="M10 17.5c0-3.6 2.7-6.5 6-6.5 2 0 3.7 1 4.8 2.6M22 14.5c0 3.6-2.7 6.5-6 6.5-2 0-3.7-1-4.8-2.6" fill="none" stroke="#5878DF" stroke-width="2.2" stroke-linecap="round"/></svg>
-  Cradlewell
+// Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
+export const Logo = () => html`<div class="logo" role="img" aria-label="Cradlewell">
+  <img src="assets/brand/logo-icon.webp" alt="" /><span aria-hidden="true"><b>Cradle</b>well</span>
 </div>`;
 
 // Photo with a soft placeholder if the file is missing (add licensed photos in assets/home/).
@@ -50,13 +50,24 @@ function nurseVisits(db, now) {
 function visitInfo(db, s, now) {
   const night = toMin(s.end) <= toMin(s.start);
   const today = s.date === now.date;
-  const started = s.date < now.date || (today && now.time >= s.start);
   const over = today && !night && now.time >= s.end;
   const when = s.date < now.date ? 'Tonight' : today ? (night ? 'Tonight' : 'Today') : (night ? 'Tomorrow night' : 'Tomorrow');
   const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
-  const status = onLeave ? ['warn', 'Arranging a backup nurse'] : over ? ['grey', 'Visit done'] : started ? ['ok', 'With you now']
+  // Check-in and check-out PINs (with the server connected), today's visits only. The family gives the check-in PIN
+  // to the nurse when she arrives and the check-out PIN when she leaves; she enters them in the nurse app.
+  // Each PIN shows from 1 hour before the shift starts / ends; before that, the time it will appear.
+  const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
+  const checkedIn = v?.step === 'check-out';
+  const done = over || !!v?.checkedOutAt;
+  const status = onLeave ? ['warn', 'Arranging a backup nurse'] : v?.checkedOutAt ? ['grey', 'Visit done']
+    : checkedIn ? ['ok', `Checked in at ${fmtTime(v.checkedInAt.slice(11, 16))}`] : over ? ['grey', 'Visit done']
     : s.coverFor ? ['lav', 'Backup nurse'] : null;
-  return { when, night, status };
+  const soon = when === 'Today' || when === 'Tonight';
+  // The check-out PIN stays until the nurse checks out, even after the shift's end time.
+  const opens = v?.step ? pinOpensAbs(s, v.step, PIN_OPENS_BEFORE_MIN) : 0;
+  const pin = soon && !onLeave && v?.pin && (checkedIn || !done)
+    ? { step: v.step, pin: absMin(now.date, now.time) >= opens ? v.pin : null, at: fmtTime(fromMin(((opens % 1440) + 1440) % 1440)) } : null;
+  return { when, night, status, pin };
 }
 
 function NurseVisits({ db, now }) {
@@ -72,7 +83,7 @@ function NurseVisits({ db, now }) {
     ${visits.length > 0 ? html`<div class="card-grid">
       ${visits.map((s) => {
         const nurse = getPerson(s.proId);
-        const { when, night, status } = visitInfo(db, s, now);
+        const { when, night, status, pin } = visitInfo(db, s, now);
         const usual = s.coverFor && getPerson(s.coverFor);
         return html`<button class="card visit" onClick=${() => navigate(`/visit/${s.id}`)} aria-label=${`${when}: ${nurse?.name ?? 'Nurse'}, ${fmtTimeRange(s.start, s.end)}`}>
           <${Avatar} person=${nurse} size=${56} />
@@ -82,6 +93,8 @@ function NurseVisits({ db, now }) {
             <span class="small muted">${night ? 'Night shift' : 'Day shift'} · ${fmtTimeRange(s.start, s.end)}</span>
             ${usual && html`<span class="tiny muted">Covering for ${usual.name}</span>`}
             ${status && html`<span class=${`chip ${status[0]}`} style="align-self:flex-start;margin-top:4px">${status[1]}</span>`}
+            ${pin?.pin && html`<span class="visit-pin"><span class="small">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span><b aria-label=${pin.pin.split('').join(' ')}>${pin.pin}</b><span class="tiny muted">${pin.step === 'check-in' ? 'Give this to your nurse when she arrives.' : 'Give this to your nurse when she leaves.'}</span></span>`}
+            ${pin && !pin.pin && html`<span class="tiny muted" style="margin-top:6px">${pin.step === 'check-in' ? 'Check-in' : 'Check-out'} PIN appears at ${pin.at}.</span>`}
           </span>
           <${Icon} name="chevron-right" size=${18} />
         </button>`;
@@ -95,6 +108,36 @@ function NurseVisits({ db, now }) {
     </button>`}
   </section>`;
 }
+
+// New customers (nothing booked yet): our experts, and how Cradlewell works.
+// Tapping an expert opens Book an Expert (profiles open from there).
+function MeetExperts() {
+  const people = FEATURED.map(([id, label]) => [getPerson(id), label]).filter(([p]) => p && !p.removed && p.active !== false);
+  if (!people.length) return null;
+  return html`<section class="stack-sm">
+    <div class="section-head">
+      <h2 class="section-title">Meet our experts</h2>
+      <button class="link-btn small" onClick=${() => navigate('/book-expert')}>View all</button>
+    </div>
+    <div class="meet-experts">
+      ${people.map(([p, label]) => html`<button class="meet-expert" onClick=${() => navigate('/book-expert')} aria-label=${`${p.name}, ${label}`}>
+        <${Avatar} person=${p} size=${72} />
+        <span class="strong">${p.name}</span>
+        <span class="tiny muted">${label}</span>
+      </button>`)}
+    </div>
+  </section>`;
+}
+
+const HOW_STEPS = [
+  ['Choose a service', 'Nurse at home, or an online expert.'],
+  ['Pick a date or a nurse', 'See who is free and book in minutes.'],
+  ['Care comes to you', 'At your home, or by video call.'],
+];
+const HowItWorks = () => html`<section class="card how-works">
+  <h2 class="section-title">How Cradlewell works</h2>
+  <ol>${HOW_STEPS.map(([t, d], i) => html`<li><span class="num" aria-hidden="true">${i + 1}</span><span><span class="strong">${t}</span><span class="small muted">${d}</span></span></li>`)}</ol>
+</section>`;
 
 // Home > Expert sessions: the next 2 upcoming online sessions (same list as My Bookings > Upcoming).
 function expertSessions(db, now) {
@@ -242,6 +285,7 @@ export function Home() {
 
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
+      ${!db.bookings.some((b) => b.status !== 'cancelled') && html`<${MeetExperts} /><${HowItWorks} />`}
     </div>
   </div>`;
 }

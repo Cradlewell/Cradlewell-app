@@ -68,9 +68,19 @@ const SCHEMA = [
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX (pro_id), FOREIGN KEY (pro_id) REFERENCES professionals(id) ON DELETE CASCADE
   )`,
+  `CREATE TABLE IF NOT EXISTS email_codes (
+    email VARCHAR(120) NOT NULL, purpose VARCHAR(10) NOT NULL COMMENT 'signup or reset',
+    code_hash VARCHAR(64) NOT NULL COMMENT 'HMAC of the 6-digit code; the code itself is never stored',
+    data JSON NULL COMMENT 'sign-up details waiting for the code (password already hashed)',
+    tries INT NOT NULL DEFAULT 0, sent_count INT NOT NULL DEFAULT 1,
+    sent_at BIGINT NOT NULL, expires_at BIGINT NOT NULL COMMENT 'milliseconds since 1970',
+    PRIMARY KEY (email, purpose)
+  )`,
   `CREATE TABLE IF NOT EXISTS customers (
     id VARCHAR(20) PRIMARY KEY,
     name VARCHAR(80) NOT NULL, mobile VARCHAR(20) NULL, email VARCHAR(120) NULL, area VARCHAR(60) NULL,
+    password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password',
+    google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google',
     state JSON NOT NULL COMMENT 'profile, addresses, family, notifications, settings',
     version INT NOT NULL DEFAULT 1,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -98,6 +108,22 @@ const SCHEMA = [
     customer_id VARCHAR(20) NOT NULL, booking_id VARCHAR(30) NOT NULL,
     original_nurse_id VARCHAR(20) NULL, cover_reason VARCHAR(20) NULL,
     UNIQUE KEY one_shift_per_day (nurse_id, date), INDEX (booking_id), INDEX (customer_id)
+  )`,
+  // Nurse visits: when the nurse checked in and out with the family's PINs (nurse_shifts rows are rewritten on save).
+  `CREATE TABLE IF NOT EXISTS shift_checks (
+    booking_id VARCHAR(30) NOT NULL, date DATE NOT NULL,
+    checked_in_at DATETIME NULL, checked_in_by VARCHAR(20) NULL,
+    checked_out_at DATETIME NULL, checked_out_by VARCHAR(20) NULL,
+    PRIMARY KEY (booking_id, date)
+  )`,
+  // Phones and browsers that opened the app (one row each), for "App downloads" on the dashboard.
+  // The app makes up a random ID the first time it opens; no personal data. Store download counts can replace this later.
+  `CREATE TABLE IF NOT EXISTS app_installs (
+    install_id VARCHAR(40) PRIMARY KEY,
+    platform VARCHAR(10) NOT NULL COMMENT 'android | ios | web',
+    customer_id VARCHAR(20) NULL,
+    first_seen DATE NOT NULL, last_seen DATE NOT NULL,
+    INDEX (first_seen)
   )`,
   `CREATE TABLE IF NOT EXISTS payments (
     id VARCHAR(30) PRIMARY KEY,
@@ -166,6 +192,17 @@ async function open() {
     await p.query("ALTER TABLE professionals ADD COLUMN sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile'");
     await p.query('UPDATE professionals SET sample = 1 WHERE id IN (?)', [[...professionals, ...nurses].map((x) => x.id)]);
   }
+  // An early email_codes table kept times as DATETIME: rebuild it (it only holds codes that expire in 10 minutes).
+  const [[oldCodes]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'email_codes' AND column_name = 'sent_at' AND data_type = 'datetime'`, [config.database]);
+  if (oldCodes.n) {
+    await p.query('DROP TABLE email_codes');
+    await p.query(SCHEMA.find((x) => x.includes('CREATE TABLE IF NOT EXISTS email_codes')));
+  }
+  // Older databases: sign-in columns for customer accounts.
+  const [[hasAuth]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'password_hash'`, [config.database]);
+  if (!hasAuth.n) {
+    await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password', ADD COLUMN google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google'");
+  }
   await retireSampleExperts(p);
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
   if (n === 0) {
@@ -183,6 +220,9 @@ async function retireSampleExperts(p) {
   // Childbirth education is offered only inside packages, so the lactation consultant keeps her own title.
   const meera = professionals.find((x) => x.id === 'CW-E-002');
   await p.query(`UPDATE professionals SET designation = ?, about = ? WHERE id = 'CW-E-002' AND sample = 1 AND designation = 'Lactation Consultant & Childbirth Educator'`, [meera.designation, meera.about]);
+  // Labour preparation became its own service: whoever teaches childbirth education also offers it.
+  const [lp] = await p.query(`UPDATE professionals SET services = JSON_ARRAY_APPEND(services, '$', 'labour-prep') WHERE kind = 'expert' AND JSON_CONTAINS(services, '"birth-prep"') AND NOT JSON_CONTAINS(services, '"labour-prep"')`);
+  if (lp.affectedRows) await bumpVersion(p);
   const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'team-5-experts'`);
   if (done.n) return;
   const [old] = await p.query(`SELECT id, name, designation FROM professionals WHERE sample = 1 AND id IN ('CW-E-005', 'CW-E-008', 'CW-E-009')`);

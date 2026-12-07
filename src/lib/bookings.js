@@ -407,7 +407,7 @@ export function schedulePackageSession(db, { bookingId, serviceId, proId, date, 
   if (byCustomer && !bookedBySelf(item)) return { db, error: 'Yoga classes are arranged by our care team.' };
   const waiting = byCustomer && waitingOn(db, b, serviceId, now);
   if (waiting) return { db, error: `You can book your next ${itemName(item)} after your session on ${fmtDate(waiting.date)}.` };
-  if (item.scheduled >= item.sessions) return { db, error: `All ${item.sessions} ${service.name} sessions are already scheduled.` };
+  if (item.scheduled >= item.sessions) return { db, error: item.sessions === 1 ? `Your ${service.name} session is already scheduled.` : `All ${item.sessions} ${service.name} sessions are already scheduled.` };
   const pro = getPerson(proId);
   if (!pro || pro.active === false || !pro.services?.includes(serviceId)) return { db, error: 'Choose an expert who offers this service.' };
   if (!date || !start) return { db, error: 'Choose a date and time.' };

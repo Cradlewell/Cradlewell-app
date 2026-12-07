@@ -11,14 +11,14 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#5878DF",
+        "backgroundColor": "#ECEAFC",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       }
     },
     "splash": {
-      "backgroundColor": "#F9FAFC"
+      "backgroundColor": "#6488FF"
     }
   }
 }

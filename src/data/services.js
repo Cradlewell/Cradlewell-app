@@ -9,7 +9,8 @@ export default [
   { "id": "postnatal-yoga", "name": "Postnatal Yoga", "short": "Yoga", "kind": "expert", "icon": "Flower2", "image": "assets/services/yoga.png", "note": "Subject to a recovery assessment by the instructor." },
   { "id": "nutrition", "name": "Nutrition Consultation", "short": "Nutrition", "kind": "expert", "icon": "Apple", "image": "assets/services/nutrition.png" },
   { "id": "garbha-samskar", "name": "Garbha Samskar", "short": "Garbha Samskar", "kind": "expert", "icon": "Music", "image": "assets/services/mental-wellness.png" },
-  { "id": "birth-prep", "name": "Childbirth Education & Labour Preparation", "short": "Childbirth Education", "kind": "expert", "packageOnly": true, "icon": "BookOpen", "image": "assets/services/birth-prep.png" },
+  { "id": "birth-prep", "name": "Childbirth Education", "short": "Childbirth Education", "kind": "expert", "packageOnly": true, "icon": "BookOpen", "image": "assets/services/birth-prep.png" },
+  { "id": "labour-prep", "name": "Labour Preparation", "short": "Labour Preparation", "kind": "expert", "packageOnly": true, "icon": "HeartHandshake", "image": "assets/services/birth-prep.png" },
   { "id": "starting-solids", "name": "Starting Solids Guidance", "short": "Starting Solids", "kind": "expert", "icon": "Utensils", "image": "assets/services/starting-solids.png" },
   { "id": "free-consult", "name": "Free Care Consultation", "short": "Free Consultation", "kind": "free", "icon": "MessageCircleHeart" }
 ]

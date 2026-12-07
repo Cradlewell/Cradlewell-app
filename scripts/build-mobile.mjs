@@ -16,7 +16,7 @@ let js = (await bundle.generate({ format: 'iife' })).output[0].code;
 
 // 2. Photos -> data URIs (same file per person on every screen)
 let photos = 0;
-for (const dir of ['assets/profiles', 'assets/home', 'assets/home/banners', 'assets/home/illustrations', 'assets/services']) {
+for (const dir of ['assets/brand', 'assets/profiles', 'assets/home', 'assets/home/banners', 'assets/home/illustrations', 'assets/services']) {
   if (!existsSync(dir)) continue;
   for (const f of readdirSync(dir).filter((x) => /\.(jpe?g|png|webp)$/i.test(x))) {
     const path = `${dir}/${f}`;

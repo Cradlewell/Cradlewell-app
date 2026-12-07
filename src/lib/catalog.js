@@ -50,6 +50,8 @@ export const getNursingPackage = (id) => packages.nursing.find((p) => p.id === i
 const pregnancyOnSale = () => (packages.pregnancy ?? []).filter((p) => p.enabled && (DEMO_MODE || !p.demoOnly));
 export const pregnancyPackages = (month) => pregnancyOnSale().filter((p) => month >= p.months[0] && month <= p.months[1]);
 export const laterPregnancyPackages = (month) => pregnancyOnSale().filter((p) => p.months[0] > month).sort((a, b) => a.months[0] - b.months[0]);
+// One line of a package's "includes": a single session is one-to-one ("1-to-1 Nutrition Consultation").
+export const includeText = (i) => { const name = (getService(i.serviceId)?.name ?? i.serviceId) + (i.note ? ` ${i.note}` : ''); return i.sessions === 1 ? `1-to-1 ${name}` : `${i.sessions} × ${name}`; };
 export const getPregnancyPackage = (id) => (packages.pregnancy ?? []).find((p) => p.id === id);
 export const PACKAGE_SERVICE_ID = 'pregnancy-package';
 // Length of one session of a service (its single-session option).

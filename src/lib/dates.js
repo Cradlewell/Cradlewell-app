@@ -4,7 +4,7 @@ import { TIMEZONE } from '../config.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 function toUTC(d) {
   const [y, m, day] = d.split('-').map(Number);
@@ -91,6 +91,10 @@ export function realNowIST() {
 // Schedule tab bucket relative to "today".
 // Absolute minute index, used to compare times across days (night shifts cross midnight).
 export const absMin = (date, time) => diffDays('2000-01-01', date) * 1440 + toMin(time);
+// When a nurse shift ends, as absMin (a night shift ends the next morning).
+const shiftEndAbs = (date, start, end) => absMin(date, end) + (toMin(end) <= toMin(start) ? 1440 : 0);
+// When a visit's check-in or check-out PIN opens, as absMin.
+export const pinOpensAbs = (s, step, before) => (step === 'check-in' ? absMin(s.date, s.start) : shiftEndAbs(s.date, s.start, s.end)) - before;
 
 // Weeks for a month calendar: array of 7-length arrays of 'YYYY-MM-DD' or null.
 export function monthGrid(year, month /* 1-12 */) {
