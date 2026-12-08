@@ -20,7 +20,8 @@ const RELEASE_API = /^https:\/\/[\w.:-]+$/.test(Constants.expoConfig?.extra?.api
 const devHost = String(Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost ?? '').split(':')[0];
 const DEV_API = __DEV__ && /^\d{1,3}(\.\d{1,3}){3}$/.test(devHost) ? `http://${devHost}:5173` : null;
 const API = RELEASE_API ?? DEV_API;
-const API_SCRIPT = API ? `window.CRADLEWELL_API = ${JSON.stringify(API)}; true;` : 'true;';
+// CRADLEWELL_DEV: only a development build may use a plain-http server address built into the page (scripts/build-mobile.mjs).
+const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'};${API ? ` window.CRADLEWELL_API = ${JSON.stringify(API)};` : ''} true;`;
 // Private origin for the embedded page, so its saved data (localStorage) persists between launches.
 // ".invalid" is a reserved domain: nothing is ever loaded from it. Only the development server is http,
 // and an https page may not call an http server ("mixed content"), so the page is http only then.
@@ -109,12 +110,12 @@ export default function App() {
     if (meeting?.back) web.current?.injectJavaScript(`location.hash = ${JSON.stringify('#' + meeting.back)}; true;`);
     setMeeting(null);
   };
-  // Inside the meeting view: web pages stay in the app; other links (meet app, mail, phone) open outside.
+  // Inside the meeting view (which may use the camera): only the video-call sites and Google's sign-in page stay
+  // in the app. Every other page or link (another website, the Meet app, mail, phone) opens outside.
+  // Frames inside a call page (isTopFrame false, iOS) do not replace the page and are left to load.
   const onMeetingStart = (req) => {
-    if (/^(https|about|data|blob):/.test(req.url)) { // never plain http inside the meeting view
-      if (/\/meeting-ended/.test(req.url)) { closeMeeting(); return false; }
-      return true;
-    }
+    if (/^https:\/\/[^/]+\/.*meeting-ended/.test(req.url)) { closeMeeting(); return false; }
+    if (req.isTopFrame === false || /^(about|data|blob):/.test(req.url) || MEETING_HOSTS.test(req.url) || /^https:\/\/accounts\.google\.com\//.test(req.url)) return true;
     Linking.openURL(req.url).catch(() => {});
     return false;
   };

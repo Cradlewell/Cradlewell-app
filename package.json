@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "start": "node --watch server.mjs",
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
     "db": "node scripts/mysql.mjs",
     "db:reset": "node scripts/db-reset.mjs",
     "test": "node --test tests/",

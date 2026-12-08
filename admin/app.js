@@ -98,6 +98,7 @@ function App() {
   useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(null), 3600); return () => clearTimeout(t); }, [msg]);
 
   const outbox = useData(auth ? '/admin/messages' : null);
+  serverToday = useData(auth ? '/admin/me' : null).data?.now?.date; // pages re-render with App, so they see a new date
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const page = PAGES.find(([p]) => p === path) ?? PAGES[0];
@@ -482,6 +483,7 @@ function NurseBoard() {
 }
 
 function DayPanel({ cell: { nurse, date, c }, onClose }) {
+  const today = useToday();
   const [to, setTo] = useState(date);
   const [reason, setReason] = useState('');
   const [cover, setCover] = useState(null);
@@ -509,7 +511,7 @@ function DayPanel({ cell: { nurse, date, c }, onClose }) {
       ${c.coverFor && html`<p class="muted" style="margin:0">Backup for ${c.coverFor}.</p>`}
       ${c.status === 'needs_cover' && html`<p style="margin:0">This nurse is away but still booked. Choose a backup nurse on the Overview page, or use <b>Auto-assign all</b>. If no one is chosen within 5 minutes of marking the absence, a backup is assigned automatically.</p>`}
       ${(c.status === 'leave' || c.status === 'absent') && html`<button class="btn danger" onClick=${remove}><${Icon} name="trash-2" size=${16} />Remove this ${c.status === 'absent' ? 'absence' : 'leave'}</button>`}
-      ${['free', 'booked', 'cover', 'off'].includes(c.status) && html`<fieldset style="margin:0"><legend>Mark absent</legend>
+      ${['free', 'booked', 'cover', 'off'].includes(c.status) && today && date >= today && html`<fieldset style="margin:0"><legend>Mark absent</legend>
         <div class="fgrid">
           <label class="f">From<input class="input" type="date" value=${date} disabled /></label>
           <label class="f">To<input class="input" type="date" min=${date} value=${to} onInput=${(e) => setTo(e.target.value || date)} /></label>
@@ -703,7 +705,7 @@ function ProForm({ pro, leaves, onClose }) {
     if (!f.phone.trim() || !f.email.trim()) { setErr('Phone and email are required.'); return; }
     setBusy(true); setErr(null);
     try {
-      const body = { ...f, experience: Number(f.experience) || 0 };
+      const body = { ...f, experience: Number(f.experience) || 0, key: pro.key }; // key: the profile as it was opened (see server)
       if (isNew) await api('/admin/pros', { method: 'POST', body }); else await api(`/admin/pros/${pro.id}`, { method: 'PUT', body });
       toast(isNew ? `${f.name} added. They now appear in the app.` : 'Saved. The app updates within a few seconds.');
       refreshAll(); onClose();
@@ -721,7 +723,7 @@ function ProForm({ pro, leaves, onClose }) {
     </fieldset>
     <fieldset><legend>Details</legend><div class="fgrid">
       <label class="f">Full name<input class="input" value=${f.name} onInput=${set('name')} placeholder="e.g. Rekha T." /></label>
-      ${!nurse && html`<label class="f">Role<select class="input" value=${f.role} onChange=${set('role')}><option value="consultant">Expert / consultant</option><option value="coordinator">Care coordinator</option></select></label>`}
+      ${isNew && !nurse && html`<label class="f">Role<select class="input" value=${f.role} onChange=${set('role')}><option value="consultant">Expert / consultant</option><option value="coordinator">Care coordinator</option></select></label>`}
       ${nurse
         ? html`<label class="f">Nurse ID<input class="input" value=${pro.id ?? ''} readonly placeholder="Given when you add the nurse" /></label>`
         : html`<label class="f">Designation<input class="input" value=${f.designation} onInput=${set('designation')} placeholder="e.g. Lactation Consultant" /></label>`}
@@ -827,7 +829,9 @@ function LeaveEditor({ pro, leaves }) {
 // Bookings
 // ---------- date filter, monthly record and page numbers (Bookings and Payments) ----------
 // Today's date from the server (the test server can pin the clock).
-const useToday = () => useData('/admin/me').data?.now?.date;
+// The server's date, loaded once for the whole dashboard (in App) and read by every page.
+let serverToday;
+const useToday = () => serverToday;
 
 const PERIODS = [['all', 'All time'], ['day', 'Day'], ['month', 'Month'], ['range', 'Date range']];
 const inPeriod = (date, f) => !date ? f.kind === 'all'

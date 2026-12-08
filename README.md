@@ -7,6 +7,7 @@ A mobile-first, fully clickable prototype of the Cradlewell customer app. It cov
 ```bash
 npm install      # dev-only: htm/preact, Inter font, Lucide icons (copied into vendor/ by `npm run vendor`)
 npm start        # http://localhost:5173  (open in a phone-sized browser window)
+npm run dev      # the same, restarting whenever a file changes (this also signs the dashboard out)
 ```
 
 ## Admin dashboard (MySQL)
@@ -22,7 +23,7 @@ npm start        # terminal 2: app http://localhost:5173  ·  dashboard http://l
 - **Overview:** today's sessions and home visits, items that need action (absent nurses, replacement requests, enquiries, care ending soon, reschedules), and charts.
 - **Nurse availability:** a 14-day board. Booked days are blocked automatically, and the database refuses to book a nurse twice on one day. Click a day to mark a nurse absent. The dashboard lists every nurse, free ones first (nurses work anywhere in Bengaluru), and you can send one or use **Auto-assign all**. The family is notified in the app.
 - **Expert calendar:** a demo calendar with working days and slot times. Each expert has a Cal.com link field ready for the later Cal.com sync.
-- **Nurses & experts:** add or edit with a profile photo and every field the app shows. Changes reach the app within a few seconds.
+- **Nurses & experts:** add or edit with a profile photo and every field the app shows. Changes reach the app within a few seconds. A nurse signs in to the same app as families: when an account's email **and** mobile number both match a nurse saved here, she sees her visits and checks in and out with the family's PIN. No two nurses can share an email or mobile number.
 - **Bookings, Payments:** every booking, including those made in the app.
 
 The app syncs when the server is reachable. `npm run app` points the Expo build at this PC's server over Wi-Fi. Without the server, the app falls back to its offline demo data.
@@ -57,8 +58,18 @@ You only need these steps the first time. After that, publish each change with `
 
 ```bash
 npm test                      # logic tests (eligibility, dates, nurse availability, bookings, backup nurses)
-node scripts/e2e.mjs [dir]    # 105-check app walkthrough in headless Chrome (server must be running; uses offline data)
-npm run test:admin [dir]      # 27-check dashboard walkthrough (MySQL + server running; changes data, then npm run db:reset)
+node scripts/e2e.mjs [dir]    # 225-check app walkthrough in headless Chrome (server must be running)
+npm run test:admin [dir]      # 54-check dashboard walkthrough
+npm run test:security         # server checks: sign-in, other families' data, prices, Cal.com, PINs
+npm run test:auth             # sign-in and nurse check-in walkthrough in the browser
+```
+
+The last four change data. Run them against a test server and a fresh test database, never the live one (admin first):
+
+```bash
+MYSQL_DATABASE=cradlewell_test npm run db:reset
+CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_GOOGLE_TEST=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+BASE=http://localhost:5198/ npm run test:admin   # then test:security, test:auth, node scripts/e2e.mjs
 ```
 
 ## Demo controls (Profile → Demo tools)
@@ -91,8 +102,8 @@ Profile photos load from `assets/profiles/expert-001.jpg` … `expert-009.jpg` a
 
 The demo deliberately simplifies the following. Replace each before going live:
 
-- **Backend.** The demo server trusts the app. Before going live: customer login, booking checks and payments must run on the server (the app must not send its whole state), and each customer must see only their own data. Run the dashboard behind HTTPS, with one login per staff member instead of a shared password.
-- **Cal.com.** Expert calendars are demo calendars. The Cal.com link is stored for each professional, ready for the sync.
+- **Backend.** Families sign in (email code, password or Google), see only their own data, and every booking, price and payment is checked on the server. Before going live: run behind HTTPS, and set `TRUST_PROXY=1` in `.env.local` when a proxy (nginx, Caddy) handles HTTPS, or all visitors share one sign-in and email-code limit. Also give each staff member their own dashboard login instead of the shared password.
+- **Cal.com.** An expert with a Cal.com link is booked on their real Cal.com calendar after payment; others use the app's demo calendar.
 - **Payments.** Integrate a payment gateway and confirm bookings only from a verified webhook. Demo payments are simulated and collect nothing.
 - **Nurse availability.** Use real shift timestamps instead of whole-day blocking. Make reservations atomic with expiry, and require assignment approval before confirming.
 - **Meetings.** Generate Google Meet links through Google Calendar. The demo uses the Meet homepage as a labelled test link.

@@ -11,15 +11,15 @@ import {
 import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN } from '../src/config.js';
-import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST } from '../src/lib/dates.js';
+import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, shiftEndAbs } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
 import {
   schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
-  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry,
+  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry, shiftOption,
 } from '../src/lib/bookings.js';
 import { daySlots } from '../src/lib/slots.js';
-import { sessionMinutes } from '../src/lib/catalog.js';
+import { sessionMinutes, getNursingPackage } from '../src/lib/catalog.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
 const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
@@ -118,38 +118,38 @@ route('GET', '/api/app/state', async ({ req, query }) => {
 }, { admin: false });
 
 // Other families' busy times, plus this family's check-in / check-out PINs for nurse visits.
-const sharedOut = async (id) => ({ ...await sharedFor(id), visitPins: await familyPins(id, now().date) });
+const sharedOut = async (id) => ({ ...await sharedFor(id, addDays(now().date, -1)), visitPins: await familyPins(id, now().date) });
 
 // ===== Nurses (same app, same sign-in screen) ====================================================
-// A nurse signs in with the email the care team saved for her (Nurses & experts) and a 6-digit code
-// emailed to it. Her screens show only the visits assigned to her now (usual or backup).
+// A nurse signs in like a family, with an account whose email and mobile number are the ones the care team saved
+// for her (Nurses & experts); see /nurse/me. Her screens show only the visits assigned to her now (usual or backup).
+const mobile10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
+const nurseKey = (n) => `${String(n.email ?? '').trim().toLowerCase()}|${mobile10(n.phone)}`;
 async function nurseOnly(req) {
   const claim = nurseClaim(bearer(req));
   if (claim) {
     const [[n]] = await db().query("SELECT id, name, phone, email FROM professionals WHERE id = ? AND kind = 'nurse' AND active = 1", [claim.id]);
-    if (n?.email && nurseTokenValid(claim, n.email)) return n;
+    if (n?.email && nurseTokenValid(claim, nurseKey(n))) return n;
   }
   throw fail(401, 'Please sign in again.');
 }
-const nurseByEmail = async (email) => (await db().query("SELECT id, name, email FROM professionals WHERE kind = 'nurse' AND active = 1 AND LOWER(email) = ? LIMIT 1", [email]))[0][0];
 
-// Step 1. Body: { email }. Emails a code if a nurse uses this email.
-route('POST', '/api/app/nurse/start', async ({ req, body }) => {
-  rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
-  const email = cleanEmail(body.email);
-  if (!await nurseByEmail(email)) throw fail(404, 'This email is not saved for a Cradlewell nurse. Please ask the care team.');
-  await sendCode(email, 'nurse');
-  return { sent: true, email };
-}, { admin: false });
-
-// Step 2. Body: { email, code }. Answers { nurseId, name, token }.
-route('POST', '/api/app/nurse/verify', async ({ req, body }) => {
-  rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
-  const email = cleanEmail(body.email);
-  await useCode(email, 'nurse', body.code);
-  const n = await nurseByEmail(email);
-  if (!n) throw fail(404, 'This email is not saved for a Cradlewell nurse. Please ask the care team.');
-  return { nurseId: n.id, name: n.name, token: nurseToken(n.id, n.email) };
+// Same sign-in as families: is the signed-in account a nurse? Yes when both its email and its mobile number are the
+// ones the care team saved for an active nurse, however she signs in (email, mobile number or Google: it is one account).
+// The email was checked with a code (or by Google) and the family cannot change either, so nobody can become a nurse
+// by typing her mobile number alone (mobile numbers are not checked with a code).
+// Answers { nurse: { nurseId, name, token } } or { nurse: null }.
+route('GET', '/api/app/nurse/me', async ({ req, query }) => {
+  const id = query.get('customer');
+  if (!id) throw fail(400, 'customer is required.');
+  await ownOnly(req, id);
+  const [[c]] = await db().query('SELECT email, mobile FROM customers WHERE id = ?', [id]);
+  const email = String(c?.email ?? '').trim().toLowerCase();
+  const mobile = mobile10(c?.mobile);
+  const [rows] = email && mobile.length === 10
+    ? await db().query("SELECT id, name, email, phone FROM professionals WHERE kind = 'nurse' AND active = 1 AND LOWER(TRIM(email)) = ?", [email]) : [[]];
+  const n = rows.find((x) => mobile10(x.phone) === mobile);
+  return { nurse: n ? { nurseId: n.id, name: n.name, token: nurseToken(n.id, nurseKey(n)) } : null };
 }, { admin: false });
 
 // The signed-in nurse: her details, her visits, and how many visits she has finished.
@@ -169,7 +169,8 @@ route('POST', '/api/app/nurse/check', async ({ req, body }) => {
 
 // The app says "I'm here" once per launch: counts phones (Android, iPhone) and browsers for App downloads.
 // Body: { installId (random, made by the app), platform: 'android' | 'ios' | 'web', customerId? }.
-route('POST', '/api/app/install', async ({ body }) => {
+route('POST', '/api/app/install', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'install', 20, 3600e3); // 20 an hour from one place: a script cannot fill the table
   const { installId, platform, customerId } = body ?? {};
   if (!/^[A-Za-z0-9-]{8,40}$/.test(installId ?? '') || !['android', 'ios', 'web'].includes(platform)) throw fail(400, 'installId and platform are required.');
   const d = now().date;
@@ -211,6 +212,7 @@ const ACTIONS = {
     const m = String(method).slice(0, 20);
     if (draft.kind === 'nursing') {
       if (!draft.nursing || !d.addresses.some((a) => a.id === draft.nursing.addressId)) return { error: 'Choose the address where the nurse will come.' };
+      if (!getNursingPackage(draft.nursing.packageId) || !shiftOption(draft.nursing.shiftType, draft.nursing.shiftId)) return { error: 'Choose a care package and a shift again.' };
       const req = nursingRequest(d, draft.nursing);
       if (!req.pkg || !req.dates.length) return { error: 'Choose the care dates again.' };
       const held = reserveNurse(d, draft.nurseId, req, ctx.nowMs);
@@ -252,7 +254,7 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   const act = Object.hasOwn(ACTIONS, body.action) ? ACTIONS[body.action] : null;
   if (!act) throw fail(400, 'Unknown action.');
   const clock = testClock(body.clock);
-  const shared = await sharedFor(id); // also loads the team for the booking rules
+  const shared = await sharedFor(id, addDays(clock.date, -1)); // also loads the team for the booking rules
   // Cal.com changes made by the action: kept across a database retry (once), undone if nothing is saved (undo).
   const calWork = { once: {}, undo: [] };
   const out = await tx(async (conn) => {
@@ -274,12 +276,15 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   return { result, version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
 }, { admin: false });
 
-// The care team (and test set-up) can replace a family's whole data from the dashboard.
-route('PUT', '/api/admin/customers/:id/state', async ({ params, body }) => {
-  if (body.db?.customer?.id !== params.id) throw fail(400, 'db.customer.id must match.');
-  await tx(async (conn) => { await saveCustomer(conn, params.id, body.db); });
-  return { ok: true, version: await currentVersion() };
-});
+// Test servers only (CRADLEWELL_MAIL_TEST=1): test set-up replaces a family's whole data (signed in as the care team).
+// The dashboard never needs it, so a live server does not offer it.
+if (process.env.CRADLEWELL_MAIL_TEST === '1') {
+  route('PUT', '/api/admin/customers/:id/state', async ({ params, body }) => {
+    if (body.db?.customer?.id !== params.id) throw fail(400, 'db.customer.id must match.');
+    await tx(async (conn) => { await saveCustomer(conn, params.id, body.db); });
+    return { ok: true, version: await currentVersion() };
+  });
+}
 
 // ===== Customer accounts (sign up, sign in, Continue with Google) =============================
 // A customer's data can only be read or changed with their own sign-in token (or by the care team
@@ -439,7 +444,8 @@ route('POST', '/api/app/google/callback', noDb(async ({ req, res, body }) => {
 
 // "Use my current location" on the address forms: turns the phone's position into an address.
 // Uses OpenStreetMap's free lookup (at most about 1 request a second; for a big launch use a paid
-// one such as Google Geocoding). Answers { street, area, pincode, text }.
+// one such as Google Geocoding). Answers { street, area, pincode, text }. Signed-in families only, and at most
+// 30 lookups a minute from one place, so nobody can use the server to get it blocked by OpenStreetMap.
 const placeCache = new Map();
 // The exact locality (e.g. "Electronics City Phase 1"), the street and the pincode from the map's answer.
 const placeParts = (a) => {
@@ -450,7 +456,9 @@ const placeParts = (a) => {
     pincode: /^\d{6}$/.test(a.postcode ?? '') ? a.postcode : '',
   };
 };
-route('GET', '/api/app/geocode', noDb(async ({ query }) => {
+route('GET', '/api/app/geocode', async ({ req, query }) => {
+  rateLimit(clientIp(req), 'geocode', 30, 60e3);
+  await ownOnly(req, tokenClaim(bearer(req))?.id);
   const lat = Number(query.get('lat')), lng = Number(query.get('lng'));
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw fail(400, 'That location is not valid.');
   const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
@@ -464,7 +472,7 @@ route('GET', '/api/app/geocode', noDb(async ({ query }) => {
   if (placeCache.size > 500) placeCache.clear();
   placeCache.set(key, out);
   return out;
-}), { admin: false });
+}, { admin: false });
 
 
 // Body: { ticket, nonce, mobile? }. A known Google account (or the same email) signs in straight away.
@@ -568,8 +576,10 @@ async function calMove(uid, date, time) {
     body: { start: istToUtc(date, time), reschedulingReason: 'Rescheduled in the Cradlewell app' } }));
 }
 
-route('GET', '/api/app/cal/slots', noDb(async ({ query }) => {
-  await connect();
+// Signed-in families only, and at most 60 a minute from one place, so nobody can get the server blocked by Cal.com.
+route('GET', '/api/app/cal/slots', async ({ req, query }) => {
+  rateLimit(clientIp(req), 'cal', 60, 60e3);
+  await ownOnly(req, tokenClaim(bearer(req))?.id);
   const pro = await calExpert(query.get('pro'));
   const start = query.get('start'); const end = query.get('end');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(end ?? '')) throw fail(400, 'start and end dates are required.');
@@ -578,7 +588,7 @@ route('GET', '/api/app/cal/slots', noDb(async ({ query }) => {
   const slots = {};
   for (const list of Object.values(data ?? {})) for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
   return { slots };
-}), { admin: false });
+}, { admin: false });
 
 // ===== Admin: login ============================================================================
 route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
@@ -614,7 +624,7 @@ async function lookups() {
   return { pros, customers, proName, serviceName };
 }
 
-const sessionEnded = (s, t) => s.date < t.date || (s.date === t.date && toMin(s.end) <= toMin(t.time) && toMin(s.end) > toMin(s.start));
+const sessionEnded = (s, t) => shiftEndAbs(s.date, s.start, s.end) <= absMin(t.date, t.time);
 
 const candidateOut = (x) => ({ id: x.nurse.id, name: x.nurse.name, photo: x.nurse.photo, experience: x.nurse.experience,
   available: x.available, freeDates: x.freeDates, why: x.why });
@@ -691,7 +701,8 @@ async function autoCoverTick() {
   if (ticking) return;
   ticking = true;
   try {
-    const shifts = await allShifts();
+    await connect();
+    const shifts = await allShifts(now().date); // today on only: the full list is loaded below only when something is due
     const leaves = await loadLeaves();
     const age = await leaveAges();
     const due = coverNeeds(shifts, leaves, now().date).filter((g) => groupAge(g, leaves, age) >= AUTO_COVER_SEC);
@@ -700,7 +711,7 @@ async function autoCoverTick() {
     const results = await autoCoverGroups(due);
     for (const r of results.filter((x) => x.to)) console.log(`Auto-assigned ${r.to} for ${r.customer} (${r.dates.join(', ')}), covering ${r.from}.`);
     await alertNoCover(results.filter((x) => !x.to));
-  } catch (e) { console.log('Auto-assign check failed:', e.message); }
+  } catch (e) { if (db()) console.log('Auto-assign check failed:', e.message); /* no MySQL yet: tried again next tick */ }
   finally { ticking = false; }
 }
 export function startAutoCover() {
@@ -932,8 +943,12 @@ route('GET', '/api/admin/payments', async () => {
 });
 
 // ===== Admin: nurses and experts =================================================================
+// A fingerprint of everything the edit form saves. The form sends back the one it opened with, so a save made from an
+// older copy (another tab, another person) is refused instead of undoing the newer change.
+const proKey = (p) => createHash('sha256').update(JSON.stringify(proToRow(p))).digest('base64url').slice(0, 16);
+
 route('GET', '/api/admin/pros', async () => {
-  const pros = await loadPros();
+  const pros = (await loadPros()).map((p) => ({ ...p, key: proKey(p) }));
   const [leaves] = await db().query('SELECT * FROM leaves ORDER BY from_date');
   return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services, now: now() };
 });
@@ -974,9 +989,20 @@ function cleanPro(b, existing) {
   }
   return p;
 }
+// A nurse is recognised in the app by her email and mobile number, so no two nurses may share either:
+// the second one could never sign in as herself.
+function contactFree(p, pros) {
+  if (p.role !== 'nurse') return;
+  const other = pros.filter((x) => x.role === 'nurse' && x.id !== p.id);
+  const sameEmail = other.find((x) => String(x.email ?? '').trim().toLowerCase() === p.email.toLowerCase());
+  if (sameEmail) throw fail(409, `${sameEmail.name} already uses this email. Each nurse needs her own email to sign in to the app.`);
+  const sameMobile = other.find((x) => mobile10(x.phone) && mobile10(x.phone) === mobile10(p.phone));
+  if (sameMobile) throw fail(409, `${sameMobile.name} already uses this mobile number. Each nurse needs her own number to sign in to the app.`);
+}
 
 route('POST', '/api/admin/pros', async ({ body }) => {
   const p = cleanPro(body);
+  contactFree(p, await loadPros());
   const prefix = p.role === 'nurse' ? 'CW-N-' : 'CW-E-';
   // In one transaction with the rows locked, so two people adding at the same moment get different IDs.
   await tx(async (conn) => {
@@ -995,12 +1021,15 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   const pros = await loadPros();
   const existing = pros.find((x) => x.id === params.id);
   if (!existing) throw fail(404, 'Not found.');
+  if (body.key !== proKey(existing)) throw fail(409, `${existing.name}'s profile was changed by someone else since you opened it. Close it, open it again and redo your change.`);
   const p = cleanPro(body, existing);
+  contactFree(p, pros);
   await stillCovered(p);
   const row = proToRow(p);
   delete row.id;
   await db().query(`UPDATE professionals SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
   await bumpVersion();
+  if (existing.photo !== p.photo) await removeUpload(existing.photo); // the old photo is no longer used
   await loadPros();
   return { id: params.id };
 });
@@ -1055,7 +1084,7 @@ route('DELETE', '/api/admin/pros/:id', async ({ params }) => {
     await conn.query('DELETE FROM professionals WHERE id = ?', [p.id]); // leave rows go with it (ON DELETE CASCADE)
     await bumpVersion(conn);
   });
-  if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(p.photo)) await unlink(p.photo).catch(() => {});
+  await removeUpload(p.photo);
   await loadPros();
   return { ok: true, noExpert };
 });
@@ -1089,6 +1118,11 @@ route('DELETE', '/api/admin/leaves/:id', async ({ params }) => {
   await bumpVersion();
   return { ok: true };
 });
+
+// Deletes a photo uploaded from the dashboard (never the app's own photos in assets/).
+const removeUpload = async (photo) => {
+  if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(photo ?? '')) await unlink(photo).catch(() => {});
+};
 
 // Profile photo: JPEG/PNG/WebP sent as a data URL, saved under assets/uploads.
 route('POST', '/api/admin/upload', noDb(async ({ body }) => {
@@ -1360,7 +1394,7 @@ route('POST', '/api/admin/replacements/:id/close', async ({ params }) => {
   await changeCustomer(r.customer_id, (data) => (data.replacementRequests.find((x) => x.id === params.id)?.status !== 'received'
     ? { error: 'This request is already closed.' } : { db: { ...data,
     replacementRequests: data.replacementRequests.map((x) => (x.id === params.id ? { ...x, status: 'closed', resolvedAt: t.date } : x)),
-    notifications: [{ id: `N-${data.counter + 1}-closed`, type: 'nurse_changed', title: 'Replacement request closed', body: 'Ananya S. spoke with you and your current nurse will continue.', date: t.date, time: t.time, link: '/bookings', read: false }, ...data.notifications],
+    notifications: [{ id: `N-${data.counter + 1}-closed`, type: 'nurse_changed', title: 'Replacement request closed', body: 'The care team reviewed your request and your current nurse will continue.', date: t.date, time: t.time, link: '/bookings', read: false }, ...data.notifications],
     counter: data.counter + 1 } }));
   return { ok: true };
 });

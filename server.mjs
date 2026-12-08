@@ -40,6 +40,7 @@ createServer(async (req, res) => {
 }).listen(port, async () => {
   console.log(`Cradlewell app:   http://localhost:${port}
 Admin dashboard: http://localhost:${port}/admin  (password in .env.local)`);
-  try { await connect(); console.log(`MySQL connected: ${config.host}:${config.port}/${config.database}`); startAutoCover(); }
+  startAutoCover(); // runs even if MySQL starts later: each check connects first
+  try { await connect(); console.log(`MySQL connected: ${config.host}:${config.port}/${config.database}`); }
   catch (e) { console.log(`MySQL not connected (${e.code ?? e.message}). The app runs offline; start MySQL with: npm run db`); }
 });

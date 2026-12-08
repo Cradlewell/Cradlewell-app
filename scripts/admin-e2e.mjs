@@ -28,7 +28,7 @@ const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`)
 const api = (path, method = 'GET', body) => p.evaluate(`fetch('/api${path}', { method: '${method}', headers: {'Content-Type':'application/json'}, body: ${body ? `'${JSON.stringify(body)}'` : 'undefined'} }).then(r => r.json())`);
 
 // The demo database starts with every nurse free. This test needs nurses at work, so it books them first through
-// the care team's own route (PUT /api/admin/customers/:id/state): families themselves can only book through the
+// the test servers' set-up route (PUT /api/admin/customers/:id/state): families themselves can only book through the
 // server's booking actions, never by writing bookings.
 const datesFrom = (from, to) => { const out = []; for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) if (d.getUTCDay() !== 0) out.push(d.toISOString().slice(0, 10)); return out; };
 const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: EMAIL, password: PW }) });

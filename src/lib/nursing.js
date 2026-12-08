@@ -3,7 +3,7 @@
 // Demo rule: a booked shift blocks the nurse's whole service day. Shift times are still
 // stored so rest periods and night shifts crossing midnight are checked properly; in
 // production the same checks run server-side on real shift timestamps.
-import { addDays, dow, absMin, toMin } from './dates.js';
+import { addDays, dow, absMin, shiftEndAbs } from './dates.js';
 import { NURSE_REST_HOURS } from '../config.js';
 
 // The next `count` service dates from `start`, skipping weekly-off days (Sundays in the demo).
@@ -54,12 +54,7 @@ export function validateRange(pkg, start, end, today, earliest = addDays(today, 
 }
 
 // [start, end) in absolute minutes. Night shifts end the next morning.
-function interval(date, start, end) {
-  const s = absMin(date, start);
-  let e = absMin(date, end);
-  if (toMin(end) <= toMin(start)) e += 1440;
-  return [s, e];
-}
+const interval = (date, start, end) => [absMin(date, start), shiftEndAbs(date, start, end)];
 
 const activeReservation = (r, ctx) =>
   r.status === 'active' && r.expiresAt > ctx.nowMs && r.id !== ctx.excludeReservationId;

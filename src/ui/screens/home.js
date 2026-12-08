@@ -6,6 +6,7 @@ import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
+import { NurseOwnVisits } from './nurse.js';
 
 // Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
 export const Logo = () => html`<div class="logo" role="img" aria-label="Cradlewell">
@@ -47,7 +48,7 @@ function nurseVisits(db, now) {
 }
 
 // "Today", "Tonight", "Tomorrow", "Tomorrow night", and how the visit stands right now.
-function visitInfo(db, s, now) {
+export function visitInfo(db, s, now) {
   const night = toMin(s.end) <= toMin(s.start);
   const today = s.date === now.date;
   const over = today && !night && now.time >= s.end;
@@ -283,6 +284,7 @@ export function Home() {
         </div>
       </section>
 
+      <${NurseOwnVisits} />
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
       ${!db.bookings.some((b) => b.status !== 'cancelled') && html`<${MeetExperts} /><${HowItWorks} />`}

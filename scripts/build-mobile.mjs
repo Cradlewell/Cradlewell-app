@@ -41,7 +41,7 @@ const html = `<!DOCTYPE html>
 body { background: #F9FAFC; } .app { box-shadow: none !important; }
 </style>
 </head><body><div id="root"></div>
-${api ? `<script>window.CRADLEWELL_API = window.CRADLEWELL_API || ${JSON.stringify(api)}; // the Expo app may set the PC's current address first</script>` : ''}
+${api ? `<script>window.CRADLEWELL_API = window.CRADLEWELL_API || (${api.startsWith('https:') ? 'true' : 'window.CRADLEWELL_DEV'} && ${JSON.stringify(api)}) || undefined; // the Expo app may set the PC's current address first; a plain http address (this PC on Wi-Fi) is used only by development builds</script>` : ''}
 <script>${js.replace(/<\/script/gi, '<\\/script')}</script>
 </body></html>`;
 

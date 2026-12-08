@@ -50,17 +50,18 @@ export function tokenClaim(token) {
 export const tokenValid = (claim, passwordHash) => same(claim.sig, sign('session', `${claim.body}|${pwTail(passwordHash)}`));
 export const bearer = (req) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
 
-// Nurse sign-in (same app, email code): signed together with the nurse's email, so changing her email
-// in the dashboard ends older sign-ins. A nurse token never passes as a family's token (other ID pattern).
-export const nurseToken = (nurseId, email) => {
+// Nurse sign-in (same app; given by /api/app/nurse/me to an account whose email and mobile are a nurse's): signed together
+// with the nurse's email and phone (see nurseKey in api.mjs), so changing either in the dashboard ends older sign-ins.
+// A nurse token never passes as a family's token (other ID pattern).
+export const nurseToken = (nurseId, key) => {
   const body = `${nurseId}.${Date.now() + TOKEN_DAYS * 864e5}`;
-  return `${body}.${sign('nurse', `${body}|${String(email).toLowerCase()}`)}`;
+  return `${body}.${sign('nurse', `${body}|${String(key).toLowerCase()}`)}`;
 };
 export function nurseClaim(token) {
   const m = /^(CW-N-\d+)\.(\d+)\.([\w-]+)$/.exec(token ?? '');
   return m && Number(m[2]) >= Date.now() ? { id: m[1], body: `${m[1]}.${m[2]}`, sig: m[3] } : null;
 }
-export const nurseTokenValid = (claim, email) => same(claim.sig, sign('nurse', `${claim.body}|${String(email ?? '').toLowerCase()}`));
+export const nurseTokenValid = (claim, key) => same(claim.sig, sign('nurse', `${claim.body}|${String(key ?? '').toLowerCase()}`));
 
 // Short-lived signed notes (Google sign-in, password reset).
 function note(kind, obj, minutes) {
@@ -128,11 +129,12 @@ export function rateLimit(ip, what, max, windowMs, message = 'Too many tries fro
   if (over(hits, key, max)) throw Object.assign(new Error(message), { status: 429 });
   count(hits, key, windowMs);
 }
-// The visitor's address. Behind a proxy (TRUST_PROXY=1) the proxy's X-Forwarded-For says who it is.
+// The visitor's address. Behind a proxy (TRUST_PROXY=1) the proxy's X-Forwarded-For says who it is: the last entry,
+// the one the proxy added (earlier entries are sent by the visitor and could be anything).
 // Test servers (CRADLEWELL_MAIL_TEST=1): a test names its visitor with X-Test-Ip; without it each request counts
 // as a new visitor, so long test runs from one computer are not slowed by these limits.
 export const clientIp = (req) => (process.env.CRADLEWELL_MAIL_TEST === '1' ? String(req.headers['x-test-ip'] ?? '') || randomBytes(6).toString('hex') : '')
-  || (process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '') || req.socket?.remoteAddress || '';
+  || (process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() : '') || req.socket?.remoteAddress || '';
 
 // --- a new account ----------------------------------------------------------------------------
 // The app's data for a brand-new customer: no bookings, no address yet, a welcome note.
@@ -212,7 +214,6 @@ export async function sendCode(email, purpose, data = null) {
   const [subject, intro] = {
     signup: ['Confirm your email for Cradlewell', 'Thank you for joining Cradlewell. Please enter this code in the app to confirm your email address:'],
     reset: ['Reset your Cradlewell password', 'We received a request to reset your Cradlewell password. Please enter this code in the app:'],
-    nurse: ['Your Cradlewell nurse sign-in code', 'Please enter this code in the Cradlewell app to sign in as a Cradlewell nurse:'],
   }[purpose];
   await mail(email, subject, code, intro);
   if (process.env.CRADLEWELL_MAIL_TEST === '1') testCodes.set(`${purpose}:${email}`, code);

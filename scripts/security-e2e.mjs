@@ -31,9 +31,8 @@ async function call(path, { method = 'GET', body, token, ip, cookie, headers = {
 const tag = Date.now().toString().slice(-6);
 let mobileN = 0;
 // A new family account (sign up with the test code). Answers { customerId, token }.
-async function newFamily(name) {
+async function newFamily(name, email = `${name.toLowerCase().replace(/\W/g, '')}.${tag}@example.net`) {
   mobileN += 1;
-  const email = `${name.toLowerCase().replace(/\W/g, '')}.${tag}@example.net`;
   const mobile = `9${tag}${String(mobileN).padStart(3, '0')}`.slice(0, 10);
   const start = await call('/api/app/signup/start', { method: 'POST', body: { name, mobile, email, password: 'testpass1' } });
   if (start.status !== 200) throw new Error(`signup ${name}: ${JSON.stringify(start.data)}`);
@@ -56,26 +55,26 @@ const ADMIN_COOKIE = (adminLogin.headers.get('set-cookie') ?? '').split(';')[0];
 
 // Runs fn with expert CW-E-002's Cal.com link set to url ('' = the app's own calendar), then puts it back
 // (the admin tests give this expert a real Cal.com link).
+// A profile as the dashboard has it now, with its fingerprint (a save needs the latest one).
+const proNow = async (id) => (await call('/api/admin/pros', { cookie: ADMIN_COOKIE })).data.pros.find((x) => x.id === id);
 async function withCalLink(url, fn) {
-  const p = (await call('/api/admin/pros', { cookie: ADMIN_COOKIE })).data.pros.find((x) => x.id === 'CW-E-002');
-  const put = (calUrl) => call('/api/admin/pros/CW-E-002', { method: 'PUT', cookie: ADMIN_COOKIE,
-    body: { ...p, phone: p.phone || '9845012346', email: p.email || 'meera@example.net', workDays: p.schedule.workDays, slots: p.schedule.slots, calUrl } });
+  const p = await proNow('CW-E-002');
+  const put = async (calUrl) => call('/api/admin/pros/CW-E-002', { method: 'PUT', cookie: ADMIN_COOKIE,
+    body: { ...p, key: (await proNow('CW-E-002')).key, phone: p.phone || '9845012346', email: p.email || 'meera@example.net', workDays: p.schedule.workDays, slots: p.schedule.slots, calUrl } });
   await put(url);
   try { await fn(); } finally { await put(p.calUrl); }
 }
 
-// Gives a nurse a test email (as the care team does in Nurses & experts) and signs her in with the emailed code.
-// Answers { nurseId, name, token, email }.
+// A nurse signs up like any family; the care team saves the same email and mobile number for her in Nurses & experts,
+// and the app gets her nurse sign-in from /nurse/me. Answers { nurseId, name, token, email }.
 async function nurseSignIn(id, email = `${id.toLowerCase()}.${tag}@example.net`) {
+  const f = await newFamily(`Nurse ${id}`, email);
   const p = (await call('/api/admin/pros', { cookie: ADMIN_COOKIE })).data.pros.find((x) => x.id === id);
-  const saved = await call(`/api/admin/pros/${id}`, { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone: p.phone || '9845012999', email } });
+  const saved = await call(`/api/admin/pros/${id}`, { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone: f.mobile, email } });
   if (saved.status !== 200) throw new Error(`nurse email ${id}: ${JSON.stringify(saved.data)}`);
-  const start = await call('/api/app/nurse/start', { method: 'POST', body: { email } });
-  if (start.status !== 200) throw new Error(`nurse code ${id}: ${JSON.stringify(start.data)}`);
-  const { data: { code } } = await call(`/api/app/test/code?purpose=nurse&email=${encodeURIComponent(email)}`);
-  const v = await call('/api/app/nurse/verify', { method: 'POST', body: { email, code } });
-  if (v.status !== 200) throw new Error(`nurse sign-in ${id}: ${JSON.stringify(v.data)}`);
-  return { ...v.data, email };
+  const v = await call(`/api/app/nurse/me?customer=${f.customerId}`, { token: f.token });
+  if (!v.data?.nurse) throw new Error(`nurse sign-in ${id}: ${JSON.stringify(v.data)}`);
+  return { ...v.data.nurse, email };
 }
 // Adds a nursing booking with the given shifts to a family (as the care team can), for PIN tests.
 async function addShifts(f, id, nurseId, shifts) {
@@ -191,7 +190,7 @@ await step('Cal.com: booked only after payment, moved only after the app rules (
   await new Promise((ok) => stub.listen(Number(process.env.CAL_STUB_PORT || 5197), ok));
   const count = (kind) => calls.filter((c) => c.method === 'POST' && (kind === 'book' ? c.path === '/v2/bookings' : c.path.endsWith(`/${kind}`))).length;
   await withCalLink('https://cal.com/stub-expert/lactation', async () => {
-    await call('/api/app/cal/slots?pro=CW-E-002&start=2026-12-04&end=2026-12-05');
+    await call('/api/app/cal/slots?pro=CW-E-002&start=2026-12-04&end=2026-12-05', { token: A.token });
     if (!calls.length) { check('08 Cal.com stand-in reached (start the test server with CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2)', false); return; }
     const consult = (date, time, extra = {}) => ({ draft: { kind: 'consult', serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-single', date, time, ...extra }, method: 'UPI' });
     const past = await act(A, 'pay', consult('2026-12-03', '10:00'));
@@ -314,8 +313,8 @@ await step('nurse sign-in, visits and check-in / check-out in the same app', asy
   const saved = await addShifts(C, id, 'CW-N-005', [{ date: today, start: '16:00', end: '23:00' }, { date: tomorrow, start: '09:00', end: '17:00' }]);
   const N5 = await nurseSignIn('CW-N-005');
   const N4 = await nurseSignIn('CW-N-004');
-  const unknown = await call('/api/app/nurse/start', { method: 'POST', body: { email: `nobody.${tag}@example.net` } });
-  check('29 Nurse signs in with the emailed code; an unknown email gets no code', saved.status === 200 && !!N5.token && N5.nurseId === 'CW-N-005' && unknown.status === 404, `${saved.status} ${unknown.status}`);
+  const oldRoute = await call('/api/app/nurse/start', { method: 'POST', body: { email: N5.email } });
+  check('29 Nurse signs in with her own account; the old email-code nurse sign-in is gone', saved.status === 200 && !!N5.token && N5.nurseId === 'CW-N-005' && oldRoute.status === 404, `${saved.status} ${oldRoute.status}`);
 
   const noToken = await call('/api/app/nurse/visits');
   const familyToken = await call('/api/app/nurse/visits', { token: C.token });
@@ -348,6 +347,75 @@ await step('nurse sign-in, visits and check-in / check-out in the same app', asy
   await nurseSignIn('CW-N-005', `changed.${tag}@example.net`);
   const old = await call('/api/app/nurse/visits', { token: N5.token });
   check('32 Changing a nurse\'s email ends her older sign-ins', old.status === 401, old.status);
+});
+
+await step('one family cannot take booking or enquiry numbers from another (audit 2)', async () => {
+  const X = await newFamily('Xray Family');
+  const Y = await newFamily('Yankee Family');
+  const y = await stateOf(Y);
+  const x = await stateOf(X);
+  // X saves its profile with Y's counter and Y's next enquiry number, plus a normal delete-account request.
+  const forged = { ...x, counter: y.counter, enquiries: [{ id: `CW-Q-${y.counter + 1}`, type: 'nicu', status: 'received', createdAt: '2026-12-03' },
+    { id: 'Q-1765000000000', type: 'delete-account', status: 'received', createdAt: '2026-12-03' }] };
+  const saved = await call('/api/app/state', { method: 'PUT', token: X.token, body: { db: forged, baseVersion: x.version } });
+  const x2 = await stateOf(X);
+  const enquire = await act(Y, 'enquire', { type: 'nicu', note: 'After discharge' });
+  check('35 The app cannot set its booking counter or choose enquiry numbers; the other family still books', saved.status === 200 && x2.counter === x.counter
+    && x2.enquiries.some((e) => e.id === 'Q-1765000000000') && !x2.enquiries.some((e) => e.id.startsWith('CW-Q-')) && enquire.status === 200,
+  `${saved.status} ${x2.counter}/${x.counter} ${JSON.stringify(x2.enquiries.map((e) => e.id))} ${enquire.status} ${JSON.stringify(enquire.data).slice(0, 200)}`);
+
+  await addAddress(X);
+  const badPkg = await act(X, 'pay', nursing('CW-N-007', '2026-12-21', '2026-12-23', { packageId: 'nope' }));
+  const badShift = await act(X, 'pay', nursing('CW-N-007', '2026-12-21', '2026-12-23', { shiftType: 'evening' }));
+  check('36 A made-up package or shift gets a clear message, not a server error', badPkg.status === 409 && /care package/.test(badPkg.data.error) && badShift.status === 409,
+    `${badPkg.status} ${JSON.stringify(badPkg.data)} ${badShift.status}`);
+
+  const geo = await call('/api/app/geocode?lat=12.97&lng=77.59');
+  check('37 The address lookup needs a family sign-in', geo.status === 401, geo.status);
+  const slots = await call('/api/app/cal/slots?pro=CW-E-002&start=2026-12-04&end=2026-12-05');
+  check('38 Expert free times from Cal.com need a family sign-in', slots.status === 401, slots.status);
+  const ip = `install-${tag}`;
+  const installs = await Promise.all(Array.from({ length: 25 }, (_, i) => call('/api/app/install', { method: 'POST', ip, body: { installId: `flood-${tag}-${i}`, platform: 'android' } })));
+  check('39 One device cannot add endless app downloads', installs.filter((r) => r.status === 200).length === 20 && installs.filter((r) => r.status === 429).length === 5,
+    installs.map((r) => r.status).join(' '));
+});
+
+await step('a nurse signs in on the family sign-in screen (same account, same app)', async () => {
+  // The nurse makes a normal account (its email is checked with a code); the care team saved the same email for her.
+  const L = await newFamily('Lakshmi Nurse');
+  const me = (f, id = f.customerId) => call(`/api/app/nurse/me?customer=${encodeURIComponent(id)}`, { token: f.token });
+  const before = await me(L);
+  const p = (await call('/api/admin/pros', { cookie: ADMIN_COOKIE })).data.pros.find((x) => x.id === 'CW-N-003');
+  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone: L.mobile, email: L.email } });
+  const after = await me(L);
+  const visits = after.data.nurse ? await call('/api/app/nurse/visits', { token: after.data.nurse.token }) : { status: 0 };
+  check('33 An account whose email and mobile are a nurse\'s gets her visits; before that it is a family only', before.status === 200 && before.data.nurse === null
+    && after.data.nurse?.nurseId === 'CW-N-003' && visits.status === 200, `${JSON.stringify(before.data)} ${JSON.stringify(after.data).slice(0, 80)} ${visits.status}`);
+  const family = await me(C);
+  const otherAccount = await me(A, L.customerId);
+  const noToken = await call(`/api/app/nurse/me?customer=${L.customerId}`);
+  check('    Other families are not nurses, and nobody can ask for another account', family.data.nurse === null && otherAccount.status === 401 && noToken.status === 401,
+    `${JSON.stringify(family.data)} ${otherAccount.status} ${noToken.status}`);
+  // A family with the nurse's mobile number but another email does not become the nurse (mobiles are not checked with a code).
+  const stale = await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, about: 'From an old copy of the form' } });
+  check('    Dashboard: a save from an older copy of a profile is refused, not written over the newer one', stale.status === 409 && /changed by someone else/.test(stale.data.error)
+    && (await proNow('CW-N-003')).email === L.email, `${stale.status} ${JSON.stringify(stale.data)}`);
+  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, key: (await proNow('CW-N-003')).key, phone: C.mobile, email: `n3.${tag}@example.net` } });
+  const byMobile = await me(C);
+  check('    The same mobile number alone does not make an account a nurse', byMobile.data.nurse === null, JSON.stringify(byMobile.data));
+  // The nurse's email with another mobile number is not enough either, and her old sign-in stops working.
+  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, key: (await proNow('CW-N-003')).key, phone: '9845012997', email: L.email } });
+  const byEmail = await me(L);
+  const oldToken = await call('/api/app/nurse/visits', { token: after.data.nurse?.token });
+  check('    The same email alone does not make an account a nurse; a changed phone ends her old sign-in', byEmail.data.nurse === null && oldToken.status === 401,
+    `${JSON.stringify(byEmail.data)} ${oldToken.status}`);
+  // Two nurses cannot share an email or a mobile number (one of them could never sign in).
+  const n4 = await proNow('CW-N-004');
+  const dupEmail = await call('/api/admin/pros/CW-N-004', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...n4, phone: n4.phone || '9845012996', email: L.email.toUpperCase() } });
+  const dupPhone = await call('/api/admin/pros/CW-N-004', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...n4, phone: '+91 98450 12997', email: n4.email || `n4.${tag}@example.net` } });
+  check('40 Dashboard: a second nurse with the same email or mobile number is refused', dupEmail.status === 409 && /already uses this email/.test(dupEmail.data.error)
+    && dupPhone.status === 409 && /already uses this mobile/.test(dupPhone.data.error), `${dupEmail.status} ${JSON.stringify(dupEmail.data)} ${dupPhone.status} ${JSON.stringify(dupPhone.data)}`);
+  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, key: (await proNow('CW-N-003')).key, phone: p.phone || '9845012998', email: p.email || `n3.${tag}@example.net` } });
 });
 
 await step('expert booking: sessions checked on the server (audit 4)', () => withCalLink('', async () => {

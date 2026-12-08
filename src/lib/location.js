@@ -1,7 +1,7 @@
 // "Use my current location" on the address forms.
 // The phone's position comes from the browser, or (inside the phone app) from the app itself,
 // which asks for location permission. The server then turns it into an address.
-import { apiBase } from './sync.js';
+import { apiBase, authHeaders } from './sync.js';
 
 // Inside the phone app the page asks the app (see mobile/App.js), which answers through window.cradlewellLocated.
 function fromPhoneApp() {
@@ -38,7 +38,7 @@ export async function currentAddress() {
   const url = base === null
     ? `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${pos.lat}&lon=${pos.lng}` // no server: ask the map service directly
     : `${base}/api/app/geocode?lat=${pos.lat}&lng=${pos.lng}`;
-  const r = await fetch(url).catch(() => null);
+  const r = await fetch(url, { headers: base === null ? {} : authHeaders() }).catch(() => null);
   const data = r?.ok ? await r.json().catch(() => null) : null;
   if (!data) return { ...pos, street: '', area: '', pincode: '', text: '' }; // position found, address not: still saved
   if (data.address) { // direct answer from the map service (same rules as server/api.mjs placeParts)

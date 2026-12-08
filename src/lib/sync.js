@@ -40,6 +40,8 @@ export function adopt(local, server, base) {
 // The signed-in customer's token (see server/accounts.mjs), sent with every call.
 let token = null;
 export const setToken = (t) => { token = t; };
+// The sign-in header for calls made outside this file (e.g. the address lookup).
+export const authHeaders = () => (token ? { Authorization: `Bearer ${token}` } : {});
 
 async function call(base, path, init, auth = token) {
   const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${auth}` }) } });
@@ -60,9 +62,8 @@ export const passwordVerify = (base, body) => post(base, '/app/password/verify',
 export const passwordReset = (base, body) => post(base, '/app/password/reset', body);
 export const signIn = (base, body) => post(base, '/app/signin', body);
 export const googleSignIn = (base, body) => post(base, '/app/google', body);
-// Nurses: sign in with an email code, then their visits and check-in / check-out (with the nurse's own token).
-export const nurseStart = (base, body) => post(base, '/app/nurse/start', body);
-export const nurseVerify = (base, body) => post(base, '/app/nurse/verify', body);
+// Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
+export const nurseMe = (base, customerId) => call(base, `/app/nurse/me?customer=${encodeURIComponent(customerId)}`).then((r) => r.nurse);
 export const nurseVisits = (base, auth) => call(base, '/app/nurse/visits', undefined, auth);
 export const nurseCheck = (base, auth, body) => call(base, '/app/nurse/check', { method: 'POST', body: JSON.stringify(body) }, auth);
 

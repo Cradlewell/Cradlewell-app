@@ -1,9 +1,9 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, nurses, packagePrice, getPregnancyPackage, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, getPregnancyPackage, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
 import { slotState, onLeave } from './slots.js';
-import { checkNurse, countServiceDays, serviceDates, validateRange, earliestStart } from './nursing.js';
-import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin } from './dates.js';
+import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
+import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
 import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN } from '../config.js';
 
 // Notifications: only the last 3 days are kept, and a read one goes 1 day after it was read.
@@ -44,6 +44,9 @@ export function nursingRequest(db, nursing) {
     area: address?.area, address,
   };
 }
+
+// A real calendar date ('2026-12-09', not '2026-12-9' or '2026-12-40') and a time ('09:30').
+const validDateTime = (date, time) => /^\d{4}-\d{2}-\d{2}$/.test(date ?? '') && addDays(date, 0) === date && /^([01]\d|2[0-3]):[0-5]\d$/.test(time ?? '');
 
 function bump(db) {
   const n = db.counter + 1;
@@ -107,7 +110,7 @@ export function confirmConsultBooking(db, draft, { now, method }) {
   const asked = cal ? [{ date: cal.date, start: cal.start }]
     : draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time }];
   if (!cal && asked.length !== option.sessions) return { db, error: 'Not every session could be scheduled. Please choose the date and time again.' };
-  if (!asked.every((s) => /^\d{4}-\d{2}-\d{2}$/.test(s?.date ?? '') && /^\d{2}:\d{2}$/.test(s?.start ?? ''))) return { db, error: 'Please choose the date and time again.' };
+  if (!asked.every((s) => validDateTime(s?.date, s?.start))) return { db, error: 'Please choose the date and time again.' };
   if (cal) {
     // Cal.com decides if the expert is free; these are the app's own rules, checked before Cal.com is asked.
     if (option.sessions !== 1) return { db, error: `${pro.name} is booked one session at a time. Please choose a single session.` };
@@ -117,7 +120,11 @@ export function confirmConsultBooking(db, draft, { now, method }) {
     }
   }
   const planned = cal ? [{ date: cal.date, start: cal.start, end: cal.end }]
-    : asked.map((s) => ({ date: s.date, start: s.start, end: fromMin(toMin(s.start) + option.duration) }));
+    : asked.map((s) => ({ date: s.date, start: s.start, end: fromMin(toMin(s.start) + option.duration) }))
+      .sort((a, b) => absMin(a.date, a.start) - absMin(b.date, b.start));
+  // A pack of sessions is used within its validity, counted from the first session.
+  const lastDay = option.validityDays ? addDays(planned[0].date, option.validityDays) : null;
+  if (lastDay && planned.some((s) => s.date > lastDay)) return { db, error: `All sessions must be on or before ${fmtDate(lastDay)}, ${option.validityDays} days after the first one.` };
   const ctx = expertCtx(db, now);
   if (!cal) for (const [i, s] of planned.entries()) {
     const reason = slotState(pro, s.date, s.start, option.duration, ctx)
@@ -445,7 +452,7 @@ export function schedulePackageSession(db, { bookingId, serviceId, proId, date, 
   if (item.scheduled >= item.sessions) return { db, error: item.sessions === 1 ? `Your ${service.name} session is already scheduled.` : `All ${item.sessions} ${service.name} sessions are already scheduled.` };
   const pro = getPerson(proId);
   if (!pro || pro.active === false || !pro.services?.includes(serviceId)) return { db, error: 'Choose an expert who offers this service.' };
-  if (!date || !start) return { db, error: 'Choose a date and time.' };
+  if (!validDateTime(date, start)) return { db, error: 'Choose a date and time.' };
   if (b.validUntil && date > b.validUntil) return { db, error: `The package is valid until ${fmtDate(b.validUntil)}. Choose an earlier date.` };
   const duration = sessionMinutes(serviceId);
   const reason = slotState(pro, date, start, duration, { now, sessions: db.sessions, external });
@@ -475,8 +482,7 @@ export function submitEnquiry(db, enquiry, now) {
 export function displayStatus(session, now) {
   if (session.status === 'cancelled') return 'cancelled';
   if (session.status === 'completed') return 'completed';
-  const endDate = toMin(session.end) <= toMin(session.start) ? addDays(session.date, 1) : session.date;
-  if (endDate < now.date || (endDate === now.date && toMin(session.end) <= toMin(now.time))) return 'completed';
+  if (shiftEndAbs(session.date, session.start, session.end) <= absMin(now.date, now.time)) return 'completed';
   return 'confirmed';
 }
 
@@ -488,8 +494,7 @@ export const nursingPlans = (db) => db.bookings.filter((b) => b.type === 'nursin
 // so at 2 AM last night's shift is still in progress (not completed).
 export function shiftOver(booking, date, now) {
   if (!booking.shiftStart || !booking.shiftEnd) return date < now.date;
-  const endDay = toMin(booking.shiftEnd) <= toMin(booking.shiftStart) ? addDays(date, 1) : date;
-  return absMin(endDay, booking.shiftEnd) <= absMin(now.date, now.time);
+  return shiftEndAbs(date, booking.shiftStart, booking.shiftEnd) <= absMin(now.date, now.time);
 }
 
 export function careSummary(db, plan, now) {
@@ -542,7 +547,7 @@ export function requestReplacement(db, planId, { reason, details, when, date }, 
 const rescheduleDeadline = (session) => absMin(session.date, session.start) - RESCHEDULE_CUTOFF_MIN;
 
 export function canReschedule(session, now) {
-  return session.mode === 'online' && displayStatus(session, now) === 'confirmed'
+  return session.mode === 'online' && !session.group && displayStatus(session, now) === 'confirmed'
     && absMin(now.date, now.time) < rescheduleDeadline(session);
 }
 
@@ -556,6 +561,8 @@ export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s) return { db, error: 'Appointment not found.' };
   if (!canReschedule(s, now)) return { db, error: 'This session can no longer be rescheduled. Changes close 1 hour before the start time.' };
+  if (!validDateTime(date, time)) return { db, error: 'Choose a date and time.' };
+  if (absMin(date, time) <= absMin(now.date, now.time)) return { db, error: 'That time has passed. Please choose another time.' };
   const pro = getPerson(s.proId);
   const duration = toMin(s.end) - toMin(s.start);
   const others = { now, sessions: db.sessions.filter((x) => x.id !== s.id), external: db.externalExpertSlots };
@@ -574,4 +581,3 @@ export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   return { db: next, session: moved };
 }
 
-export { countServiceDays, nurses };

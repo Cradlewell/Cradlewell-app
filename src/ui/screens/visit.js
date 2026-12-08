@@ -1,6 +1,7 @@
 // Visit Details: one home nursing visit (one shift). Opened from Home > Nurse visits and from the
-// nursing package card in My Bookings. Visit status follows the clock (there is no nurse check-in yet):
-// before the start the nurse is expected, during the shift it is in progress, after the end it is completed.
+// nursing package card in My Bookings. Visit status follows the clock: before the start the nurse is expected,
+// during the shift it is in progress, after the end it is completed. With the server, today's visit also shows the
+// check-in PIN (then the check-out PIN) that the family gives the nurse; she types it in her Visit Details (nurse.js).
 import { html, Icon } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty } from '../components.js';
@@ -8,6 +9,7 @@ import { getPerson } from '../../lib/catalog.js';
 import { careSummary } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays, absMin } from '../../lib/dates.js';
 import { NURSING_INCLUDES } from '../../config.js';
+import { visitInfo } from './home.js';
 
 const isNight = (s) => toMin(s.end) <= toMin(s.start);
 const endDate = (s) => (isNight(s) ? addDays(s.date, 1) : s.date);
@@ -60,6 +62,7 @@ export function VisitDetails({ id }) {
   const chip = { upcoming: ['ok', 'Confirmed'], live: ['lav', 'In progress'], done: ['grey', 'Completed'], cancelled: ['bad', 'Cancelled'] }[phase];
   const relDay = (d) => (d === now.date ? 'today' : d === addDays(now.date, 1) ? 'tomorrow' : fmtDate(d, 'short'));
   const address = plan?.address;
+  const { pin } = visitInfo(db, s, now);
 
   // Visit status steps: done (tick), current (filled dot), todo (grey dot), warn.
   const steps = [
@@ -88,6 +91,13 @@ export function VisitDetails({ id }) {
           ${shiftNo > 0 && html`<span style="color:var(--primary)">Shift ${shiftNo} of ${sum.dates.length}</span>`}
         </div>
       </section>
+
+      ${pin && html`<section class="card pin-card">
+        <span class="strong pin-title">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span>
+        ${pin.pin ? html`<div class="pin-digits" aria-label=${pin.pin.split('').join(' ')}>${pin.pin.split('').map((d) => html`<span aria-hidden="true">${d}</span>`)}</div>
+          <span class="small muted">${pin.step === 'check-in' ? 'Tell this PIN to your nurse when she arrives. Share it only in person.' : 'Tell this PIN to your nurse when the shift ends. It is different from the check-in PIN.'}</span>`
+        : html`<span class="small muted">The PIN appears here at ${pin.at}, 1 hour before the shift ${pin.step === 'check-in' ? 'starts' : 'ends'}.</span>`}
+      </section>`}
 
       <section class="stack-sm">
         <h2 class="section-title">Your nurse ${lower === 'tonight' || lower === 'today' ? lower : 'for this visit'}</h2>

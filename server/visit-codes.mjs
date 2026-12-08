@@ -8,7 +8,7 @@
 // Check-in and check-out times are kept in shift_checks.
 import { createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { db, bumpVersion } from './db.mjs'; // also loads .env.local
+import { db } from './db.mjs'; // also loads .env.local
 import { addDays, absMin, pinOpensAbs, fmtTime, fromMin } from '../src/lib/dates.js';
 import { PIN_OPENS_BEFORE_MIN } from '../src/config.js';
 
@@ -110,7 +110,9 @@ export async function verifyPin({ bookingId, date, nurseId, pin, step = 'check-i
     } else {
       await db().query('UPDATE shift_checks SET checked_out_at = ?, checked_out_by = ? WHERE booking_id = ? AND date = ? AND checked_out_at IS NULL', [at, nurseId, bookingId, date]);
     }
-    await bumpVersion(); // the family's app picks up the next PIN
+    // Only this family's app (it shows the next PIN) and the dashboard reload, not every family's phone.
+    await db().query('UPDATE customers SET version = version + 1 WHERE id = ?', [s.customer_id]);
+    await db().query(`INSERT INTO meta (k, v) VALUES ('profiles', 1) ON DUPLICATE KEY UPDATE v = v + 1`);
   }
   const [[done]] = await db().query('SELECT * FROM shift_checks WHERE booking_id = ? AND date = ?', [bookingId, date]);
   return { ok: true, step, already, checkedInAt: done.checked_in_at, checkedOutAt: done.checked_out_at,

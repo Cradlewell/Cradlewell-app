@@ -107,7 +107,6 @@ h1, h2, h3, h4, p { margin: 0; }
   -webkit-backdrop-filter: saturate(1.8) blur(18px); backdrop-filter: saturate(1.8) blur(18px);
   box-shadow: 0 -6px 24px -12px rgba(31, 41, 75, 0.14);
 }
-.nurse-nav { grid-template-columns: repeat(3, 1fr); } /* nurses have 3 tabs; the side rail (wide screens) overrides this below */
 .nav-brand { display: none; }
 .bottom-nav button {
   border: 0; background: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
@@ -801,19 +800,11 @@ button.visit { cursor: pointer; }
 .auth-code.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 .auth-linkbtn { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--primary-dark); cursor: pointer; }
 
-/* Nurse screens (src/ui/screens/nurse.js) */
-.nurse-hero { background: linear-gradient(160deg, #6584E6 0%, var(--primary) 100%); color: #fff; border-radius: 20px; padding: 18px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--shadow-brand); }
-.nh-chip { align-self: flex-start; background: #fff; color: var(--primary-dark); font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; }
-.nh-more { display: inline-flex; align-items: center; gap: 2px; background: none; border: 0; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; min-height: 32px; }
-.nh-title { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
-.nh-line { display: flex; align-items: center; gap: 6px; font-size: 14px; color: #E6EBFB; }
-.nh-btns { display: flex; gap: 10px; margin-top: 6px; }
-.nh-btns .btn { flex: 1; padding: 0 12px; }
-.nh-main { background: #fff; color: var(--primary-dark); }
-.nh-main:disabled { background: rgba(255, 255, 255, 0.55); color: #2E3F86; opacity: 1; }
-.nh-call { background: rgba(255, 255, 255, 0.2); color: #fff; }
-.nurse-row-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.nurse-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.nurse-stats div { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 8px; text-align: center; display: flex; flex-direction: column; gap: 2px; }
-.nurse-stats b { font-size: 20px; }
-.nurse-stats span { font-size: 12px; color: var(--muted); }
+/* Check-in / check-out PINs: the family's PIN card (visit.js) and the nurse's Check in box (nurse.js) */
+.pin-card { display: flex; flex-direction: column; gap: 12px; text-align: center; border: 1.5px solid var(--primary); }
+.pin-card .auth-f { text-align: center; }
+.pin-title { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; }
+.pin-title.ok { color: var(--ok); }
+.pin-digits { display: flex; gap: 10px; justify-content: center; }
+.pin-digits span { width: 54px; height: 62px; border-radius: 14px; display: grid; place-items: center; background: var(--lavender); color: var(--primary-dark); font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.btn.ok-btn { background: var(--ok); border-color: var(--ok); }

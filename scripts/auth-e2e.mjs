@@ -217,6 +217,83 @@ let last;
 for (let i = 0; i < 6; i++) last = await api('/app/signin', { method: 'POST', headers: { 'X-Test-Ip': '10.9.9.9' }, body: JSON.stringify({ login: `9${tag}99`.slice(0, 10), password: 'nope12345' }) });
 check('09 Too many wrong passwords: wait 15 minutes', last.status === 429, last.status);
 
+// --- a nurse uses the same app: same sign-in, same tabs, her visits on Home, Check in with the family's PIN ---
+// The server's test clock is 2026-12-03 15:52; the shift is 16:00-20:00 (the nurse also has a 21:00 night shift from the demo data), so check-in is open (from 15:00).
+{
+  const ENV = (await import('node:fs')).readFileSync('.env.local', 'utf8');
+  const login = await fetch(`${BASE}api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: ENV.match(/^ADMIN_PASSWORD=(.*)$/m)?.[1] }) });
+  const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
+  const admin = (path, init = {}) => api(path, { ...init, headers: { Cookie: cookie } });
+  const account = async (name, mail, mob) => {
+    await api('/app/signup/start', { method: 'POST', body: JSON.stringify({ name, mobile: mob, email: mail, password: pw }) });
+    return (await api('/app/signup/verify', { method: 'POST', body: JSON.stringify({ email: mail, code: await lastCode('signup', mail) }) })).data;
+  };
+  const famEmail = `family.${tag}@example.net`; const famMobile = `8${tag}21`.slice(0, 10);
+  const nurseEmail = `lakshmi.${tag}@example.net`; const nurseMobile = `7${tag}31`.slice(0, 10);
+  const fam = await account('Rao Family', famEmail, famMobile);
+  await account('Lakshmi', nurseEmail, nurseMobile);
+  // The care team: a nursing booking for the family with the first nurse free that day, and her email saved as Lakshmi's.
+  const bid = `NV-UI-${tag}`; const date = '2026-12-03';
+  let saved; let nid;
+  for (const id of ['CW-N-008', 'CW-N-007', 'CW-N-001', 'CW-N-002', 'CW-N-003', 'CW-N-004']) {
+    const { data: { customer: d } } = await admin(`/app/state?customer=${fam.customerId}`);
+    d.bookings.push({ id: bid, type: 'nursing', customerId: fam.customerId, serviceId: 'newborn-nursing', proId: id, packageId: 'trial-3', optionLabel: '3-Day Trial', sessionsTotal: 1, amount: 1,
+      start: date, end: date, dates: [date], shiftType: 'day', shiftStart: '16:00', shiftEnd: '20:00', status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'confirmed', createdAt: '2026-12-01',
+      address: { label: 'Home', line1: 'Flat 1', area: 'Whitefield', city: 'Bengaluru' } });
+    d.sessions.push({ id: `${bid}-1`, bookingId: bid, customerId: fam.customerId, proId: id, serviceId: 'newborn-nursing', title: 'Newborn Nursing — Day shift', date, start: '16:00', end: '20:00', mode: 'home', status: 'confirmed', seq: 1, of: 1 });
+    d.nurseShifts = [...d.nurseShifts, { nurseId: id, date, start: '16:00', end: '20:00', shiftType: 'day', customerId: fam.customerId, bookingId: bid }];
+    saved = await admin(`/admin/customers/${fam.customerId}/state`, { method: 'PUT', body: JSON.stringify({ db: d }) });
+    if (saved.status === 200) { nid = id; break; }
+  }
+  const pro = (await admin('/admin/pros')).data.pros.find((x) => x.id === nid);
+  const proSaved = await admin(`/admin/pros/${nid}`, { method: 'PUT', body: JSON.stringify({ ...pro, phone: nurseMobile, email: nurseEmail }) });
+  const signInAs = async (who) => {
+    await p.evaluate('localStorage.setItem("cradlewell:clock", "fixed")'); await p.reload(); await sleep(400);
+    await type('input[autocomplete=username]', who);
+    await type('input[autocomplete=current-password]', pw);
+    await submit('Sign in'); await sleep(1500);
+  };
+
+  // The family: Visit Details shows the check-in PIN.
+  await signInAs(famEmail);
+  await p.hash(`/visit/${bid}-1`); await sleep(800);
+  const pinIn = await p.evaluate('document.querySelector(".pin-digits")?.getAttribute("aria-label")?.replace(/ /g, "") ?? ""');
+  const famText = await body();
+  check('11 Family: Visit Details shows the check-in PIN to give the nurse', saved.status === 200 && proSaved.status === 200 && /^\d{4}$/.test(pinIn) && famText.includes('Check-in PIN') && !famText.includes('Your visits'),
+    `${saved.status} ${proSaved.status} ${pinIn} ${famText.slice(0, 300)}`);
+  await shot('11-family-pin');
+  await signOut();
+
+  // The nurse: same sign-in screen, same tabs; Home shows her visit with the family's name.
+  await signInAs(nurseMobile);
+  await p.hash('/home'); await sleep(2500);
+  const home = await p.evaluate('document.querySelector(".nurse-own")?.innerText ?? ""');
+  const tabs = await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map((b) => b.innerText.trim()).join("|")');
+  check('12 Nurse: same sign-in and tabs; Home shows her visit (family, time, check-in open)', home.includes('Your visits') && home.includes('Rao Family') && home.includes('4:00 PM') && home.includes('Check-in is open')
+    && tabs.includes('Home') && tabs.includes('My Bookings') && tabs.includes('Book Care') && tabs.includes('Profile'), `${home} | ${tabs}`);
+  await shot('12-nurse-home');
+  await p.click('Rao Family', '.nurse-own .visit'); await sleep(600);
+  const vd = await body();
+  check('    Her Visit Details: same screen, with Check in and the family', (await hash()) === `#/nurse-visit/${bid}/${date}` && vd.includes('Visit Details') && vd.includes('Check in') && vd.includes('Family')
+    && vd.includes('Rao Family') && vd.includes('Visit status') && vd.includes('Whitefield'), vd.slice(0, 400));
+  const wrong = pinIn === '0000' ? '1111' : '0000';
+  await type('input.auth-code', wrong); await submit('Check in');
+  const err = await body();
+  await type('input.auth-code', pinIn); await submit('Check in'); await sleep(800);
+  const after = await body();
+  check('13 A wrong PIN is refused; the family\'s PIN checks her in; then Check out waits for its time', err.includes('That PIN is not right') && after.includes('Checked in at 3:52 PM')
+    && after.includes('Check out opens at 7:00 PM'), `${err.slice(0, 200)} || ${after.slice(0, 400)}`);
+  await shot('13-nurse-checked-in');
+  await signOut();
+  await signInAs(famEmail);
+  await p.hash(`/visit/${bid}-1`); await sleep(800);
+  const famAfter = await body();
+  check('    Family then sees the check-out PIN time instead', famAfter.includes('Check-out PIN') && famAfter.includes('7:00 PM'), famAfter.slice(0, 300));
+  await signOut();
+  await p.evaluate('localStorage.removeItem("cradlewell:clock")');
+}
+
 // --- offline demo is unchanged ---
 await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off")');
 await p.goto(`${BASE}#/home`); await p.reload(); await sleep(500);

@@ -173,6 +173,15 @@ describe('consultations', () => {
     expect(out.db.sessions.filter((s) => s.bookingId === out.booking.id)).toHaveLength(3);
     expect(out.db.payments.at(-1).amount).toBe(2100);
   });
+  it('a pack of sessions must fit its validity, whatever order the dates come in', () => {
+    const late = [{ date: '2027-06-07', start: '09:00' }, { date: '2027-03-01', start: '09:00' }, { date: '2026-12-07', start: '09:00' }];
+    const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', sessions: late }, { now: NOW, method: 'UPI' });
+    expect(out.error).toContain('must be on or before');
+  });
+  it('a date that does not exist is refused, not booked', () => {
+    const out = confirmConsultBooking(db, { serviceId: 'garbha-samskar', proId: 'CW-E-007', optionId: 'gs-single', date: '2026-12-32', time: '09:00' }, { now: NOW, method: 'UPI' });
+    expect(out.error).toContain('choose the date and time again');
+  });
   it('booking is saved on the chosen date and the pro joins the team', () => {
     const out = confirmConsultBooking(db, { serviceId: 'garbha-samskar', proId: 'CW-E-007', optionId: 'gs-single', date: '2026-12-15', time: '09:00' }, { now: NOW, method: 'UPI' });
     expect(out.db.careTeam).toContain('CW-E-007');
@@ -216,7 +225,15 @@ describe('rescheduling', () => {
   it('refuses a late change or an unavailable time', () => {
     expect(rescheduleSession(db, 'CW-S-1001', '2026-12-10', '10:00', NOW).error).toContain('1 hour');
     const s = db.sessions.find((x) => x.id === 'CW-S-1008');
-    expect(rescheduleSession(db, s.id, '2026-12-02', '10:00', NOW).error).toContain('not available');
+    expect(rescheduleSession(db, s.id, '2026-12-02', '10:00', NOW).error).toContain('has passed');
+  });
+  it('refuses a badly written date, a past time even on Cal.com, and moving a group yoga class', () => {
+    const s = db.sessions.find((x) => x.id === 'CW-S-1008');
+    expect(rescheduleSession(db, s.id, '2026-12-9', '10:00', NOW).error).toContain('Choose a date');
+    expect(rescheduleSession(db, s.id, '2026-12-40', '10:00', NOW).error).toContain('Choose a date');
+    const cal = { uid: 'c1', date: '2026-11-01', start: '03:00', end: '03:45' };
+    expect(rescheduleSession(db, s.id, '2026-11-01', '03:00', NOW, cal).error).toContain('has passed');
+    expect(canReschedule({ ...s, group: true }, NOW)).toBe(false);
   });
 });
 

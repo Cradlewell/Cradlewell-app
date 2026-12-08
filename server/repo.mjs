@@ -23,8 +23,9 @@ export async function loadLeaves() {
   return rows.map((l) => ({ id: l.id, nurseId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind }));
 }
 
-export async function allShifts(conn = db()) {
-  const [rows] = await conn.query('SELECT * FROM nurse_shifts ORDER BY date');
+// from: only shifts on or after this date (the 30-second backup check needs no history).
+export async function allShifts(from = '1000-01-01') {
+  const [rows] = await db().query('SELECT * FROM nurse_shifts WHERE date >= ? ORDER BY date', [from]);
   return rows.map(shiftRow);
 }
 
@@ -89,17 +90,19 @@ export async function saveCustomer(conn, id, data) {
 // What the app itself may save: profile, addresses, family, settings and read notifications.
 // Bookings, sessions, payments, nurse shifts and replacement requests change only through the server's
 // booking actions (POST /api/app/act), so a family cannot write a price, a payment or a nurse's shift.
-// Email and mobile stay as the account has them (they are how people sign in). New enquiries are added.
+// Email and mobile stay as the account has them (they are how people sign in). New requests from Profile
+// (e.g. delete my account, IDs "Q-<time>") are added. Booking, session, payment and enquiry numbers are shared by
+// all families, so the app can never choose one: the counter stays as the server has it, and other IDs are refused.
 export async function saveProfile(conn, id, data, stored) {
   const state = Object.fromEntries(STATE_KEYS.filter((k) => k in data).map((k) => [k, data[k]]));
   state.customer = { ...(data.customer ?? {}), id, email: stored.customer?.email ?? '', mobile: stored.customer?.mobile ?? '' };
-  state.counter = Math.max(Number(stored.counter) || 0, Number(data.counter) || 0); // never reuse a booking number
+  state.counter = Number(stored.counter) || 0; // only the server's booking actions move it on
   state.careTeam = stored.careTeam ?? []; // changed by bookings, not by the app
   const area = data.addresses?.[0]?.area ?? null;
   await conn.query('UPDATE customers SET name = ?, area = ?, state = ?, version = version + 1 WHERE id = ?',
     [String(state.customer.name ?? 'Customer').slice(0, 120), area, JSON.stringify(state), id]);
   const known = new Set((stored.enquiries ?? []).map((e) => e.id));
-  for (const e of (data.enquiries ?? []).filter((x) => x?.id && !known.has(x.id)).slice(0, 5)) {
+  for (const e of (data.enquiries ?? []).filter((x) => /^Q-\d{1,15}$/.test(x?.id ?? '') && !known.has(x.id)).slice(0, 5)) {
     const { id: eid, status, createdAt, ...rest } = e;
     await conn.query('INSERT IGNORE INTO enquiries (id, customer_id, status, created_at, data) VALUES (?,?,?,?,?)', [String(eid).slice(0, 40), id, 'received', String(createdAt ?? '').slice(0, 10), JSON.stringify(rest)]);
   }
@@ -160,11 +163,13 @@ export async function changeCustomer(id, fn) {
 
 // --- what the phone app needs besides its own data -----------------------------------------
 // Other families' bookings are shared only as busy dates and times: no names or addresses.
-export async function sharedFor(customerId) {
+// Only from `from` (yesterday: a night shift then still needs its rest time) onwards; older days never matter.
+export async function sharedFor(customerId, from) {
   const pros = await loadPros();
-  const shifts = (await allShifts()).filter((s) => s.customerId !== customerId)
+  const [rows] = await db().query('SELECT * FROM nurse_shifts WHERE customer_id <> ? AND date >= ? ORDER BY date', [customerId, from]);
+  const shifts = rows.map(shiftRow)
     .map(({ nurseId, date, start, end, shiftType }) => ({ nurseId, date, start, end, shiftType, customerId: 'other', bookingId: 'other' }));
-  const [busy] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ?`, [customerId]);
+  const [busy] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ? AND date >= ?`, [customerId, from]);
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
     // The team without their private phone and email, and leave without its reason (e.g. "Medical").
