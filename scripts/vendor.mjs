@@ -20,7 +20,7 @@ const ICONS = [
   'smartphone', 'circle-check', 'receipt', 'mail', 'log-out', 'rotate-ccw', 'shield-check', 'languages', 'graduation-cap', 'award', 'info', 'x',
   'plus', 'heart', 'file-text', 'circle-help', 'lock', 'sun', 'moon', 'triangle-alert', 'calendar', 'baby', 'calendar-clock', 'milk',
   'brain', 'flower-2', 'apple', 'music', 'book-open', 'stethoscope', 'utensils', 'message-circle-heart', 'check', 'heart-handshake', 'history', 'bell-ring',
-  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'flask-conical', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'eye', 'eye-off',
+  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'flask-conical', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'eye', 'eye-off', 'locate-fixed', 'phone',
 ];
 const nodes = JSON.parse(readFileSync('node_modules/lucide-static/icon-nodes.json', 'utf8'));
 const picked = {};

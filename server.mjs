@@ -17,9 +17,13 @@ const types = {
 const allowed = ['index.html', 'src', 'vendor', 'assets', 'admin'];
 
 createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);
-  let path = decodeURIComponent(url.pathname);
+  // A broken address (e.g. "/%E0") must get "400", never stop the server.
+  let url, path;
+  try { url = new URL(req.url, 'http://x'); path = decodeURIComponent(url.pathname); } catch { res.writeHead(400).end('Bad request'); return; }
+  if (url.pathname.startsWith('/api/')) {
+    try { await handleApi(req, res, url); } catch (e) { console.error(e); if (!res.headersSent) res.writeHead(500).end(); }
+    return;
+  }
   if (path === '/') path = '/index.html';
   if (path === '/admin' || path === '/admin/') path = '/admin/index.html';
   const file = normalize(join(root, path));

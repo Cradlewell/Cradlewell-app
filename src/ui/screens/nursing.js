@@ -1,20 +1,16 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, SampleTag, Steps } from '../components.js';
+import { Avatar, TopBar, SampleTag, Steps, LocateButton } from '../components.js';
 import { EXTEND_STEPS } from './nursing-care.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice } from '../../lib/catalog.js';
-import { serviceDates, validateRange, earliestStart, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
-import { nursingRequest, nurseCtx, shiftOption } from '../../lib/bookings.js';
+import { serviceDates, validateRange, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
+import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
 
-export const AREAS = ['Whitefield', 'Marathahalli', 'KR Puram', 'Indiranagar', 'HSR Layout', 'Bellandur', 'Koramangala', 'Sarjapur Road', 'Electronic City'];
-
-// First day care can start for the chosen shift timing: today if it has not started yet, else tomorrow (never a Sunday).
-// This is also the default start date.
-const firstCareDay = (now, n, pkg) => earliestStart(now, shiftOption(n.shiftType, n.shiftId)?.start, pkg.weeklyOff);
-// The package rules for the chosen dates, with that first day.
-export const nursingDatesError = (pkg, n, now) => validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg));
+// The first care day (also the default start date) and the package date rules live in lib/bookings.js,
+// so paying checks them again.
+export { nursingDatesError };
 
 // Book a Nurse, step 1: with or without expert sessions. Then the matching packages.
 const NURSE_TYPES = [
@@ -120,8 +116,8 @@ export function NursingDates() {
   const back = draft.nurseBack ?? '/book/nursing';
   useEffect(() => { if (!n?.packageId) replace(back); }, []);
   const [adding, setAdding] = useState(!db.addresses.length);
-  const [addr, setAddr] = useState({ label: 'Home', line1: '', line2: '', area: 'Whitefield', pincode: '' });
-  const addrOk = addr.line1.trim() && addr.line2.trim() && /^\d{6}$/.test(addr.pincode.trim());
+  const [addr, setAddr] = useState({ label: 'Home', line1: '', line2: '', area: '', pincode: '' });
+  const addrOk = addr.line1.trim() && addr.line2.trim() && addr.area.trim() && /^\d{6}$/.test(addr.pincode.trim());
   if (!n?.packageId) return null;
   const pkg = getNursingPackage(n.packageId);
   const suggestedEnd = n.start ? serviceDates(n.start, pkg.serviceDays, pkg.weeklyOff).at(-1) : null;
@@ -174,11 +170,12 @@ export function NursingDates() {
           <span class="radio"></span><span class="grow"><span class="strong">${a.label}</span><br/><span class="small muted">${a.line1}, ${a.line2 ? `${a.line2}, ` : ''}${a.area}, ${a.city} ${a.pincode}</span></span></button>`)}</div>
         ${adding
           ? html`<div class="card stack">
+              <${LocateButton} setForm=${setAddr} />
               <div class="field"><label for="al">Label</label><input id="al" class="input" value=${addr.label} onInput=${(e) => setAddr({ ...addr, label: e.target.value })} /></div>
               <div class="field"><label for="l1">Flat / house, building *</label><input id="l1" class="input" value=${addr.line1} onInput=${(e) => setAddr({ ...addr, line1: e.target.value })} /></div>
               <div class="field"><label for="l2">Street, landmark *</label><input id="l2" class="input" value=${addr.line2} onInput=${(e) => setAddr({ ...addr, line2: e.target.value })} /></div>
               <div class="grid2">
-                <div class="field"><label for="ar">Area</label><select id="ar" class="input" value=${addr.area} onChange=${(e) => setAddr({ ...addr, area: e.target.value })}>${AREAS.map((a) => html`<option>${a}</option>`)}</select></div>
+                <div class="field"><label for="ar">Area *</label><input id="ar" class="input" placeholder="e.g. Whitefield" value=${addr.area} onInput=${(e) => setAddr({ ...addr, area: e.target.value })} /></div>
                 <div class="field"><label for="pc">Pincode *</label><input id="pc" class="input" inputmode="numeric" maxlength="6" value=${addr.pincode} onInput=${(e) => setAddr({ ...addr, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></div>
               </div>
               <div class="btn-row">${db.addresses.length > 0 && html`<button class="btn soft" onClick=${() => setAdding(false)}>Cancel</button>`}<button class="btn primary" disabled=${!addrOk} onClick=${saveAddress}>Save address</button></div>
@@ -212,7 +209,12 @@ export function NurseList() {
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
   const invalid = !pkg || nursingDatesError(pkg, n, now);
-  useEffect(() => { if (invalid) replace(pkg ? '/book/nursing/dates' : '/book/nursing'); }, []);
+  // Also when the dates stop being valid while the list is open (e.g. today's shift has just started).
+  useEffect(() => {
+    if (!invalid) return;
+    if (pkg) toast(typeof invalid === 'string' ? invalid : 'Please choose the care dates again.');
+    replace(pkg ? '/book/nursing/dates' : '/book/nursing');
+  }, [!!invalid]);
   if (invalid) return null;
   const req = nursingRequest(db, n);
   // The customer's own active hold should not hide the nurse from her own search.
@@ -273,7 +275,6 @@ export function NurseList() {
             <span class="strong">${nurse.name}${nurse.id === pref ? html` <span class="chip lav">${ext ? 'Current nurse' : 'Your pick'}</span>` : ''}</span>
             ${meta(nurse)}
             <span class="small muted">${nurse.languages.join(', ')}</span>
-            <span class="small">${nurse.specialisations.slice(0, 2).join(' · ')}</span>
             <${SampleTag} person=${nurse} />
           </div>
         </div>

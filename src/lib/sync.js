@@ -41,8 +41,8 @@ export function adopt(local, server, base) {
 let token = null;
 export const setToken = (t) => { token = t; };
 
-async function call(base, path, init) {
-  const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) } });
+async function call(base, path, init, auth = token) {
+  const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${auth}` }) } });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status });
   return data;
@@ -60,15 +60,19 @@ export const passwordVerify = (base, body) => post(base, '/app/password/verify',
 export const passwordReset = (base, body) => post(base, '/app/password/reset', body);
 export const signIn = (base, body) => post(base, '/app/signin', body);
 export const googleSignIn = (base, body) => post(base, '/app/google', body);
-export const googleResult = (base, nonce) => call(base, `/app/google/result?nonce=${encodeURIComponent(nonce)}`).then((r) => r.ticket);
+// Nurses: sign in with an email code, then their visits and check-in / check-out (with the nurse's own token).
+export const nurseStart = (base, body) => post(base, '/app/nurse/start', body);
+export const nurseVerify = (base, body) => post(base, '/app/nurse/verify', body);
+export const nurseVisits = (base, auth) => call(base, '/app/nurse/visits', undefined, auth);
+export const nurseCheck = (base, auth, body) => call(base, '/app/nurse/check', { method: 'POST', body: JSON.stringify(body) }, auth);
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
-export const fetchVersion = (base) => call(base, '/version').then((r) => r.version);
+export const fetchVersion = (base, customerId) => call(base, `/version?customer=${encodeURIComponent(customerId)}`).then((r) => r.version);
 // Experts with a Cal.com link: real free times, and booking / moving a session on Cal.com (through the server).
 export const calSlots = (base, pro, start, end) => call(base, `/app/cal/slots?${new URLSearchParams({ pro, start, end })}`).then((r) => r.slots);
-export const calBook = (base, body) => call(base, '/app/cal/book', { method: 'POST', body: JSON.stringify(body) });
-export const calReschedule = (base, body) => call(base, '/app/cal/reschedule', { method: 'POST', body: JSON.stringify(body) });
-export const pushState = (base, db, baseVersion, force) => call(base, '/app/state', { method: 'PUT', body: JSON.stringify({ db, baseVersion, force }) });
+export const pushState = (base, db, baseVersion) => call(base, '/app/state', { method: 'PUT', body: JSON.stringify({ db, baseVersion }) });
+// A booking action run by the server (it checks prices, payments and free nurses, then saves).
+export const postAction = (base, body) => call(base, '/app/act', { method: 'POST', body: JSON.stringify(body) });
 
 // Counts this phone or browser once for "App downloads" on the dashboard (sent once per launch).
 // The ID is random and made here the first time; it says nothing about the person.

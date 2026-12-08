@@ -2,19 +2,22 @@
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
-import { familyPins, verifyPin } from './visit-codes.mjs';
+import { familyPins, verifyPin, nurseVisits } from './visit-codes.mjs';
 import {
-  isAccountId, hashPassword, checkPassword, sessionToken, tokenCustomer, bearer, googleTicket, readTicket,
-  cleanMobile, cleanEmail, cleanName, checkNewPassword, tooManyTries, missed, clearMisses, newAccountData, verifyGoogleIdToken,
-  sendCode, useCode, lastTestCode, resetTicket, readResetTicket,
+  hashPassword, checkPassword, sessionToken, tokenClaim, tokenValid, bearer, googleTicket, readTicket,
+  cleanMobile, cleanEmail, cleanName, checkNewPassword, tooManyTries, missed, clearMisses, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
+  sendCode, useCode, lastTestCode, resetTicket, readResetTicket, nurseToken, nurseClaim, nurseTokenValid,
 } from './accounts.mjs';
-import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, changeCustomer, sharedFor, currentVersion, tx } from './repo.mjs';
+import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN } from '../src/config.js';
 import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
-import { schedulePackageSession, packageProgress } from '../src/lib/bookings.js';
+import {
+  schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
+  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry,
+} from '../src/lib/bookings.js';
 import { daySlots } from '../src/lib/slots.js';
 import { sessionMinutes } from '../src/lib/catalog.js';
 
@@ -72,13 +75,18 @@ export async function handleApi(req, res, url) {
   }
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   if (!r) return send(res, 404, { error: 'Not found.' });
-  const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(url.pathname.match(r.re)[i + 1])]));
   try {
+    // A broken address (e.g. "%E0") is a bad request, never a crash.
+    let params;
+    try { params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(url.pathname.match(r.re)[i + 1])])); } catch { throw fail(400, 'Bad address.'); }
     if (r.admin && !isAdmin(req)) return send(res, 401, { error: 'Please sign in.' });
     if (r.handler.needsDb !== false) {
       try { await connect(); } catch (e) { return send(res, 503, { error: `Database not connected (${e.code ?? e.message}). Start MySQL with: npm run db` }); }
     }
-    const body = ['POST', 'PUT'].includes(req.method) ? await readJson(req) : {};
+    // Sign-in forms are small; the app's data is under 1 MB; only admin photo uploads are bigger.
+    const p = url.pathname;
+    const maxBody = /^\/api\/app\/(signin|signup|password|google)/.test(p) ? 16e3 : p.startsWith('/api/app/') ? 1e6 : 8e6;
+    const body = ['POST', 'PUT'].includes(req.method) ? await readJson(req, maxBody) : {};
     const out = await r.handler({ req, res, params, query: url.searchParams, body });
     if (out !== undefined) send(res, 200, out);
   } catch (e) {
@@ -94,22 +102,70 @@ route('GET', '/api/health', noDb(async () => {
   try { await connect(); return { ok: true, db: true }; } catch (e) { return { ok: true, db: false, error: e.code ?? e.message }; }
 }), { admin: false });
 
-route('GET', '/api/version', async () => ({ version: await currentVersion() }), { admin: false });
+// ?customer=<id> (with that family's sign-in): the phone's version. Without: the dashboard's.
+route('GET', '/api/version', async ({ req, query }) => {
+  const id = query.get('customer');
+  if (!id) return { version: await adminVersion() };
+  await ownOnly(req, id);
+  return { version: await appVersion(id) };
+}, { admin: false });
 
 route('GET', '/api/app/state', async ({ req, query }) => {
   const id = query.get('customer');
   if (!id) throw fail(400, 'customer is required.');
   await ownOnly(req, id);
-  return { version: await currentVersion(), customer: await loadCustomer(id), shared: await sharedOut(id) };
+  return { version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
 }, { admin: false });
 
 // Other families' busy times, plus this family's check-in / check-out PINs for nurse visits.
 const sharedOut = async (id) => ({ ...await sharedFor(id), visitPins: await familyPins(id, now().date) });
 
-// For the nurse app: is the PIN the nurse typed right for this visit? If so the check-in or check-out is recorded.
-// Body: { bookingId, date, nurseId, pin, step: 'check-in' | 'check-out' }.
-// Answers { ok: true, visit } or { ok: false, error }. Only the nurse assigned now (usual or backup) is accepted.
-route('POST', '/api/app/visits/verify', async ({ body }) => verifyPin(body ?? {}, now()), { admin: false });
+// ===== Nurses (same app, same sign-in screen) ====================================================
+// A nurse signs in with the email the care team saved for her (Nurses & experts) and a 6-digit code
+// emailed to it. Her screens show only the visits assigned to her now (usual or backup).
+async function nurseOnly(req) {
+  const claim = nurseClaim(bearer(req));
+  if (claim) {
+    const [[n]] = await db().query("SELECT id, name, phone, email FROM professionals WHERE id = ? AND kind = 'nurse' AND active = 1", [claim.id]);
+    if (n?.email && nurseTokenValid(claim, n.email)) return n;
+  }
+  throw fail(401, 'Please sign in again.');
+}
+const nurseByEmail = async (email) => (await db().query("SELECT id, name, email FROM professionals WHERE kind = 'nurse' AND active = 1 AND LOWER(email) = ? LIMIT 1", [email]))[0][0];
+
+// Step 1. Body: { email }. Emails a code if a nurse uses this email.
+route('POST', '/api/app/nurse/start', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
+  const email = cleanEmail(body.email);
+  if (!await nurseByEmail(email)) throw fail(404, 'This email is not saved for a Cradlewell nurse. Please ask the care team.');
+  await sendCode(email, 'nurse');
+  return { sent: true, email };
+}, { admin: false });
+
+// Step 2. Body: { email, code }. Answers { nurseId, name, token }.
+route('POST', '/api/app/nurse/verify', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
+  const email = cleanEmail(body.email);
+  await useCode(email, 'nurse', body.code);
+  const n = await nurseByEmail(email);
+  if (!n) throw fail(404, 'This email is not saved for a Cradlewell nurse. Please ask the care team.');
+  return { nurseId: n.id, name: n.name, token: nurseToken(n.id, n.email) };
+}, { admin: false });
+
+// The signed-in nurse: her details, her visits, and how many visits she has finished.
+route('GET', '/api/app/nurse/visits', async ({ req }) => {
+  const n = await nurseOnly(req);
+  const t = now();
+  const [[{ done }]] = await db().query('SELECT COUNT(*) AS done FROM shift_checks WHERE checked_out_by = ?', [n.id]);
+  return { nurse: { id: n.id, name: n.name, phone: n.phone ?? '', email: n.email }, now: t, done, visits: await nurseVisits(n.id, t) };
+}, { admin: false });
+
+// Is the PIN the nurse typed right for her visit? If so the check-in or check-out is recorded.
+// Body: { bookingId, date, pin, step: 'check-in' | 'check-out' }. Answers { ok: true, ... } or { ok: false, error }.
+route('POST', '/api/app/nurse/check', async ({ req, body }) => {
+  const n = await nurseOnly(req);
+  return verifyPin({ ...(body ?? {}), nurseId: n.id }, now());
+}, { admin: false });
 
 // The app says "I'm here" once per launch: counts phones (Android, iPhone) and browsers for App downloads.
 // Body: { installId (random, made by the app), platform: 'android' | 'ios' | 'web', customerId? }.
@@ -123,8 +179,8 @@ route('POST', '/api/app/install', async ({ body }) => {
   return { ok: true };
 }, { admin: false });
 
-// Saves the app's data. Refused (409) if the care team changed it since the app last loaded it,
-// or if a nurse was booked by someone else in the meantime; the app then reloads.
+// Saves what the app may change itself: profile, addresses, family, settings, notifications (see saveProfile).
+// Refused (409) if the data changed on the server since the app last loaded it; the app then reloads.
 route('PUT', '/api/app/state', async ({ req, body }) => {
   const data = body.db;
   const id = data?.customer?.id;
@@ -133,27 +189,112 @@ route('PUT', '/api/app/state', async ({ req, body }) => {
   try {
     const customerVersion = await tx(async (conn) => {
       const [[row]] = await conn.query('SELECT version FROM customers WHERE id = ? FOR UPDATE', [id]);
-      if (row && !body.force && body.baseVersion !== row.version) throw fail(409, 'Your bookings were updated by the care team.');
-      await saveCustomer(conn, id, data);
-      return (row?.version ?? 0) + 1;
+      if (!row) throw fail(404, 'Account not found. Please sign in again.');
+      if (body.baseVersion !== row.version) throw fail(409, 'Your bookings were updated by the care team.');
+      await saveProfile(conn, id, data, await loadCustomer(id, conn));
+      return row.version + 1;
     });
-    return { customerVersion, version: await currentVersion() };
+    return { customerVersion, version: await appVersion(id) };
   } catch (e) {
-    if (e.status === 409) return { conflict: e.message, version: await currentVersion(), customer: await loadCustomer(id), shared: await sharedOut(id) };
+    if (e.status === 409) return { conflict: e.message, version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
     throw e;
   }
 }, { admin: false });
 
+// Bookings, payments and other changes to care run here, on the server's own copy of the family's data,
+// with the same booking rules the app uses (src/lib/bookings.js). Prices come from the catalogue, never
+// from the app, and a nurse already booked by another family is refused before anything is confirmed.
+// Body: { customer, action, args, clock? }. Answers { result, customer, shared, version } or an error.
+const testClock = (c) => (process.env.CRADLEWELL_FIXED_CLOCK === '1' && /^\d{4}-\d{2}-\d{2}$/.test(c?.date ?? '') && /^\d{2}:\d{2}$/.test(c?.time ?? '') ? { date: c.date, time: c.time } : now());
+const ACTIONS = {
+  async pay(d, { draft = {}, method = 'UPI' }, ctx) {
+    const m = String(method).slice(0, 20);
+    if (draft.kind === 'nursing') {
+      if (!draft.nursing || !d.addresses.some((a) => a.id === draft.nursing.addressId)) return { error: 'Choose the address where the nurse will come.' };
+      const req = nursingRequest(d, draft.nursing);
+      if (!req.pkg || !req.dates.length) return { error: 'Choose the care dates again.' };
+      const held = reserveNurse(d, draft.nurseId, req, ctx.nowMs);
+      if (held.error) return held;
+      return confirmNursingBooking(held.db, { ...draft, reservationId: held.reservation.id }, { ...ctx, method: m });
+    }
+    if (draft.kind === 'package') return confirmPackageBooking(d, draft, { ...ctx, method: m });
+    const { cal: _clientCal, ...plain } = draft; // a Cal.com booking is only ever made here, never taken from the app
+    const pro = await calEventOf(plain.proId);
+    if (!pro) return confirmConsultBooking(d, plain, { ...ctx, method: m });
+    // Expert with a Cal.com calendar: every rule is checked first. Only a booking that would be paid and
+    // saved is made on Cal.com, so a refused or failed payment never takes the expert's time.
+    const trial = confirmConsultBooking(d, { ...plain, cal: { uid: 'pending', date: plain.date, start: plain.time, end: plain.time } }, { ...ctx, method: m });
+    if (trial.error) return trial;
+    const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, plain.date, plain.time, trial.db.sessions.at(-1).title);
+    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
+    return confirmConsultBooking(d, { ...plain, cal }, { ...ctx, method: m });
+  },
+  replace: (d, { planId, data = {} }, ctx) => requestReplacement(d, planId, data, ctx.now),
+  scheduleSession: (d, input = {}, ctx) => schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true }),
+  swapYoga: (d, { bookingId, optionId }, ctx) => swapYoga(d, bookingId, optionId, ctx.now, ctx.nowMs),
+  scheduleYoga: (d, input = {}, ctx) => scheduleYogaClasses(d, input, ctx.now),
+  async reschedule(d, { sessionId, date, time }, ctx) {
+    const s = d.sessions.find((x) => x.id === sessionId);
+    if (!s?.calUid) return rescheduleSession(d, sessionId, date, time, ctx.now, null);
+    // Booked on Cal.com: the app's rules first (1 hour before, not finished, package end), then the move there.
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || !/^\d{2}:\d{2}$/.test(time ?? '')) return { error: 'Choose a date and time.' };
+    const trial = rescheduleSession(d, sessionId, date, time, ctx.now, { uid: s.calUid, end: s.end, location: s.meetUrl });
+    if (trial.error) return trial;
+    const moved = ctx.once.moved ??= await calMove(s.calUid, date, time);
+    ctx.undo.push(() => calMove(moved.uid, s.date, s.start).catch((e) => console.log('Cal.com move back failed:', e.message)));
+    return rescheduleSession(d, sessionId, moved.date, moved.start, ctx.now, moved);
+  },
+  enquire: (d, data = {}, ctx) => ({ db: submitEnquiry(d, { ...data, customerId: d.customer.id }, ctx.now) }),
+};
+route('POST', '/api/app/act', async ({ req, body }) => {
+  const id = String(body.customer ?? '');
+  await ownOnly(req, id);
+  const act = Object.hasOwn(ACTIONS, body.action) ? ACTIONS[body.action] : null;
+  if (!act) throw fail(400, 'Unknown action.');
+  const clock = testClock(body.clock);
+  const shared = await sharedFor(id); // also loads the team for the booking rules
+  // Cal.com changes made by the action: kept across a database retry (once), undone if nothing is saved (undo).
+  const calWork = { once: {}, undo: [] };
+  const out = await tx(async (conn) => {
+    const [[row]] = await conn.query('SELECT id FROM customers WHERE id = ? FOR UPDATE', [id]);
+    if (!row) throw fail(404, 'Account not found. Please sign in again.');
+    const mine = await loadCustomer(id, conn);
+    const d = { ...mine, nurseShifts: [...mine.nurseShifts, ...shared.nurseShifts], nurseLeaves: shared.nurseLeaves,
+      externalExpertSlots: shared.externalExpertSlots, reservations: [], demoClock: clock };
+    calWork.undo.length = 0;
+    const r = await act(d, body.args ?? {}, { now: clock, nowMs: Date.now(), ...calWork });
+    if (r.error) throw fail(409, r.error);
+    await saveCustomer(conn, id, r.db);
+    return r;
+  }).catch((e) => {
+    for (const undo of calWork.undo) undo(); // not saved: the expert's Cal.com calendar goes back as it was
+    throw e;
+  });
+  const { db: _ignored, ...result } = out;
+  return { result, version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
+}, { admin: false });
+
+// The care team (and test set-up) can replace a family's whole data from the dashboard.
+route('PUT', '/api/admin/customers/:id/state', async ({ params, body }) => {
+  if (body.db?.customer?.id !== params.id) throw fail(400, 'db.customer.id must match.');
+  await tx(async (conn) => { await saveCustomer(conn, params.id, body.db); });
+  return { ok: true, version: await currentVersion() };
+});
+
 // ===== Customer accounts (sign up, sign in, Continue with Google) =============================
-// A customer with an account can only be read or saved with their own sign-in token.
-// (The built-in demo families have no account and work as before.)
+// A customer's data can only be read or changed with their own sign-in token (or by the care team
+// signed in to the dashboard). Without a server the demo families still work in the app on their own.
 async function ownOnly(req, id) {
-  if (tokenCustomer(bearer(req)) === id) return;
-  const [[row]] = await db().query('SELECT password_hash, google_sub FROM customers WHERE id = ?', [id]);
-  if (isAccountId(id) || row?.password_hash || row?.google_sub) throw fail(401, 'Please sign in again.');
+  const claim = tokenClaim(bearer(req));
+  if (id && claim?.id === id) {
+    const [[row]] = await db().query('SELECT password_hash FROM customers WHERE id = ?', [id]);
+    if (row && tokenValid(claim, row.password_hash)) return;
+  }
+  if (isAdmin(req)) return;
+  throw fail(401, 'Please sign in again.');
 }
 
-const signedIn = (id, name) => ({ customerId: id, name, token: sessionToken(id) });
+const signedIn = (id, name, passwordHash = null) => ({ customerId: id, name, token: sessionToken(id, passwordHash) });
 const slow = () => new Promise((r) => setTimeout(r, 400)); // a wrong password costs a moment
 
 // Is this mobile number or email already used by someone?
@@ -178,7 +319,8 @@ route('GET', '/api/app/auth/config', noDb(async () => ({ google: !!process.env.G
 
 // Sign up, step 1. Body: { name, mobile, email, password }. Checks the details and emails a 6-digit code.
 // Answers { sent: true, email }. Nothing is created until the code is confirmed.
-route('POST', '/api/app/signup/start', async ({ body }) => {
+route('POST', '/api/app/signup/start', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
   const who = { name: cleanName(body.name), mobile: cleanMobile(body.mobile), email: cleanEmail(body.email) };
   const passwordHash = await hashPassword(checkNewPassword(body.password));
   await taken(db(), who);
@@ -187,17 +329,19 @@ route('POST', '/api/app/signup/start', async ({ body }) => {
 }, { admin: false });
 
 // Sign up, step 2. Body: { email, code }. Right code: the account is made. Answers { customerId, name, token }.
-route('POST', '/api/app/signup/verify', async ({ body }) => {
+route('POST', '/api/app/signup/verify', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
   const email = cleanEmail(body.email);
   const d = await useCode(email, 'signup', body.code);
   if (!d.passwordHash) throw fail(400, 'This code has expired. Please ask for a new one.');
   const who = { name: d.name, mobile: d.mobile, email: d.email };
   const id = await tx((conn) => createAccount(conn, who, { passwordHash: d.passwordHash }));
-  return signedIn(id, who.name);
+  return signedIn(id, who.name, d.passwordHash);
 }, { admin: false });
 
 // Forgot password, step 1. Body: { email }. Emails a code to an account's email.
-route('POST', '/api/app/password/start', async ({ body }) => {
+route('POST', '/api/app/password/start', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
   const email = cleanEmail(body.email);
   const [[row]] = await db().query('SELECT id FROM customers WHERE LOWER(email) = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
   if (!row) throw fail(404, 'No Cradlewell account uses this email. Check it, or create an account.');
@@ -206,7 +350,8 @@ route('POST', '/api/app/password/start', async ({ body }) => {
 }, { admin: false });
 
 // Forgot password, step 2. Body: { email, code }. Answers { resetToken } for step 3 (valid 15 minutes).
-route('POST', '/api/app/password/verify', async ({ body }) => {
+route('POST', '/api/app/password/verify', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
   const email = cleanEmail(body.email);
   await useCode(email, 'reset', body.code);
   const [[row]] = await db().query('SELECT id, password_hash FROM customers WHERE LOWER(email) = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
@@ -222,7 +367,7 @@ route('POST', '/api/app/password/reset', async ({ body }) => {
   const passwordHash = await hashPassword(checkNewPassword(body.password));
   await db().query('UPDATE customers SET password_hash = ? WHERE id = ?', [passwordHash, row.id]);
   clearMisses(String(row.email ?? '').toLowerCase()); clearMisses(row.mobile ?? '');
-  return signedIn(row.id, row.name);
+  return signedIn(row.id, row.name, passwordHash); // older sign-ins (e.g. a lost phone) stop working
 }, { admin: false });
 
 // Test servers only (CRADLEWELL_MAIL_TEST=1): the last code "emailed", so tests can type it.
@@ -231,22 +376,26 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
 }
 
 // Body: { login: email or mobile number, password }. Answers { customerId, name, token }.
-route('POST', '/api/app/signin', async ({ body }) => {
+route('POST', '/api/app/signin', async ({ req, body }) => {
   const login = String(body.login ?? '').trim().toLowerCase();
   if (!login || !body.password) throw fail(400, 'Enter your email or mobile number and your password.');
+  if (login.length > 120 || String(body.password).length > 200) throw fail(400, 'Wrong email, mobile number or password.');
+  const ip = clientIp(req);
+  rateLimit(ip, 'signin', 30, 15 * 60e3);
   const key = login.includes('@') ? login : login.replace(/\D/g, '').slice(-10);
-  if (tooManyTries(key)) throw fail(429, 'Too many wrong tries. Please wait 15 minutes, or reset your password.');
+  if (tooManyTries(key, ip)) throw fail(429, 'Too many wrong tries. Please wait 15 minutes, or reset your password.');
   const [[row]] = await db().query(`SELECT id, name, password_hash FROM customers WHERE password_hash IS NOT NULL AND ${login.includes('@') ? 'LOWER(email) = ?' : 'mobile = ?'} LIMIT 1`, [key]);
-  if (!row || !(await checkPassword(body.password, row.password_hash))) { missed(key); await slow(); throw fail(401, 'Wrong email, mobile number or password.'); }
-  clearMisses(key);
-  return signedIn(row.id, row.name);
+  if (!row || !(await checkPassword(body.password, row.password_hash))) { missed(key, ip); await slow(); throw fail(401, 'Wrong email, mobile number or password.'); }
+  clearMisses(key, ip);
+  return signedIn(row.id, row.name, row.password_hash);
 }, { admin: false });
 
 // --- Continue with Google ---
 // The app opens /api/app/google/start?nonce=<random>&from=web|app. Google sends the person back to /callback.
-// Web: the browser comes back to the app with a ticket. Phone app (Google opens in the phone's browser): the app
-// asks /api/app/google/result?nonce=... until the ticket is there. The app then calls POST /api/app/google.
-const googleWaiting = new Map(); // nonce -> { ticket, until } for the phone app
+// Web: the browser comes back to the app with a ticket. Phone app: Google opens in the phone's sign-in browser
+// (started by the app itself) and the ticket goes straight back into the app through its own link (exp:// or
+// cradlewell://), never to a web page. The app then calls POST /api/app/google with the nonce only it knows.
+const APP_LINK = /^(exp|exps|cradlewell):\/\/[\w.:@%/?=&+-]{1,300}$/;
 const publicUrl = (req) => (process.env.PUBLIC_URL || `http://${req.headers.host}`).replace(/\/$/, '');
 const redirect = (res, url) => { res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' }).end(); };
 const page = (res, text) => {
@@ -254,52 +403,80 @@ const page = (res, text) => {
   res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cradlewell</title><body style="font-family:system-ui,sans-serif;text-align:center;padding:64px 24px;color:#252332"><h2>Cradlewell</h2><p style="font-size:17px">${text}</p></body>`);
 };
 // Google said who it is: hand the app a ticket.
-function googleDone(res, req, g, from, nonce) {
+function googleDone(res, req, g, from, nonce, ret) {
   const ticket = g ? googleTicket({ ...g, nonce }) : 'failed';
   if (from === 'app') {
-    if (g) googleWaiting.set(nonce, { ticket, until: Date.now() + 10 * 60e3 });
-    return page(res, g ? 'You are signed in with Google. Go back to the Cradlewell app.' : 'Google sign-in did not work. Go back to the Cradlewell app and try again.');
+    if (!APP_LINK.test(ret ?? '')) return page(res, 'Google sign-in did not work. Go back to the Cradlewell app and try again.');
+    return redirect(res, `${ret}${ret.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticket)}`);
   }
   return redirect(res, `${publicUrl(req)}/#/auth/google/${ticket}`);
 }
+const b64 = (x) => Buffer.from(x).toString('base64url');
+const unb64 = (x) => { try { return Buffer.from(x ?? '', 'base64url').toString('utf8'); } catch { return ''; } };
 
 route('GET', '/api/app/google/start', noDb(async ({ req, res, query }) => {
   const nonce = query.get('nonce') ?? ''; const from = query.get('from') === 'app' ? 'app' : 'web';
+  const ret = from === 'app' ? query.get('ret') ?? '' : '';
   if (!/^[\w-]{16,64}$/.test(nonce)) throw fail(400, 'nonce is required.');
+  if (from === 'app' && !APP_LINK.test(ret)) throw fail(400, 'Please update the Cradlewell app and try again.');
   // Test servers only (CRADLEWELL_GOOGLE_TEST=1): pretend Google answered for test_email / test_name.
   if (process.env.CRADLEWELL_GOOGLE_TEST === '1' && query.get('test_email')) {
     const email = query.get('test_email').toLowerCase();
-    return googleDone(res, req, { sub: `test-${email}`, email, name: query.get('test_name') || 'Test User' }, from, nonce);
+    return googleDone(res, req, { sub: `test-${email}`, email, name: query.get('test_name') || 'Test User' }, from, nonce, ret);
   }
   if (!process.env.GOOGLE_CLIENT_ID) return page(res, 'Google sign-in is not set up yet. Please sign in with your email or mobile number.');
   redirect(res, `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: `${publicUrl(req)}/api/app/google/callback`,
-    response_type: 'id_token', response_mode: 'form_post', scope: 'openid email profile', nonce, state: `${from}.${nonce}`, prompt: 'select_account',
+    response_type: 'id_token', response_mode: 'form_post', scope: 'openid email profile', nonce, state: `${from}.${nonce}.${b64(ret)}`, prompt: 'select_account',
   })}`);
 }), { admin: false });
 
 route('POST', '/api/app/google/callback', noDb(async ({ req, res, body }) => {
-  const [from, nonce] = String(body.state ?? '').split('.');
+  const [from, nonce, ret] = String(body.state ?? '').split('.');
   const g = body.id_token && nonce ? await verifyGoogleIdToken(body.id_token, nonce) : null;
-  googleDone(res, req, g, from, nonce);
+  googleDone(res, req, g, from, nonce, unb64(ret));
 }), { admin: false });
 
-route('GET', '/api/app/google/result', noDb(async ({ query }) => {
-  const w = googleWaiting.get(query.get('nonce') ?? '');
-  if (!w || w.until < Date.now()) return { ticket: null };
-  googleWaiting.delete(query.get('nonce'));
-  return { ticket: w.ticket };
+// "Use my current location" on the address forms: turns the phone's position into an address.
+// Uses OpenStreetMap's free lookup (at most about 1 request a second; for a big launch use a paid
+// one such as Google Geocoding). Answers { street, area, pincode, text }.
+const placeCache = new Map();
+// The exact locality (e.g. "Electronics City Phase 1"), the street and the pincode from the map's answer.
+const placeParts = (a) => {
+  const area = a.suburb || a.neighbourhood || a.quarter || a.city_district || a.village || a.town || '';
+  return {
+    street: [a.house_number, a.road, a.neighbourhood !== area && a.neighbourhood].filter(Boolean).join(', '),
+    area,
+    pincode: /^\d{6}$/.test(a.postcode ?? '') ? a.postcode : '',
+  };
+};
+route('GET', '/api/app/geocode', noDb(async ({ query }) => {
+  const lat = Number(query.get('lat')), lng = Number(query.get('lng'));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw fail(400, 'That location is not valid.');
+  const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  if (placeCache.has(key)) return placeCache.get(key);
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`;
+  const r = await fetch(url, { headers: { 'User-Agent': 'Cradlewell app', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+  const data = r?.ok ? await r.json().catch(() => null) : null;
+  if (!data?.address) throw fail(502, 'Could not find the address for your location. Please type it in.');
+  const a = data.address;
+  const out = { ...placeParts(a), text: data.display_name ?? '' };
+  if (placeCache.size > 500) placeCache.clear();
+  placeCache.set(key, out);
+  return out;
 }), { admin: false });
+
 
 // Body: { ticket, nonce, mobile? }. A known Google account (or the same email) signs in straight away.
 // Someone new: answers { needsMobile, name, email } first; sent again with their mobile, the account is made.
-route('POST', '/api/app/google', async ({ body }) => {
+route('POST', '/api/app/google', async ({ req, body }) => {
+  rateLimit(clientIp(req), 'google', 30, 15 * 60e3);
   const g = readTicket(body.ticket);
   if (!g || g.nonce !== body.nonce) throw fail(401, 'Google sign-in expired. Please try again.');
-  const [[known]] = await db().query('SELECT id, name, google_sub FROM customers WHERE google_sub = ? OR (LOWER(email) = ? AND password_hash IS NOT NULL) ORDER BY google_sub IS NULL LIMIT 1', [g.sub, g.email]);
+  const [[known]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE google_sub = ? OR (LOWER(email) = ? AND password_hash IS NOT NULL) ORDER BY google_sub IS NULL LIMIT 1', [g.sub, g.email]);
   if (known) {
     if (!known.google_sub) await db().query('UPDATE customers SET google_sub = ? WHERE id = ?', [g.sub, known.id]);
-    return signedIn(known.id, known.name);
+    return signedIn(known.id, known.name, known.password_hash);
   }
   if (!body.mobile) return { needsMobile: true, name: g.name, email: g.email };
   const who = { name: cleanName(g.name), mobile: cleanMobile(body.mobile), email: g.email };
@@ -315,17 +492,24 @@ route('POST', '/api/app/google', async ({ body }) => {
 const CAL_API = 'https://api.cal.com/v2';
 const IST = 'Asia/Kolkata';
 
-async function calExpert(proId) {
-  const [[r]] = await db().query('SELECT id, name, cal_url FROM professionals WHERE id = ?', [proId]);
+// The expert's Cal.com event, or null when they use the app's own calendar.
+async function calEventOf(proId) {
+  const [[r]] = await db().query('SELECT id, name, cal_url FROM professionals WHERE id = ?', [String(proId ?? '')]);
   const m = r?.cal_url && /^https:\/\/(?:app\.)?cal\.com\/([^/?#]+)\/([^/?#]+)/i.exec(r.cal_url);
-  if (!m) throw fail(400, 'This expert has no Cal.com booking link.');
-  return { id: r.id, name: r.name, username: m[1], slug: m[2] };
+  return m ? { id: r.id, name: r.name, username: m[1], slug: m[2] } : null;
+}
+async function calExpert(proId) {
+  const pro = await calEventOf(proId);
+  if (!pro) throw fail(400, 'This expert has no Cal.com booking link.');
+  return pro;
 }
 
+// Test servers only (CRADLEWELL_MAIL_TEST=1): CRADLEWELL_CAL_TEST_URL points Cal.com calls at a local stand-in.
+const calApi = () => (process.env.CRADLEWELL_MAIL_TEST === '1' && process.env.CRADLEWELL_CAL_TEST_URL) || CAL_API;
 async function calFetch(path, { method = 'GET', body, version } = {}) {
   let r;
   try {
-    r = await fetch(`${CAL_API}${path}`, { method, headers: { 'cal-api-version': version, 'Content-Type': 'application/json' },
+    r = await fetch(`${calApi()}${path}`, { method, headers: { 'cal-api-version': version, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
   } catch { throw fail(502, 'Could not reach Cal.com. Check the internet connection and try again.'); }
   const data = await r.json().catch(() => ({}));
@@ -357,10 +541,32 @@ async function calAttendee(customerId) {
   return { name: me.name, timeZone: IST, language: 'en', ...(email && { email }), ...(phone && { phoneNumber: phone }) };
 }
 
+function calCancel(uid, reason) {
+  calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', body: { cancellationReason: reason } })
+    .catch((e) => console.log('Cal.com cancel failed:', e.message));
+}
+
 const calBookingOut = (b) => {
   const s = istParts(b.start); const e = istParts(b.end);
   return { uid: b.uid, date: s.date, start: s.time, end: e.time, status: b.status, location: typeof b.location === 'string' ? b.location : null };
 };
+
+// Books the expert's Cal.com time for a family. Called only from the pay action, after every rule passed,
+// so nothing unpaid is ever on the expert's calendar. Cal.com emails the customer and the expert.
+async function calBook(pro, customerId, date, time, title) {
+  const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', body: {
+    eventTypeSlug: pro.slug, username: pro.username, start: istToUtc(date, time),
+    attendee: await calAttendee(customerId),
+    metadata: { cradlewellCustomer: customerId, service: String(title).slice(0, 200) },
+  } });
+  return calBookingOut(Array.isArray(b) ? b[0] : b);
+}
+
+// Moves a Cal.com booking. Called only from the reschedule action, after the app's rules passed.
+async function calMove(uid, date, time) {
+  return calBookingOut(await calFetch(`/bookings/${encodeURIComponent(uid)}/reschedule`, { method: 'POST', version: '2026-02-25',
+    body: { start: istToUtc(date, time), reschedulingReason: 'Rescheduled in the Cradlewell app' } }));
+}
 
 route('GET', '/api/app/cal/slots', noDb(async ({ query }) => {
   await connect();
@@ -374,28 +580,9 @@ route('GET', '/api/app/cal/slots', noDb(async ({ query }) => {
   return { slots };
 }), { admin: false });
 
-route('POST', '/api/app/cal/book', async ({ req, body }) => {
-  await ownOnly(req, String(body.customer ?? ''));
-  const pro = await calExpert(body.pro);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? '') || !/^\d{2}:\d{2}$/.test(body.time ?? '')) throw fail(400, 'date and time are required.');
-  const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', body: {
-    eventTypeSlug: pro.slug, username: pro.username, start: istToUtc(body.date, body.time),
-    attendee: await calAttendee(body.customer),
-    metadata: { cradlewellCustomer: String(body.customer), ...(body.title && { service: String(body.title).slice(0, 200) }) },
-  } });
-  return calBookingOut(Array.isArray(b) ? b[0] : b);
-}, { admin: false });
-
-route('POST', '/api/app/cal/reschedule', async ({ body }) => {
-  if (!body.uid) throw fail(400, 'uid is required.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date ?? '') || !/^\d{2}:\d{2}$/.test(body.time ?? '')) throw fail(400, 'date and time are required.');
-  const b = await calFetch(`/bookings/${encodeURIComponent(body.uid)}/reschedule`, { method: 'POST', version: '2026-02-25',
-    body: { start: istToUtc(body.date, body.time), reschedulingReason: 'Rescheduled in the Cradlewell app' } });
-  return calBookingOut(b);
-}, { admin: false });
-
 // ===== Admin: login ============================================================================
-route('POST', '/api/admin/login', noDb(async ({ body, res }) => {
+route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
+  rateLimit(clientIp(req), 'admin', 10, 15 * 60e3, 'Too many sign-in tries. Please wait 15 minutes.');
   const emailOk = timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest((process.env.ADMIN_EMAIL ?? '').toLowerCase()));
   const passOk = timingSafeEqual(digest(body.password ?? ''), digest(process.env.ADMIN_PASSWORD));
   if (!process.env.ADMIN_EMAIL || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
@@ -767,6 +954,9 @@ function cleanPro(b, existing) {
     sortOrder: existing?.sortOrder, sample: existing?.sample ?? false,
   };
   if (!p.designation) throw fail(400, 'Designation is required.');
+  // Phone and email are required: the care team calls and messages nurses and experts (not shown to families).
+  if (!/^(\+?91)?[6-9]\d{9}$/.test(p.phone.replace(/[\s-]/g, ''))) throw fail(400, 'Enter a valid 10-digit mobile number.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) throw fail(400, 'Enter a valid email address.');
   if (p.photo && !/^assets\/[\w./-]+\.(jpe?g|png|webp)$/i.test(p.photo)) throw fail(400, 'Upload the photo again.');
   if (p.calUrl && !/^https:\/\/(app\.)?cal\.com\/\S+$/i.test(p.calUrl)) throw fail(400, 'Cal.com link must look like https://cal.com/name/30min');
   if (role === 'nurse') {
@@ -788,12 +978,15 @@ function cleanPro(b, existing) {
 route('POST', '/api/admin/pros', async ({ body }) => {
   const p = cleanPro(body);
   const prefix = p.role === 'nurse' ? 'CW-N-' : 'CW-E-';
-  const [[{ maxId }]] = await db().query('SELECT MAX(CAST(SUBSTRING(id, 6) AS UNSIGNED)) AS maxId FROM professionals WHERE id LIKE ?', [`${prefix}%`]);
-  p.id = `${prefix}${String((maxId ?? 0) + 1).padStart(3, '0')}`;
-  const [[{ maxSort }]] = await db().query('SELECT MAX(sort_order) AS maxSort FROM professionals');
-  p.sortOrder = (maxSort ?? 0) + 1;
-  await insertPro(db(), p);
-  await bumpVersion();
+  // In one transaction with the rows locked, so two people adding at the same moment get different IDs.
+  await tx(async (conn) => {
+    const [ids] = await conn.query('SELECT id, sort_order FROM professionals FOR UPDATE');
+    const maxId = Math.max(0, ...ids.filter((r) => r.id.startsWith(prefix)).map((r) => Number(r.id.slice(5)) || 0));
+    p.id = `${prefix}${String(maxId + 1).padStart(3, '0')}`;
+    p.sortOrder = Math.max(0, ...ids.map((r) => r.sort_order ?? 0)) + 1;
+    await insertPro(conn, p);
+    await bumpVersion(conn);
+  });
   await loadPros();
   return { id: p.id };
 });
@@ -803,6 +996,7 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   const existing = pros.find((x) => x.id === params.id);
   if (!existing) throw fail(404, 'Not found.');
   const p = cleanPro(body, existing);
+  await stillCovered(p);
   const row = proToRow(p);
   delete row.id;
   await db().query(`UPDATE professionals SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
@@ -811,8 +1005,27 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   return { id: params.id };
 });
 
+// A change to a nurse or expert must not leave booked families without them: refused while booked work
+// would no longer fit (inactive, a shift type taken away, a new weekly off on a booked day). The care team
+// marks them absent first, so backup nurses are found, or moves the sessions.
+async function stillCovered(p) {
+  const t = now();
+  if (p.role === 'nurse') {
+    const [shifts] = await db().query('SELECT date, shift_type FROM nurse_shifts WHERE nurse_id = ? AND date >= ? ORDER BY date', [p.id, t.date]);
+    const clash = shifts.find((s) => !p.active || !p.shiftTypes.includes(s.shift_type) || p.weeklyOff.includes(dow(s.date)));
+    if (clash) {
+      const why = !p.active ? 'inactive' : !p.shiftTypes.includes(clash.shift_type) ? `without ${clash.shift_type} shifts` : `off on ${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][dow(clash.date)]}`;
+      throw fail(409, `${p.name} is booked for a ${clash.shift_type} shift on ${clash.date}, so ${p.name} cannot be made ${why} yet. Mark ${p.name} absent on those days first, so backup nurses are sent.`);
+    }
+  } else if (!p.active) {
+    const [[{ n }]] = await db().query(`SELECT COUNT(*) AS n FROM sessions WHERE pro_id = ? AND mode = 'online' AND status = 'confirmed' AND (date > ? OR (date = ? AND start >= ?))`, [p.id, t.date, t.date, t.time]);
+    if (n) throw fail(409, `${p.name} still has ${n} upcoming session${n === 1 ? '' : 's'}. Reschedule them with the families first, then make the account inactive.`);
+  }
+}
+
 // Remove account: deletes the profile, photo, calendar and leave. Families' bookings stay as
-// history with the person's name saved on them. Refused while upcoming work is still assigned.
+// history with the person's name saved on them. Refused only while upcoming work is still assigned.
+// Answers { ok, noExpert: [service names now without any expert] } so the dashboard can warn.
 route('DELETE', '/api/admin/pros/:id', async ({ params }) => {
   const pros = await loadPros();
   const p = pros.find((x) => x.id === params.id);
@@ -825,12 +1038,9 @@ route('DELETE', '/api/admin/pros/:id', async ({ params }) => {
       ? `${p.name} still has ${shiftsLeft} upcoming shift${shiftsLeft === 1 ? '' : 's'}. Mark ${p.name} absent on those days and send backup nurses first, then remove the account.`
       : `${p.name} still has ${sessionsLeft} upcoming session${sessionsLeft === 1 ? '' : 's'}. Reschedule or cancel them with the families first, then remove the account.`);
   }
-  // Every service needs at least one active expert (e.g. the care coordinator for free consultations).
-  const only = (p.services ?? []).filter((sid) => !pros.some((x) => x.id !== p.id && x.active && x.role !== 'nurse' && x.services.includes(sid)));
-  if (only.length) {
-    const names = only.map((sid) => services.find((s) => s.id === sid)?.name ?? sid).join(', ');
-    throw fail(409, `${p.name} is the only expert for ${names}. Add another expert for ${only.length > 1 ? 'these services' : 'this service'} first, then remove the account.`);
-  }
+  // Services this person was the only expert for: families will see "No experts for this service yet".
+  const noExpert = (p.services ?? []).filter((sid) => !pros.some((x) => x.id !== p.id && x.active && x.role !== 'nurse' && x.services.includes(sid)))
+    .map((sid) => services.find((s) => s.id === sid)?.name ?? sid);
   await tx(async (conn) => {
     for (const table of ['bookings', 'sessions']) {
       await conn.query(`UPDATE ${table} SET data = JSON_SET(data, '$.proName', ?, '$.proDesignation', ?) WHERE pro_id = ?`, [p.name, p.designation, p.id]);
@@ -847,14 +1057,23 @@ route('DELETE', '/api/admin/pros/:id', async ({ params }) => {
   });
   if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(p.photo)) await unlink(p.photo).catch(() => {});
   await loadPros();
-  return { ok: true };
+  return { ok: true, noExpert };
 });
 
 route('POST', '/api/admin/pros/:id/leave', async ({ params, body }) => {
   const { from, to = from, reason, kind = 'leave' } = body;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(to ?? '') || to < from) throw fail(400, 'Choose valid dates.');
-  const [[p]] = await db().query('SELECT id FROM professionals WHERE id = ?', [params.id]);
+  if (from < now().date) throw fail(400, 'Leave cannot start in the past. Choose today or a later date.');
+  const [[p]] = await db().query('SELECT id, name, kind FROM professionals WHERE id = ?', [params.id]);
   if (!p) throw fail(404, 'Not found.');
+  // One leave at a time: an overlapping one (e.g. a double click) would double the messages to the nurse.
+  const [[same]] = await db().query('SELECT from_date, to_date FROM leaves WHERE pro_id = ? AND from_date <= ? AND to_date >= ? LIMIT 1', [params.id, to, from]);
+  if (same) throw fail(409, `${p.name} already has leave from ${same.from_date} to ${same.to_date}. Remove it first to change the dates.`);
+  // An expert's booked sessions are not covered automatically: they must be moved first.
+  if (p.kind !== 'nurse') {
+    const [[{ n }]] = await db().query(`SELECT COUNT(*) AS n FROM sessions WHERE pro_id = ? AND mode = 'online' AND status = 'confirmed' AND date BETWEEN ? AND ?`, [params.id, from, to]);
+    if (n) throw fail(409, `${p.name} has ${n} booked session${n === 1 ? '' : 's'} on these days. Reschedule ${n === 1 ? 'it' : 'them'} with the families first, then add the leave.`);
+  }
   await db().query('INSERT INTO leaves (pro_id, from_date, to_date, reason, kind) VALUES (?,?,?,?,?)',
     [params.id, from, to, String(reason || (kind === 'absence' ? 'Absent' : 'Leave')).slice(0, 120), kind === 'absence' ? 'absence' : 'leave']);
   const nurse = (await loadPros()).find((x) => x.id === params.id);
@@ -889,7 +1108,7 @@ route('POST', '/api/admin/upload', noDb(async ({ body }) => {
 // Nurses × days. Booked days are blocked automatically by the shifts table.
 route('GET', '/api/admin/board', async ({ query }) => {
   const t = now();
-  const from = query.get('from') || t.date;
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(query.get('from') ?? '') ? query.get('from') : t.date; // a bad date would loop forever
   const days = Math.min(42, Number(query.get('days')) || 14);
   const dates = datesBetween(from, addDays(from, days - 1));
   const L = await lookups();
@@ -918,7 +1137,7 @@ route('GET', '/api/admin/board', async ({ query }) => {
 // Experts × days × slots (the demo calendar; later read from Cal.com).
 route('GET', '/api/admin/experts/calendar', async ({ query }) => {
   const t = now();
-  const from = query.get('from') || t.date;
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(query.get('from') ?? '') ? query.get('from') : t.date; // a bad date would loop forever
   const dates = datesBetween(from, addDays(from, Math.min(14, Number(query.get('days')) || 7) - 1));
   const L = await lookups();
   const [sess] = await db().query(`SELECT * FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND date BETWEEN ? AND ?`, [dates[0], dates.at(-1)]);
@@ -1138,7 +1357,8 @@ route('POST', '/api/admin/replacements/:id/close', async ({ params }) => {
   const [[r]] = await db().query('SELECT customer_id FROM replacement_requests WHERE id = ?', [params.id]);
   if (!r) throw fail(404, 'Request not found.');
   const t = now();
-  await changeCustomer(r.customer_id, (data) => ({ db: { ...data,
+  await changeCustomer(r.customer_id, (data) => (data.replacementRequests.find((x) => x.id === params.id)?.status !== 'received'
+    ? { error: 'This request is already closed.' } : { db: { ...data,
     replacementRequests: data.replacementRequests.map((x) => (x.id === params.id ? { ...x, status: 'closed', resolvedAt: t.date } : x)),
     notifications: [{ id: `N-${data.counter + 1}-closed`, type: 'nurse_changed', title: 'Replacement request closed', body: 'Ananya S. spoke with you and your current nurse will continue.', date: t.date, time: t.time, link: '/bookings', read: false }, ...data.notifications],
     counter: data.counter + 1 } }));

@@ -6,7 +6,7 @@ import { eligibleServices, isEnquiryOnly, nurses, getNursingPackage, getPerson, 
 import { serviceDates, searchNurses, validateRange, earliestStart, nextAvailableStart, dateConflict } from '../src/lib/nursing.js';
 import {
   nursingRequest, nurseCtx, reserveNurse, confirmNursingBooking, confirmConsultBooking, expertCtx, displayStatus, releaseReservation, canReschedule, rescheduleSession,
-  nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver,
+  nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver, currentNotifications, readNotifications,
 } from '../src/lib/bookings.js';
 import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
@@ -245,6 +245,49 @@ describe('nursing care: extend and replace', () => {
     const out = requestReplacement(db, 'CW-B-9', { reason: 'Punctuality or attendance', when: 'asap' }, NOW);
     expect(pendingReplacement(out.db, 'CW-B-9').nurseId).toBe('CW-N-001');
     expect(out.db.notifications[0].title).toBe('Replacement request received');
+  });
+});
+
+describe('cases the app must refuse', () => {
+  const base = buildSeed('new');
+  const plan = { id: 'CW-B-9', type: 'nursing', proId: 'CW-N-001', status: 'confirmed', dates: ['2026-12-07', '2026-12-08', '2026-12-09'] };
+  const db = { ...base, bookings: [plan] };
+  const ask = (data, d = db) => requestReplacement(d, 'CW-B-9', { reason: 'Other', ...data }, NOW);
+  it('replacement: a typed date must be from tomorrow and before care ends', () => {
+    expect(ask({ when: 'date', date: '2026-12-03' }).error).toContain('tomorrow');
+    expect(ask({ when: 'date', date: '2026-12-10' }).error).toContain('when this care ends');
+    expect(ask({ when: 'date', date: '2026-12-08' }).error).toBe(undefined);
+  });
+  it('replacement: only one open request per plan, and not for a cancelled plan', () => {
+    const first = ask({ when: 'asap' });
+    expect(ask({ when: 'asap' }, first.db).error).toContain('still being arranged');
+    expect(ask({ when: 'asap' }, { ...base, bookings: [{ ...plan, status: 'cancelled' }] }).error).toContain('not found');
+  });
+  it('reschedule: not after the package ends (same rule as booking)', () => {
+    const seed = buildSeed('existing');
+    const s = seed.sessions.find((x) => x.id === 'CW-S-1008');
+    const d = { ...seed, bookings: seed.bookings.map((b) => (b.id === s.bookingId ? { ...b, validUntil: '2026-12-08' } : b)) };
+    const slot = nextAvailableSlot(getPerson(s.proId), 45, expertCtx(d, NOW), '2026-12-09');
+    expect(rescheduleSession(d, s.id, slot.date, slot.time, NOW).error).toContain('package ends');
+  });
+  it('paying checks the care dates again: a shift that started today is refused', () => {
+    const nursing = { packageId: 'trial-3', start: '2026-12-03', end: '2026-12-05', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
+    expect(confirmNursingBooking(base, { nurseId: 'CW-N-001', nursing }, { now: NOW, nowMs: T0, method: 'UPI' }).error).toContain('already started');
+  });
+});
+
+describe('notifications', () => {
+  const list = [
+    { id: 'a', date: '2026-12-03', time: '09:00', read: false },
+    { id: 'b', date: '2026-11-30', time: '16:00', read: false }, // 3 days minus 8 minutes ago
+    { id: 'c', date: '2026-11-30', time: '15:00', read: false }, // older than 3 days
+  ];
+  it('shows only the last 3 days', () => expect(currentNotifications(list, NOW).map((n) => n.id)).toEqual(['a', 'b']));
+  it('a read notification goes one day after it was read', () => {
+    const read = readNotifications(list, ['a'], NOW);
+    expect(read.find((n) => n.id === 'a').read).toBe(true);
+    expect(currentNotifications(read, { date: '2026-12-04', time: '15:51' }).map((n) => n.id)).toEqual(['a']);
+    expect(currentNotifications(read, { date: '2026-12-04', time: '15:52' }).map((n) => n.id)).toEqual([]);
   });
 });
 

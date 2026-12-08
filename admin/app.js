@@ -446,16 +446,19 @@ function HBars({ data }) {
 const CELL_LABEL = { free: 'Free', off: 'Weekly off', leave: 'Leave', absent: 'Absent', inactive: 'Inactive', booked: 'Booked', cover: 'Backup', needs_cover: 'Needs cover' };
 
 function NurseBoard() {
-  const [from, setFrom] = useState('2026-12-03');
-  const state = useData(`/admin/board?from=${from}&days=14`);
+  // Opens on today (the server's date); null means "today", so the board follows the real date.
+  const [picked, setFrom] = useState(null);
+  const today = useToday();
+  const from = picked ?? today ?? '';
+  const state = useData(`/admin/board?days=14${picked ? `&from=${picked}` : ''}`);
   const [cell, setCell] = useState(null);
   const d = state.data;
   return html`
     <div class="toolbar">
-      <button class="icon-btn" aria-label="Previous 2 weeks" onClick=${() => setFrom(addDays(from, -14))}><${Icon} name="chevron-left" size=${16} /></button>
-      <button class="btn sm" onClick=${() => setFrom('2026-12-03')}>Today</button>
-      <button class="icon-btn" aria-label="Next 2 weeks" onClick=${() => setFrom(addDays(from, 14))}><${Icon} name="chevron-right" size=${16} /></button>
-      <span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 13), 'short')}</span>
+      <button class="icon-btn" aria-label="Previous 2 weeks" disabled=${!from} onClick=${() => setFrom(addDays(from, -14))}><${Icon} name="chevron-left" size=${16} /></button>
+      <button class="btn sm" onClick=${() => setFrom(null)}>Today</button>
+      <button class="icon-btn" aria-label="Next 2 weeks" disabled=${!from} onClick=${() => setFrom(addDays(from, 14))}><${Icon} name="chevron-right" size=${16} /></button>
+      ${from && html`<span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 13), 'short')}</span>`}
       <div class="board-legend" style="margin-left:auto">
         <span><i style="background:#fff;border:1px dashed #D5D9E3"></i>Free</span><span><i style="background:var(--lavender)"></i>Booked</span>
         <span><i style="background:var(--teal-bg)"></i>Backup</span><span><i style="background:var(--bad)"></i>Needs cover</span>
@@ -482,14 +485,20 @@ function DayPanel({ cell: { nurse, date, c }, onClose }) {
   const [to, setTo] = useState(date);
   const [reason, setReason] = useState('');
   const [cover, setCover] = useState(null);
+  const [busy, setBusy] = useState(false); // one click only: a second would mark the absence (and message the nurse) twice
   const markAbsent = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       const out = await api(`/admin/pros/${nurse.id}/leave`, { method: 'POST', body: { from: date, to, reason: reason || 'Absent', kind: 'absence' } });
       refreshAll();
       if (out.cover.length) setCover(out.cover); else { toast(`${nurse.name} marked absent. No bookings affected. A WhatsApp message for ${nurse.name} is ready in Messages.`); onClose(); }
-    } catch (e) { toast(e.message); }
+    } catch (e) { toast(e.message); } finally { setBusy(false); }
   };
-  const remove = async () => { if (await act(() => api(`/admin/leaves/${c.leaveId}`, { method: 'DELETE' }), 'Removed. The nurse is available again.')) onClose(); };
+  const remove = async () => {
+    if (!confirm(`Remove this ${c.status === 'absent' ? 'absence' : 'leave'}? ${nurse.name} will show as working on these days again.`)) return;
+    if (await act(() => api(`/admin/leaves/${c.leaveId}`, { method: 'DELETE' }), 'Removed. The nurse is available again.')) onClose();
+  };
   return html`<${Modal} title=${`${nurse.name} · ${fmtDate(date, 'long')}`} onClose=${onClose}>
     ${cover ? html`<div class="alert" style="margin-bottom:8px"><${Icon} name="triangle-alert" /><div>${nurse.name} had ${cover.length} booking${cover.length > 1 ? 's' : ''} on these days. Send a backup nurse:</div></div>
       ${cover.map((x) => html`<${CoverItem} item=${x} key=${x.bookingId} />`)}`
@@ -506,7 +515,7 @@ function DayPanel({ cell: { nurse, date, c }, onClose }) {
           <label class="f">To<input class="input" type="date" min=${date} value=${to} onInput=${(e) => setTo(e.target.value || date)} /></label>
           <label class="f full">Reason<input class="input" placeholder="e.g. Unwell, family emergency" value=${reason} onInput=${(e) => setReason(e.target.value)} /></label>
         </div>
-        <button class="btn primary" style="margin-top:12px" onClick=${markAbsent}><${Icon} name="user-x" size=${16} />Mark absent and find backup</button>
+        <button class="btn primary" style="margin-top:12px" disabled=${busy} onClick=${markAbsent}><${Icon} name="user-x" size=${16} />${busy ? 'Saving…' : 'Mark absent and find backup'}</button>
       </fieldset>`}
     </div>`}
   <//>`;
@@ -515,17 +524,19 @@ function DayPanel({ cell: { nurse, date, c }, onClose }) {
 // =================================================================================================
 // Expert calendar (demo calendar now; Cal.com later)
 function ExpertCalendar() {
-  const [from, setFrom] = useState('2026-12-03');
-  const state = useData(`/admin/experts/calendar?from=${from}&days=7`);
+  const [picked, setFrom] = useState(null); // null: today
+  const today = useToday();
+  const from = picked ?? today ?? '';
+  const state = useData(`/admin/experts/calendar?days=7${picked ? `&from=${picked}` : ''}`);
   const [edit, setEdit] = useState(null);
   const pros = useData('/admin/pros');
   const d = state.data;
   return html`
     <div class="toolbar">
-      <button class="icon-btn" aria-label="Previous week" onClick=${() => setFrom(addDays(from, -7))}><${Icon} name="chevron-left" size=${16} /></button>
-      <button class="btn sm" onClick=${() => setFrom('2026-12-03')}>Today</button>
-      <button class="icon-btn" aria-label="Next week" onClick=${() => setFrom(addDays(from, 7))}><${Icon} name="chevron-right" size=${16} /></button>
-      <span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 6), 'short')}</span>
+      <button class="icon-btn" aria-label="Previous week" disabled=${!from} onClick=${() => setFrom(addDays(from, -7))}><${Icon} name="chevron-left" size=${16} /></button>
+      <button class="btn sm" onClick=${() => setFrom(null)}>Today</button>
+      <button class="icon-btn" aria-label="Next week" disabled=${!from} onClick=${() => setFrom(addDays(from, 7))}><${Icon} name="chevron-right" size=${16} /></button>
+      ${from && html`<span class="strong">${fmtDate(from, 'short')} – ${fmtDate(addDays(from, 6), 'short')}</span>`}
       <div class="board-legend" style="margin-left:auto"><span><i style="background:var(--primary)"></i>Booked</span><span><i style="background:#fff;border:1px solid #D5D9E3"></i>Open slot</span><span><i style="background:var(--warn-bg)"></i>Leave</span></div>
     </div>
     <div class="alert info" style="margin-bottom:14px"><${Icon} name="info" /><div>Demo calendar: each expert's working days and slot times are set here. Add their Cal.com link now; when Cal.com sync is switched on, availability will come from Cal.com instead.</div></div>
@@ -666,6 +677,8 @@ function ProForm({ pro, leaves, onClose }) {
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0],
     services: pro.services ?? [], workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
+  // An expert with a Cal.com link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
+  const liveCal = !nurse && /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim());
   const [svcs, setSvcs] = useState([]);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -687,6 +700,7 @@ function ProForm({ pro, leaves, onClose }) {
   };
 
   const save = async () => {
+    if (!f.phone.trim() || !f.email.trim()) { setErr('Phone and email are required.'); return; }
     setBusy(true); setErr(null);
     try {
       const body = { ...f, experience: Number(f.experience) || 0 };
@@ -708,11 +722,13 @@ function ProForm({ pro, leaves, onClose }) {
     <fieldset><legend>Details</legend><div class="fgrid">
       <label class="f">Full name<input class="input" value=${f.name} onInput=${set('name')} placeholder="e.g. Rekha T." /></label>
       ${!nurse && html`<label class="f">Role<select class="input" value=${f.role} onChange=${set('role')}><option value="consultant">Expert / consultant</option><option value="coordinator">Care coordinator</option></select></label>`}
-      <label class="f">Designation<input class="input" value=${f.designation} onInput=${set('designation')} placeholder=${nurse ? 'Newborn Nurse' : 'e.g. Lactation Consultant'} /></label>
+      ${nurse
+        ? html`<label class="f">Nurse ID<input class="input" value=${pro.id ?? ''} readonly placeholder="Given when you add the nurse" /></label>`
+        : html`<label class="f">Designation<input class="input" value=${f.designation} onInput=${set('designation')} placeholder="e.g. Lactation Consultant" /></label>`}
       <label class="f">Qualification<input class="input" value=${f.qualification} onInput=${set('qualification')} placeholder="e.g. GNM Nursing, IBCLC" /></label>
       <label class="f">Experience (years)<input class="input" type="number" min="0" max="60" value=${f.experience} onInput=${set('experience')} /></label>
-      <label class="f">Phone<input class="input" type="tel" value=${f.phone} onInput=${set('phone')} placeholder="Not shown to families" /></label>
-      <label class="f">Email<input class="input" type="email" value=${f.email} onInput=${set('email')} placeholder="Not shown to families" /></label>
+      <label class="f"><span>Phone <span class="req">*</span></span><input class="input" type="tel" required inputmode="tel" value=${f.phone} onInput=${set('phone')} placeholder="10-digit mobile, not shown to families" /></label>
+      <label class="f"><span>Email <span class="req">*</span></span><input class="input" type="email" required value=${f.email} onInput=${set('email')} placeholder="Not shown to families" /></label>
       <label class="f full">Languages <span class="hint">comma separated</span><input class="input" value=${f.languages} onInput=${set('languages')} /></label>
       <label class="f full">Specialisations <span class="hint">comma separated</span><input class="input" value=${f.specialisations} onInput=${set('specialisations')} /></label>
       <label class="f">Education<input class="input" value=${f.education} onInput=${set('education')} /></label>
@@ -732,18 +748,20 @@ function ProForm({ pro, leaves, onClose }) {
     </div></fieldset>`
     : html`<fieldset><legend>Services</legend><div class="checks">
         ${svcs.map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div></fieldset>
-      <fieldset><legend>Availability (demo calendar)</legend><div class="stack">
+      ${!liveCal && html`<fieldset><legend>Availability (demo calendar)</legend><div class="stack">
         <div><div class="f" style="margin-bottom:6px">Working days</div><div class="checks">
           ${DAYS.map((name, i) => html`<label class=${`check ${f.workDays.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.workDays.includes(i)} onChange=${() => toggle('workDays', i)} />${name}</label>`)}</div></div>
         <label class="f">Slot start times <span class="hint">24-hour, comma separated, e.g. 09:00, 11:30, 16:00</span><input class="input" value=${f.slots} onInput=${set('slots')} /></label>
-      </div></fieldset>`}
+      </div></fieldset>`}`}
 
     <fieldset><legend>Cal.com</legend>
       <label class="f">Booking link <span class="hint">optional for now, e.g. https://cal.com/meera/consultation</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/…" /></label>
-      <p class="hint" style="margin:6px 0 0">Saved for later. Until Cal.com sync is switched on, the ${nurse ? 'availability board' : 'demo calendar above'} is used and booked dates are blocked automatically.</p>
+      <p class="hint" style="margin:6px 0 0">${liveCal
+        ? 'Families book from this Cal.com calendar: its free times, days off and leave are used, so the demo calendar and leave here are not needed.'
+        : `Saved for later. Until Cal.com sync is switched on, the ${nurse ? 'availability board' : 'demo calendar above'} is used and booked dates are blocked automatically.`}</p>
     </fieldset>
 
-    ${!isNew && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}
+    ${!isNew && !liveCal && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}
     ${!isNew && html`<${RemoveAccount} pro=${pro} onDone=${onClose} />`}
   <//>`;
 }
@@ -754,7 +772,11 @@ function RemoveAccount({ pro, onDone }) {
   const [busy, setBusy] = useState(false);
   const remove = async () => {
     setBusy(true); setErr(null);
-    try { await api(`/admin/pros/${pro.id}`, { method: 'DELETE' }); toast(`${pro.name}'s account was removed.`); refreshAll(); onDone(); }
+    try {
+      const out = await api(`/admin/pros/${pro.id}`, { method: 'DELETE' });
+      toast(`${pro.name}'s account was removed.${out.noExpert?.length ? ` No expert now offers ${out.noExpert.join(', ')}: add one so families can book it.` : ''}`);
+      refreshAll(); onDone();
+    }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   return html`<fieldset class="danger-zone"><legend>Remove account</legend>
@@ -768,26 +790,35 @@ function RemoveAccount({ pro, onDone }) {
 }
 
 function LeaveEditor({ pro, leaves }) {
+  const today = useToday(); // leave cannot start in the past
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
   const [kind, setKind] = useState('leave');
+  const [busy, setBusy] = useState(false); // one click only
   const add = async () => {
+    if (busy) return;
+    setBusy(true);
     if (await act(() => api(`/admin/pros/${pro.id}/leave`, { method: 'POST', body: { from, to: to || from, reason, kind } }), 'Added. Those days are blocked in the app.')) { setFrom(''); setTo(''); setReason(''); }
+    setBusy(false);
+  };
+  const removeLeave = (l) => {
+    if (!confirm(`Remove this ${l.kind === 'absence' ? 'absence' : 'leave'} (${l.from === l.to ? fmtDate(l.from) : `${fmtDate(l.from)} – ${fmtDate(l.to)}`})?`)) return;
+    act(() => api(`/admin/leaves/${l.id}`, { method: 'DELETE' }), 'Removed.');
   };
   return html`<fieldset><legend>Leave and absence</legend>
     ${leaves.length > 0 && html`<ul class="leave-list">${leaves.map((l) => html`<li>
       <span class=${`chip ${l.kind === 'absence' ? 'bad' : 'warn'}`}>${l.kind === 'absence' ? 'Absent' : 'Leave'}</span>
       <span class="grow">${l.from === l.to ? fmtDate(l.from) : `${fmtDate(l.from)} – ${fmtDate(l.to)}`} <span class="muted">· ${l.reason}</span></span>
-      <button class="icon-btn" aria-label="Remove" onClick=${() => act(() => api(`/admin/leaves/${l.id}`, { method: 'DELETE' }), 'Removed.')}><${Icon} name="trash-2" size=${15} /></button>
+      <button class="icon-btn" aria-label="Remove" onClick=${() => removeLeave(l)}><${Icon} name="trash-2" size=${15} /></button>
     </li>`)}</ul>`}
     <div class="fgrid">
-      <label class="f">From<input class="input" type="date" value=${from} onInput=${(e) => setFrom(e.target.value)} /></label>
+      <label class="f">From<input class="input" type="date" min=${today} value=${from} onInput=${(e) => setFrom(e.target.value)} /></label>
       <label class="f">To<input class="input" type="date" min=${from} value=${to} onInput=${(e) => setTo(e.target.value)} /></label>
       <label class="f">Type<select class="input" value=${kind} onChange=${(e) => setKind(e.target.value)}><option value="leave">Planned leave</option><option value="absence">Absent (unplanned)</option></select></label>
       <label class="f">Reason<input class="input" value=${reason} onInput=${(e) => setReason(e.target.value)} placeholder="Optional" /></label>
     </div>
-    <button class="btn" style="margin-top:10px" disabled=${!from} onClick=${add}><${Icon} name="calendar-x" size=${16} />Add leave</button>
+    <button class="btn" style="margin-top:10px" disabled=${!from || busy} onClick=${add}><${Icon} name="calendar-x" size=${16} />Add leave</button>
     ${pro.role === 'nurse' && html`<p class="hint" style="margin:8px 0 0">If the nurse is booked on these days, they appear under Action needed so you can send a backup nurse.</p>`}
   </fieldset>`;
 }

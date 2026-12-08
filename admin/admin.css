@@ -246,3 +246,5 @@ tr.picked td { background: var(--lavender); }
 .pkg-row > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pkg-row .bar { height: 10px; border-radius: 5px; background: var(--grey-bg); }
 .pkg-row .bar div { height: 100%; border-radius: 5px; }
+.req { color: #D14343; font-weight: 600; }
+.input[readonly] { background: #F3F4F8; color: #5B6070; cursor: default; }

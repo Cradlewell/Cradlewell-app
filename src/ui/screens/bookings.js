@@ -8,7 +8,7 @@ import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes 
 import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, yogaToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
-import { useCalSlots, calDayStatus, rescheduleOnCal } from '../cal.js';
+import { useCalSlots, calDayStatus } from '../cal.js';
 
 // The selected tab and filter are kept while moving around the app.
 let bookingsTab = 'upcoming';
@@ -183,9 +183,13 @@ function PackageCard({ booking }) {
   </article>`;
 }
 
-// The expert who gives a booking's sessions of a service: the one already booked for it, else the first who offers it.
-const usualExpert = (db, booking, serviceId) =>
-  getPerson(db.sessions.find((s) => s.bookingId === booking.id && s.serviceId === serviceId && s.status !== 'cancelled')?.proId) ?? expertsForService(serviceId)[0];
+// The expert who gives a booking's sessions of a service: the one already booked for it if they still offer it
+// (they may have left or been made inactive), else the first who offers it. None: null.
+const usualExpert = (db, booking, serviceId) => {
+  const experts = expertsForService(serviceId);
+  const before = db.sessions.find((s) => s.bookingId === booking.id && s.serviceId === serviceId && s.status !== 'cancelled')?.proId;
+  return experts.find((p) => p.id === before) ?? experts[0] ?? null;
+};
 
 // "Schedule your consultation" cards: one per included service the customer still has to book (Home and My Bookings).
 // Everything the family still has to schedule: included consultations, then yoga classes (choose a time or swap).
@@ -233,20 +237,24 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
   const [date, setDate] = useState(null);
   const [time, setTime] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
   const top = html`<${TopBar} title="Schedule session" back="/bookings" />`;
   if (!booking || !item || !service) return html`<div>${top}<div class="page"><${Empty} title="Nothing to schedule." /></div></div>`;
   if (!bookedBySelf(item)) return html`<div>${top}<div class="page"><${Empty} title="Yoga classes are arranged by our care team." body="We will call you with the class times." /></div></div>`;
   if (item.scheduled >= item.sessions) return html`<div>${top}<div class="page"><${Empty} title=${`All ${service.name} sessions are scheduled.`} /></div></div>`;
   const waiting = waitingOn(db, booking, serviceId, now);
   if (waiting) return html`<div>${top}<div class="page"><${Empty} title=${`Your next ${itemName(item)} opens after your session on ${fmtDate(waiting.date)}.`} body="Sessions in your package are booked one at a time." /></div></div>`;
-  const pro = getPerson(proId);
+  const pro = experts.find((p) => p.id === proId) ?? experts[0];
+  if (!pro) return html`<div>${top}<div class="page"><${Empty} title=${`No ${service.name} expert is available right now.`} body="Our care team will call you to arrange this session." /></div></div>`;
   const duration = sessionMinutes(serviceId);
   const ctx = expertCtx(db, now);
   const last = booking.validUntil;
   const statusOf = (d) => (last && d > last ? 'off' : dayStatus(pro, d, duration, ctx));
   const slots = date ? daySlots(pro, date, duration, ctx) : [];
-  const confirm = () => {
-    const out = scheduleSession({ bookingId, serviceId, proId, date, start: time });
+  const confirm = async () => {
+    setBusy(true);
+    const out = await scheduleSession({ bookingId, serviceId, proId: pro.id, date, start: time });
+    setBusy(false);
     if (out.error) { setError(out.error); return; }
     const ids = [...(done && done !== '-' ? done.split(',') : []), out.session.id];
     const next = done ? nextSwapSession(out.db, out.db.bookings.find((b) => b.id === bookingId), now) : null;
@@ -262,7 +270,7 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
       </div>
       ${experts.length > 1 && html`<div class="section-title">Choose your expert</div>
         <div class="expert-pick" role="radiogroup" aria-label="Expert">
-          ${experts.map((p) => html`<button role="radio" aria-checked=${p.id === proId} class=${p.id === proId ? 'active' : ''} onClick=${() => { setProId(p.id); setDate(null); setTime(null); setError(null); }}>
+          ${experts.map((p) => html`<button role="radio" aria-checked=${p.id === pro.id} class=${p.id === pro.id ? 'active' : ''} onClick=${() => { setProId(p.id); setDate(null); setTime(null); setError(null); }}>
             <${Avatar} person=${p} size=${40} /><span><span class="strong">${p.name}</span><span class="small muted">${p.designation}</span></span>
           </button>`)}
         </div>`}
@@ -279,7 +287,7 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
       ${!date && html`<p class="muted small">Pick a date to see ${pro.name.split(' ')[0]}'s free times.</p>`}
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
       <div class="sticky-cta">
-        <button class="btn primary block" disabled=${!date || !time} onClick=${confirm}>${date && time ? `Confirm ${fmtDate(date, 'short')} · ${fmtTime(time)}` : 'Confirm time'}</button>
+        <button class="btn primary block" disabled=${!date || !time || busy} onClick=${confirm}>${date && time ? `Confirm ${fmtDate(date, 'short')} · ${fmtTime(time)}` : 'Confirm time'}</button>
       </div>
     </div>
   </div>`;
@@ -297,6 +305,7 @@ export function Reschedule({ id }) {
   if (!s) return html`<div><${TopBar} title="Reschedule" back="/bookings" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
   const pro = getPerson(s.proId);
   const duration = toMin(s.end) - toMin(s.start);
+  const lastDay = db.bookings.find((b) => b.id === s.bookingId)?.validUntil; // a package session cannot move past the package's end
   // Availability ignores this session itself, so its current slot can be chosen by others but not kept.
   const ctx = { ...expertCtx(db, now), sessions: db.sessions.filter((x) => x.id !== s.id) };
   const allowed = canReschedule(s, now);
@@ -306,14 +315,11 @@ export function Reschedule({ id }) {
     if (out.error) { setError(out.error); return; }
     replace(`/appointment/${s.id}/rescheduled`);
   };
+  // Cal.com sessions: the server checks the app's rules first and only then moves the booking on Cal.com.
   const confirm = () => {
     setError(null);
-    if (!cal) { done(reschedule(s.id, date, time)); return; }
-    if (date === s.date && time === s.start) { setError('Choose a different date or time.'); return; }
     setBusy(true);
-    rescheduleOnCal({ uid: s.calUid, date, time })
-      .then((moved) => { setBusy(false); done(reschedule(s.id, moved.date, moved.start, moved)); })
-      .catch((e) => { setBusy(false); setError(`Could not move this session. ${e.message}`); });
+    reschedule(s.id, date, time).then((out) => { setBusy(false); done(out); });
   };
 
   return html`<div>
@@ -328,7 +334,7 @@ export function Reschedule({ id }) {
         : html`
           <div class="section-title">Choose a new date</div>
           <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }}
-            statusOf=${(d) => (cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, duration, ctx))} />
+            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, duration, ctx))} />
           ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
           ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
           ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>

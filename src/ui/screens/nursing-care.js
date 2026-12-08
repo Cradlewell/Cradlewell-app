@@ -156,6 +156,7 @@ export function ReplaceNurse({ id }) {
   const [date, setDate] = useState('');
   const [done, setDone] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
   const plan = db.bookings.find((b) => b.id === id);
   if (!plan) return html`<div><${TopBar} title="Replace nurse" back="/bookings" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
   const s = careSummary(db, plan, now);
@@ -176,8 +177,10 @@ export function ReplaceNurse({ id }) {
     </div>`;
   }
 
-  const submit = () => {
-    const out = requestReplacement(id, { reason, details, when, date });
+  const submit = async () => {
+    setBusy(true);
+    const out = await requestReplacement(id, { reason, details, when, date });
+    setBusy(false);
     if (out.error) setError(out.error); else setDone(out.request);
   };
 
@@ -217,7 +220,7 @@ export function ReplaceNurse({ id }) {
         <div><div class="strong small">Your request is handled discreetly.</div><div class="small muted">Our care team will review your concerns and arrange a suitable replacement.</div></div>
       </div>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <button class="btn dark block" disabled=${!reason || (when === 'date' && !date)} onClick=${submit}>Submit request</button>
+      <button class="btn dark block" disabled=${!reason || (when === 'date' && !date) || busy} onClick=${submit}>Submit request</button>
     </div>
   </div>`;
 }

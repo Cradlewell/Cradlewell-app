@@ -203,6 +203,7 @@ async function open() {
   if (!hasAuth.n) {
     await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password', ADD COLUMN google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google'");
   }
+  await oneAccountPerContact(p);
   await retireSampleExperts(p);
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
   if (n === 0) {
@@ -213,16 +214,39 @@ async function open() {
   return pool;
 }
 
+// One account per mobile number and per email, kept by the database itself (two sign-ups at the same moment
+// cannot both pass). Empty values become NULL, which never clash. Existing duplicates are left alone with a warning.
+async function oneAccountPerContact(p) {
+  for (const col of ['mobile', 'email']) {
+    const key = `one_account_per_${col}`;
+    const [[has]] = await p.query('SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?', [config.database, 'customers', key]);
+    if (has.n) continue;
+    await p.query(`UPDATE customers SET ${col} = NULL WHERE ${col} = ''`);
+    const [dups] = await p.query(`SELECT LOWER(${col}) AS v FROM customers WHERE ${col} IS NOT NULL GROUP BY LOWER(${col}) HAVING COUNT(*) > 1`);
+    if (dups.length) { console.log(`Warning: ${dups.length} ${col} value(s) are used by more than one customer; fix them, then restart to add ${key}.`); continue; }
+    await p.query(`ALTER TABLE customers ADD UNIQUE KEY ${key} (${col})`);
+  }
+}
+
 // Once per database: the team now has 5 experts. The built-in sample physiotherapist, childbirth educator
 // and paediatrician are removed (their names stay on old bookings) and the sample lactation consultant
-// takes over childbirth education and labour preparation. People added in the dashboard are not touched.
+// takes over childbirth education. People added in the dashboard are not touched.
 async function retireSampleExperts(p) {
   // Childbirth education is offered only inside packages, so the lactation consultant keeps her own title.
   const meera = professionals.find((x) => x.id === 'CW-E-002');
   await p.query(`UPDATE professionals SET designation = ?, about = ? WHERE id = 'CW-E-002' AND sample = 1 AND designation = 'Lactation Consultant & Childbirth Educator'`, [meera.designation, meera.about]);
-  // Labour preparation became its own service: whoever teaches childbirth education also offers it.
-  const [lp] = await p.query(`UPDATE professionals SET services = JSON_ARRAY_APPEND(services, '$', 'labour-prep') WHERE kind = 'expert' AND JSON_CONTAINS(services, '"birth-prep"') AND NOT JSON_CONTAINS(services, '"labour-prep"')`);
-  if (lp.affectedRows) await bumpVersion(p);
+  // Once per database: labour preparation moves from the lactation consultant (Meera) to the yoga instructor (Neha).
+  // Sessions already booked keep their expert. Later changes in the dashboard are not undone.
+  const [[moved]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'labour-prep-yoga'`);
+  if (!moved.n) {
+    await p.query(`UPDATE professionals SET services = JSON_REMOVE(services, JSON_UNQUOTE(JSON_SEARCH(services, 'one', 'labour-prep'))), specialisations = JSON_REMOVE(specialisations, JSON_UNQUOTE(JSON_SEARCH(specialisations, 'one', 'Labour preparation')))
+      WHERE id = 'CW-E-002' AND JSON_CONTAINS(services, '"labour-prep"') AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NOT NULL`);
+    await p.query(`UPDATE professionals SET services = JSON_REMOVE(services, JSON_UNQUOTE(JSON_SEARCH(services, 'one', 'labour-prep'))) WHERE id = 'CW-E-002' AND JSON_CONTAINS(services, '"labour-prep"')`);
+    await p.query(`UPDATE professionals SET services = JSON_ARRAY_APPEND(services, '$', 'labour-prep') WHERE id = 'CW-E-004' AND NOT JSON_CONTAINS(services, '"labour-prep"')`);
+    await p.query(`UPDATE professionals SET specialisations = JSON_ARRAY_INSERT(specialisations, '$[2]', 'Labour preparation') WHERE id = 'CW-E-004' AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NULL`);
+    await p.query(`INSERT INTO meta (k, v) VALUES ('labour-prep-yoga', 1)`);
+    await bumpVersion(p);
+  }
   const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'team-5-experts'`);
   if (done.n) return;
   const [old] = await p.query(`SELECT id, name, designation FROM professionals WHERE sample = 1 AND id IN ('CW-E-005', 'CW-E-008', 'CW-E-009')`);

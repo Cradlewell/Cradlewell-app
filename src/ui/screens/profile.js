@@ -1,11 +1,10 @@
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, StatusChip } from '../components.js';
+import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
 import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange } from '../../lib/dates.js';
 import { SUPPORT, DEMO_MODE, RESCHEDULE_CUTOFF_MIN } from '../../config.js';
-import { AREAS } from './nursing.js';
 import { Logo } from './home.js';
 
 // Profile pages. Care Journey, Appointment History and Help keep their pages (linked from elsewhere) but have no row.
@@ -37,12 +36,19 @@ const Row = ({ id }) => {
 };
 
 export function Profile() {
-  const { db, now, fixedClock, logout, resetDemo, setClock, shiftClock, toast, session } = useStore();
+  const { db, now, fixedClock, logout, resetDemo, loadDemo, deleteDemo, setClock, shiftClock, toast, session, demo } = useStore();
   const c = db.customer;
-  const reset = (persona) => {
-    if (!confirm(persona === 'new' ? 'Remove all sessions and bookings?' : 'Replace your data with sample bookings?')) return;
-    resetDemo(persona);
-    toast('Demo data reset.');
+  // Offline demo: replaces the data on this phone. Signed in: sample bookings on this phone only (see store.js).
+  const load = async () => {
+    if (!confirm(session ? 'Show sample bookings on this phone? Your account and its bookings are not changed.' : 'Replace your data with sample bookings?')) return;
+    if (session) await loadDemo(); else resetDemo('existing');
+    toast('Demo loaded.');
+    navigate('/home');
+  };
+  const remove = () => {
+    if (!confirm(session ? 'Delete the demo and go back to your own bookings?' : 'Remove all sessions and bookings?')) return;
+    if (session) deleteDemo(); else resetDemo('new');
+    toast('Demo deleted.');
     navigate('/home');
   };
   return html`<div class="page profile" style="padding-top:20px">
@@ -54,11 +60,6 @@ export function Profile() {
       </div>
       <button class="icon-btn" aria-label="Edit personal details" onClick=${() => navigate('/profile/personal')}><${Icon} name="pencil" size=${18} /></button>
     </div>
-    <div class="card row help-card">
-      <span class="ic"><${Icon} name="headset" size=${22} /></span>
-      <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">${SUPPORT.hours}</span></span>
-      <a class="btn dark sm" href=${SUPPORT.url}>Contact us</a>
-    </div>
     ${GROUPS.map(([title, ids]) => html`<section class="stack-sm">
       <h2 class="profile-group">${title}</h2>
       <div class="list">${ids.map((id) => html`<${Row} id=${id} key=${id} />`)}</div>
@@ -69,17 +70,23 @@ export function Profile() {
       <button class="list-row danger" onClick=${() => { if (confirm('Log out of Cradlewell?')) logout(); }}>
         <span class="ic"><${Icon} name="log-out" size=${18} /></span><span class="grow">Logout</span></button>
     </div>
+    <div class="card row help-card">
+      <span class="ic"><${Icon} name="headset" size=${22} /></span>
+      <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">${SUPPORT.hours}</span></span>
+      <a class="btn dark sm" href=${SUPPORT.url}>Contact us</a>
+    </div>
 
-    ${DEMO_MODE && !session && html`<div class="card stack" style="border-style:dashed">
+    ${DEMO_MODE && html`<div class="card stack" style="border-style:dashed">
       <div class="row"><${Icon} name="flask-conical" /><span class="section-title">Demo tools</span></div>
-      <p class="small muted">${fixedClock ? 'Fixed test clock' : 'Current date and time'} (IST): <strong>${fmtDate(now.date, 'long')}, ${fmtTime(now.time)}</strong>. The Join button opens 10 minutes before a session.</p>
-      ${fixedClock && html`<div class="pill-list" style="gap:8px">
+      ${session && html`<p class="small muted">${demo ? 'Demo is on: you are seeing sample bookings on this phone only. Bookings made now are not saved to your account.' : 'Load demo shows sample bookings on this phone only. Your account and its bookings are not changed.'}</p>`}
+      ${!session && html`<p class="small muted">${fixedClock ? 'Fixed test clock' : 'Current date and time'} (IST): <strong>${fmtDate(now.date, 'long')}, ${fmtTime(now.time)}</strong>. The Join button opens 10 minutes before a session.</p>`}
+      ${!session && fixedClock && html`<div class="pill-list" style="gap:8px">
         ${['09:00', '15:45', '15:52', '16:20', '17:55', '19:00'].map((t) => html`<button class=${`btn sm ${now.time === t ? 'primary' : 'soft'}`} onClick=${() => setClock(t)}>${fmtTime(t)}</button>`)}
       </div>
       <div class="btn-row"><button class="btn sm soft" onClick=${() => shiftClock(-10)}>− 10 min</button><button class="btn sm soft" onClick=${() => shiftClock(10)}>+ 10 min</button></div>`}
       <div class="divider"></div>
-      <button class="btn secondary block" onClick=${() => reset('new')}><${Icon} name="rotate-ccw" /> Reset Demo Data (no sessions)</button>
-      <button class="btn soft block" onClick=${() => reset('existing')}>Load sample bookings</button>
+      <button class="btn soft block" onClick=${load}><${Icon} name="calendar-plus" /> Load demo</button>
+      <button class="btn secondary block" disabled=${!!session && !demo} onClick=${remove}><${Icon} name="trash-2" /> Delete demo</button>
       <p class="tiny muted">Demo data is stored on this device only, separately from live customer data.</p>
     </div>`}
 
@@ -127,7 +134,7 @@ function Family() {
       ? html`<form class="card stack" onSubmit=${add}>
           <div class="field"><label for="fn">Name</label><input id="fn" class="input" required value=${f.name} onInput=${(e) => setF({ ...f, name: e.target.value })} /></div>
           <div class="field"><label for="fr">Relation</label><select id="fr" class="input" value=${f.relation} onChange=${(e) => setF({ ...f, relation: e.target.value })}>
-            ${['Spouse', 'Baby', 'Parent', 'Other'].map((r) => html`<option>${r}</option>`)}</select></div>
+            ${['Spouse', 'Baby', 'Parent', 'Other'].map((r) => html`<option value=${r}>${r}</option>`)}</select></div>
           <div class="field"><label for="fp">Phone (optional)</label><input id="fp" class="input" inputmode="tel" value=${f.phone} onInput=${(e) => setF({ ...f, phone: e.target.value })} /></div>
           <div class="btn-row"><button type="button" class="btn soft" onClick=${() => setF(null)}>Cancel</button><button class="btn primary" type="submit">Add</button></div>
         </form>`
@@ -198,16 +205,17 @@ function Addresses() {
     </div>`)}</div>
     ${f
       ? html`<form class="card stack" onSubmit=${add}>
+          <${LocateButton} setForm=${setF} />
           <div class="field"><label for="a1">Label</label><input id="a1" class="input" required value=${f.label} onInput=${(e) => setF({ ...f, label: e.target.value })} /></div>
           <div class="field"><label for="a2">Flat / house, building</label><input id="a2" class="input" required value=${f.line1} onInput=${(e) => setF({ ...f, line1: e.target.value })} /></div>
           <div class="field"><label for="a3">Street, landmark</label><input id="a3" class="input" value=${f.line2} onInput=${(e) => setF({ ...f, line2: e.target.value })} /></div>
           <div class="grid2">
-            <div class="field"><label for="a4">Area</label><select id="a4" class="input" value=${f.area} onChange=${(e) => setF({ ...f, area: e.target.value })}>${AREAS.map((a) => html`<option>${a}</option>`)}</select></div>
+            <div class="field"><label for="a4">Area</label><input id="a4" class="input" required placeholder="e.g. Whitefield" value=${f.area} onInput=${(e) => setF({ ...f, area: e.target.value })} /></div>
             <div class="field"><label for="a5">Pincode</label><input id="a5" class="input" required inputmode="numeric" maxlength="6" value=${f.pincode} onInput=${(e) => setF({ ...f, pincode: e.target.value })} /></div>
           </div>
           <div class="btn-row"><button type="button" class="btn soft" onClick=${() => setF(null)}>Cancel</button><button class="btn primary" type="submit">Save</button></div>
         </form>`
-      : html`<button class="btn secondary block" onClick=${() => setF({ label: 'Home', line1: '', line2: '', area: 'Whitefield', pincode: '' })}><${Icon} name="plus" /> Add address</button>`}
+      : html`<button class="btn secondary block" onClick=${() => setF({ label: 'Home', line1: '', line2: '', area: '', pincode: '' })}><${Icon} name="plus" /> Add address</button>`}
   </div>`;
 }
 
@@ -249,7 +257,7 @@ const LegalDoc = ({ intro, sections }) => html`<article class="card legal">
     <h3>${title}</h3>
     ${paras.map((x) => (Array.isArray(x) ? html`<ul>${x.map((li) => html`<li>${li}</li>`)}</ul>` : html`<p>${x}</p>`))}
   </section>`)}
-  <section><h3>Contact us</h3><p>Cradlewell care team, ${SUPPORT.hours}. <a href=${SUPPORT.url}>Email the care team</a>. You can also use the Need help? card in Profile.</p></section>
+  <section><h3>Contact us</h3><p>Cradlewell care team, ${SUPPORT.hours}. <a href=${SUPPORT.url}>Email the care team</a>. You can also use the Need help? card at the bottom of Profile.</p></section>
 </article>`;
 
 function Privacy() {

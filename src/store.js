@@ -6,13 +6,14 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
-import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, registerInstall, setToken } from './lib/sync.js';
+import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken } from './lib/sync.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
-  requestReplacement, swapYoga, scheduleYogaClasses,
+  requestReplacement, swapYoga, scheduleYogaClasses, readNotifications,
 } from './lib/bookings.js';
 
-const Ctx = createContext(null);
+// Exported so the nurse app (nurse_app/web) can give the shared screens its own, smaller store.
+export const Ctx = createContext(null);
 export const useStore = () => useContext(Ctx);
 
 const emptyDraft = (stage = null) => ({
@@ -23,6 +24,20 @@ const emptyDraft = (stage = null) => ({
 // The signed-in account: { customerId, name, token }. Only used with the Cradlewell server;
 // without it (offline demo) the app opens with the demo customer as before.
 const SESSION_KEY = 'cradlewell:session';
+// The server version this phone last saw, and what it last saved (see remember()).
+const SYNC_KEY = 'cradlewell:sync';
+const savedSync = () => {
+  try {
+    const x = JSON.parse(localStorage.getItem(SYNC_KEY));
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY));
+    if (x && s && x.customerId === s.customerId) return { customerVersion: x.customerVersion, lastKey: x.lastKey };
+  } catch { /* none */ }
+  return {};
+};
+// Demo on a signed-in account (Profile > Load demo): sample bookings on this phone only. Nothing is loaded
+// from or saved to the server until Delete demo, which brings the account's own data back.
+const DEMO_KEY = 'cradlewell:demo';
+const demoOn = () => { try { return localStorage.getItem(DEMO_KEY) === '1'; } catch { return false; } };
 function loadSession() {
   try { const s = JSON.parse(localStorage.getItem(SESSION_KEY)); if (s?.token && s?.customerId) return s; } catch { /* none */ }
   return null;
@@ -34,16 +49,21 @@ const accountDb = (session) => ({
 });
 
 function load() {
+  const session = loadSession();
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved?.db?.schema === 1) return { draft: emptyDraft(), ...saved };
+    // Data kept for another family (or the demo) is never shown to, or sent as, the signed-in account.
+    if (saved?.db?.schema === 1 && (!session || demoOn() || saved.db.customer?.id === session.customerId)) return { draft: emptyDraft(), ...saved };
   } catch { /* fall through to a fresh seed */ }
-  return { db: buildSeed('new'), draft: emptyDraft() };
+  return { db: session ? accountDb(session) : buildSeed('new'), draft: emptyDraft() };
 }
 
 export function StoreProvider({ children }) {
   const [state, setState] = useState(load);
   const [session, setSession] = useState(loadSession);
+  const [demo, setDemo] = useState(demoOn);
+  const demoRef = useRef(demo);
+  demoRef.current = demo;
   const sessionRef = useRef(session);
   sessionRef.current = session;
   setToken(session?.token ?? null);
@@ -60,13 +80,19 @@ export function StoreProvider({ children }) {
   const commit = (next) => { ref.current = next; setState(next); };
 
   // ---- server sync (optional) ----
-  const sync = useRef({ base: apiBase(), on: false, customerVersion: null, lastKey: null, version: 0, timer: null, busy: false, force: false });
+  const sync = useRef({ base: apiBase(), on: false, customerVersion: null, lastKey: null, version: 0, saving: null, timer: null, ...savedSync() });
   // With the server, the app needs a signed-in account; nothing is loaded or saved until then.
   const needsAuth = sync.current.base !== null && !session;
+  const online = () => sync.current.base !== null && !!sessionRef.current && !demoRef.current;
   const forget = () => {
-    localStorage.removeItem(SESSION_KEY); setToken(null); sessionRef.current = null; setSession(null);
+    localStorage.removeItem(SESSION_KEY); localStorage.removeItem(SYNC_KEY); localStorage.removeItem(DEMO_KEY); demoRef.current = false; setDemo(false); setToken(null); sessionRef.current = null; setSession(null);
     Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
     commit({ db: buildSeed('new'), draft: emptyDraft() });
+  };
+  // What was last saved to (or loaded from) the server, kept so changes made offline are saved after a restart.
+  const remember = () => {
+    const S = sync.current;
+    try { localStorage.setItem(SYNC_KEY, JSON.stringify({ customerId: ref.current.db.customer.id, customerVersion: S.customerVersion, lastKey: S.lastKey })); } catch { /* storage full */ }
   };
   const applyServer = (server) => {
     const S = sync.current;
@@ -76,6 +102,24 @@ export function StoreProvider({ children }) {
     S.lastKey = ownKey(out.db);
     if (server.version) S.version = server.version;
     commit({ ...ref.current, db: out.db });
+    remember();
+  };
+  // Saves this phone's changes (profile, addresses, family, settings, read notifications). One save at a time.
+  // Answers true when nothing is left unsaved. If the server changed in the meantime (409), its copy wins.
+  const save = () => {
+    const S = sync.current;
+    if (S.saving) return S.saving;
+    S.saving = (async () => {
+      const db = ref.current.db;
+      if (ownKey(db) === S.lastKey) return true;
+      try {
+        const r = await pushState(S.base, db, S.customerVersion);
+        if (r.conflict) { applyServer(r); setToast(r.conflict); return true; }
+        S.customerVersion = r.customerVersion; S.lastKey = ownKey(db); S.version = r.version; remember();
+        return ownKey(ref.current.db) === S.lastKey;
+      } catch (e) { if (e.status === 401) forget(); return false; /* kept on the phone; saved later */ }
+    })().finally(() => { S.saving = null; });
+    return S.saving;
   };
   useEffect(() => {
     const S = sync.current;
@@ -83,44 +127,63 @@ export function StoreProvider({ children }) {
     let stopped = false;
     const id = () => ref.current.db.customer.id;
     const connect = async () => {
-      if (!sessionRef.current) return; // signed out: wait for sign-in
+      if (!sessionRef.current || demoRef.current) return; // signed out (wait for sign-in) or demo on this phone
       try {
-        let st = await fetchState(S.base, id());
-        if (!st.customer) { await pushState(S.base, ref.current.db, null, true); st = await fetchState(S.base, id()); }
-        if (stopped) return;
+        // Changes made on this phone while the server could not be reached are saved first.
+        if (S.customerVersion != null && S.lastKey && ownKey(ref.current.db) !== S.lastKey) { S.on = true; await save(); }
+        const st = await fetchState(S.base, id());
+        if (stopped || !st.customer) return;
         S.on = true;
         applyServer(st);
         if (!S.installed) { S.installed = true; registerInstall(S.base, id()); }
-      } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: offline demo data, try again shortly */ }
+      } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: try again shortly */ }
     };
     S.connect = connect;
     connect();
     const poll = setInterval(async () => {
-      if (!S.on) { if (!S.busy) { S.busy = true; await connect(); S.busy = false; } return; }
-      if (S.busy || S.timer) return;
+      if (demoRef.current) return;
+      if (!S.on) { if (!S.connecting) { S.connecting = true; await connect(); S.connecting = false; } return; }
+      if (S.saving || S.timer || S.acting) return;
       try {
-        const v = await fetchVersion(S.base);
-        if (v !== S.version && !S.busy && !S.timer) applyServer(await fetchState(S.base, id()));
+        // Unsaved changes go to the server before anything is loaded, so a refresh never wipes them.
+        if (ownKey(ref.current.db) !== S.lastKey && !(await save())) return;
+        const v = await fetchVersion(S.base, id());
+        if (v !== S.version && !S.saving && !S.timer && !S.acting) applyServer(await fetchState(S.base, id()));
       } catch (e) { if (e.status === 401) forget(); /* else server unreachable for now */ }
     }, 4000);
     return () => { stopped = true; clearInterval(poll); };
   }, []);
   useEffect(() => {
     const S = sync.current;
-    if (!S.on || ownKey(state.db) === S.lastKey) return;
+    if (!S.on || demoRef.current || ownKey(state.db) === S.lastKey) return;
     clearTimeout(S.timer);
-    S.timer = setTimeout(async () => {
-      S.timer = null; S.busy = true;
-      const db = ref.current.db;
-      try {
-        const wasReset = S.force;
-        const r = await pushState(S.base, db, S.customerVersion, S.force);
-        S.force = false;
-        if (r.conflict) { applyServer(r); setToast(r.conflict); } else if (wasReset) applyServer(await fetchState(S.base, db.customer.id));
-        else { S.customerVersion = r.customerVersion; S.lastKey = ownKey(db); S.version = r.version; }
-      } catch (e) { if (e.status === 401) forget(); /* else kept locally; saved with the next change */ } finally { S.busy = false; }
-    }, 400);
+    S.timer = setTimeout(() => { S.timer = null; save(); }, 400);
   }, [state.db]);
+  // A booking action on the server: unsaved changes are saved first (e.g. a new address), then the server
+  // runs the action on its own copy and answers with the family's updated data.
+  const onServer = async (action, args) => {
+    const S = sync.current;
+    clearTimeout(S.timer); S.timer = null;
+    S.acting = true;
+    try {
+      if (S.on) await save();
+      const r = await postAction(S.base, { customer: ref.current.db.customer.id, action, args, ...(fixedClock() && { clock: nowRef(ref.current) }) });
+      S.on = true;
+      applyServer(r);
+      return { ...r.result, db: ref.current.db };
+    } catch (e) {
+      if (e.status === 401) { forget(); return { error: 'Please sign in again.' }; }
+      return e.status ? { error: e.message } : { error: 'Could not reach Cradlewell. Check your internet connection and try again.', offline: true };
+    } finally { S.acting = false; }
+  };
+  // Runs an action on the server when the app uses one, else here (offline demo). Always answers a promise.
+  const run = async (action, args, local) => {
+    if (online()) return onServer(action, args);
+    const s = ref.current;
+    const out = local(s);
+    if (!out.error) commit({ ...s, db: out.db });
+    return out;
+  };
   const update = (fn) => commit(fn(ref.current));
   const now = nowRef(state); // real IST date and time, fresh on every render (the app re-renders each second)
 
@@ -132,6 +195,8 @@ export function StoreProvider({ children }) {
     startBooking: () => update((s) => ({ ...s, draft: emptyDraft(null) })),
     setDb: (fn) => update((s) => ({ ...s, db: fn(s.db) })),
 
+    // Holds the nurse on this phone for 10 minutes while the family pays. With the server, paying books the
+    // nurse there in one step, so if another family paid first this family is told before anything is confirmed.
     reserve(nurseId) {
       const s = ref.current;
       const req = nursingRequest(s.db, s.draft.nursing);
@@ -146,14 +211,24 @@ export function StoreProvider({ children }) {
       commit({ ...s, db: releaseReservation(s.db, s.draft.reservationId), draft: { ...s.draft, reservationId: null } });
     },
     // Simulated payment. No money or card details are ever collected in demo mode.
-    // extra: more booking details, e.g. { cal } when the session was booked on Cal.com.
-    pay(method, outcome = 'success', extra = {}) {
-      const s = { ...ref.current, draft: { ...ref.current.draft, ...extra } };
+    // A Cal.com expert is booked on the server inside this payment, never before it.
+    async pay(method, outcome = 'success') {
+      const s = ref.current;
       const isNursing = !!s.draft.nursing && !!s.draft.nurseId && s.draft.kind === 'nursing';
+      const dropHold = (db) => (isNursing && s.draft.reservationId ? releaseReservation(db, s.draft.reservationId) : db);
       if (outcome !== 'success') {
-        const db = isNursing && s.draft.reservationId ? releaseReservation(s.db, s.draft.reservationId) : s.db;
-        commit({ ...s, db, draft: { ...s.draft, reservationId: null } });
+        commit({ ...s, db: dropHold(s.db), draft: { ...s.draft, reservationId: null } });
         return { error: isNursing ? 'Payment failed (simulated). The nurse hold has been released.' : 'Payment failed (simulated). You have not been charged.' };
+      }
+      if (online()) {
+        const out = await onServer('pay', { draft: s.draft, method });
+        if (out.error) {
+          // Not booked (e.g. another family paid for this nurse first): the hold here goes too.
+          if (isNursing) commit({ ...ref.current, db: dropHold(ref.current.db), draft: { ...ref.current.draft, reservationId: null } });
+          return { error: out.error, offline: out.offline };
+        }
+        commit({ db: isNursing && s.draft.reservationId ? releaseReservation(ref.current.db, s.draft.reservationId, 'converted') : ref.current.db, draft: emptyDraft(s.draft.stage) });
+        return { booking: out.booking };
       }
       const ctx = { now: nowRef(s), nowMs: Date.now(), method };
       const out = isNursing ? confirmNursingBooking(s.db, s.draft, ctx)
@@ -162,58 +237,54 @@ export function StoreProvider({ children }) {
       commit({ db: out.db, draft: emptyDraft(s.draft.stage) });
       return { booking: out.booking };
     },
-    requestReplacement(planId, data) {
-      const s = ref.current;
-      const out = requestReplacement(s.db, planId, data, nowRef(s));
-      if (!out.error) commit({ ...s, db: out.db });
-      return out;
-    },
+    requestReplacement: (planId, data) => run('replace', { planId, data }, (s) => requestReplacement(s.db, planId, data, nowRef(s))),
     // The customer books one included consultation (not yoga) at a free time.
-    scheduleSession(input) {
-      const s = ref.current;
-      const out = schedulePackageSession(s.db, input, nowRef(s), s.db.externalExpertSlots ?? [], { byCustomer: true });
-      if (!out.error) commit({ ...s, db: out.db });
-      return out;
-    },
-    swapYoga(bookingId, optionId) {
-      const s = ref.current;
-      const out = swapYoga(s.db, bookingId, optionId, nowRef(s), Date.now());
-      if (!out.error) commit({ ...s, db: out.db });
-      return out;
-    },
-    scheduleYoga(input) {
-      const s = ref.current;
-      const out = scheduleYogaClasses(s.db, input, nowRef(s));
-      if (!out.error) commit({ ...s, db: out.db });
-      return out;
-    },
-    reschedule(sessionId, date, time, cal = null) {
-      const s = ref.current;
-      const out = rescheduleSession(s.db, sessionId, date, time, nowRef(s), cal);
-      if (!out.error) commit({ ...s, db: out.db });
-      return out;
-    },
-    enquire(data) { update((s) => ({ ...s, db: submitEnquiry(s.db, data, nowRef(s)) })); },
-    markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)) } })),
-    markAllRead: () => update((s) => ({ ...s, db: { ...s.db, notifications: s.db.notifications.map((n) => ({ ...n, read: true })) } })),
+    scheduleSession: (input) => run('scheduleSession', input, (s) => schedulePackageSession(s.db, input, nowRef(s), s.db.externalExpertSlots ?? [], { byCustomer: true })),
+    swapYoga: (bookingId, optionId) => run('swapYoga', { bookingId, optionId }, (s) => swapYoga(s.db, bookingId, optionId, nowRef(s), Date.now())),
+    scheduleYoga: (input) => run('scheduleYoga', input, (s) => scheduleYogaClasses(s.db, input, nowRef(s))),
+    reschedule: (sessionId, date, time) => run('reschedule', { sessionId, date, time }, (s) => rescheduleSession(s.db, sessionId, date, time, nowRef(s))),
+    enquire: (data) => run('enquire', data, (s) => ({ db: submitEnquiry(s.db, data, nowRef(s)) })),
+    markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: readNotifications(s.db.notifications, [id], nowRef(s)) } })),
+    markAllRead: () => update((s) => ({ ...s, db: { ...s.db, notifications: readNotifications(s.db.notifications, null, nowRef(s)) } })),
     // Test-only clock controls (shown in Profile > Demo tools when the clock is pinned).
     setClock: (time) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time } } })),
     shiftClock: (mins) => update((s) => ({ ...s, db: { ...s.db, demoClock: { ...s.db.demoClock, time: fromMin(Math.min(1439, Math.max(0, toMin(s.db.demoClock.time) + mins))) } } })),
-    resetDemo: (persona = 'new') => { sync.current.force = true; commit({ db: buildSeed(persona), draft: emptyDraft() }); },
+    // Demo tools. Offline demo: replace the data on this phone. Signed in: Load demo shows sample bookings on this
+    // phone only (the server is not changed); Delete demo goes back to the account's own data from the server.
+    resetDemo: (persona = 'new') => { commit({ db: buildSeed(persona), draft: emptyDraft() }); },
+    async loadDemo() {
+      const S = sync.current;
+      if (S.on && !demoRef.current) await save(); // the account's own unsaved changes first
+      clearTimeout(S.timer); S.timer = null;
+      localStorage.setItem(DEMO_KEY, '1'); demoRef.current = true; setDemo(true);
+      S.on = false;
+      commit({ db: buildSeed('existing'), draft: emptyDraft() });
+    },
+    deleteDemo() {
+      localStorage.removeItem(DEMO_KEY); demoRef.current = false; setDemo(false);
+      const s = sessionRef.current;
+      if (!s) { commit({ db: buildSeed('new'), draft: emptyDraft() }); return; }
+      localStorage.removeItem(SYNC_KEY);
+      Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
+      commit({ db: accountDb(s), draft: emptyDraft() });
+      sync.current.connect?.();
+    },
     logout: () => (sessionRef.current ? forget() : update((s) => ({ ...s, db: { ...s.db, loggedIn: false } }))),
     // After sign up, sign in or Google: keep the account and load its data from the server.
     signedIn(out) {
       const next = { customerId: out.customerId, name: out.name, token: out.token };
       localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      localStorage.removeItem(SYNC_KEY);
+      localStorage.removeItem(DEMO_KEY); demoRef.current = false; setDemo(false);
       setToken(next.token); sessionRef.current = next; setSession(next);
-      Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null, force: false });
+      Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
       commit({ db: accountDb(next), draft: emptyDraft() });
       sync.current.connect?.();
     },
     login: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: true } })),
   };
 
-  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
+  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, demo, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
     ${children}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}
   <//>`;

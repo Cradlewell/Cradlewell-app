@@ -3,6 +3,7 @@ import { useStore } from '../store.js';
 import { fmtDate, addDays, absMin, monthGrid } from '../lib/dates.js';
 import { displayStatus } from '../lib/bookings.js';
 import { JOIN_WINDOW_MIN } from '../config.js';
+import { currentAddress } from '../lib/location.js';
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
@@ -172,3 +173,25 @@ export function ProLine({ person, sub }) {
   </div>`;
 }
 
+
+// "Use my current location" for an address form. Fills street, area and pincode with what it finds
+// (the flat / house number is always typed), and saves the exact spot (lat, lng) for the nurse.
+export function LocateButton({ setForm }) {
+  const [state, setState] = useState(null); // null | 'busy' | { ok, text }
+  const locate = async () => {
+    setState('busy');
+    try {
+      const a = await currentAddress();
+      setForm((f) => ({ ...f, lat: a.lat, lng: a.lng, line2: a.street || f.line2, area: a.area || f.area, pincode: a.pincode || f.pincode }));
+      setState({ ok: true, text: a.area ? 'Location found. Add your flat or house number and check the details.' : 'Location saved, but we could not read the address. Please type it.' });
+    } catch (e) {
+      setState({ ok: false, text: e.message });
+    }
+  };
+  return html`<div class="stack-sm">
+    <button type="button" class="btn secondary block" disabled=${state === 'busy'} onClick=${locate}>
+      ${state === 'busy' ? html`<span class="spin dark" aria-hidden="true"></span> Finding your location…` : html`<${Icon} name="locate-fixed" size=${18} /> Use my current location`}
+    </button>
+    ${state && state !== 'busy' && html`<div class=${`alert small ${state.ok ? 'info' : 'warn'}`} role="status"><${Icon} name=${state.ok ? 'map-pin' : 'triangle-alert'} size=${18} /><span>${state.text}</span></div>`}
+  </div>`;
+}

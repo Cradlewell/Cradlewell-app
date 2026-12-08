@@ -3,11 +3,10 @@ import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, SampleTag, Steps } from '../components.js';
 import { EXTEND_STEPS } from './nursing-care.js';
 import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle, includeText } from '../../lib/catalog.js';
-import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID } from '../../lib/bookings.js';
+import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID, nursingDatesError } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { setBookingsTab } from './bookings.js';
-import { bookOnCal } from '../cal.js';
 
 const METHODS = [
   { id: 'UPI', icon: 'smartphone', label: 'UPI' },
@@ -73,26 +72,18 @@ export function Review() {
   }
 
   const price = priceSummary(amount);
-  const blocked = isNursing && (expired || checks.some((c) => !c.ok));
+  // The care dates are checked again: the first shift may have started while the family was paying.
+  const datesError = isNursing ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : null;
+  const blocked = isNursing && (expired || !!datesError || checks.some((c) => !c.ok));
   const back = () => { if (isNursing) { releaseHold(); navigate('/book/nursing/nurses'); } else history.back(); };
 
   const submit = (outcome) => {
     setError(null);
     setBusy(true);
-    // Cal.com expert: book on the expert's real calendar first (with the customer's saved details),
-    // then confirm in the app. Cal.com emails the confirmation to the customer and the expert.
-    if (!isNursing && pro.calUrl && outcome === 'success') {
-      bookOnCal({ pro, customer: db.customer, date: draft.date, time: draft.time, title: getService(draft.serviceId).name })
-        .then((cal) => {
-          const out = pay(method, 'success', { cal });
-          setBusy(false);
-          if (out.error) setError(out.error); else replace(`/book/confirmed/${out.booking.id}`);
-        })
-        .catch((e) => { setBusy(false); setError(`Could not book this time. ${e.message}`); });
-      return;
-    }
-    setTimeout(() => {
-      const out = pay(method, outcome);
+    // Cal.com expert: the server books the expert's real calendar only when this payment goes through,
+    // so a failed or refused payment never takes the time. Cal.com emails the customer and the expert.
+    setTimeout(async () => {
+      const out = await pay(method, outcome);
       setBusy(false);
       if (out.error) setError(out.error);
       else replace(`/book/confirmed/${out.booking.id}`);
@@ -116,6 +107,8 @@ export function Review() {
         <span>${pro.name} is held for you for <strong>${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}</strong>. Complete payment to confirm.</span></div>`}
       ${isNursing && expired && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} />
         <span>The hold on ${pro.name} has ended. <button class="link-btn" style="padding:0;min-height:0" onClick=${() => navigate('/book/nursing/nurses')}>Select the nurse again</button></span></div>`}
+      ${datesError && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} />
+        <span>${datesError} <button class="link-btn" style="padding:0;min-height:0" onClick=${() => { releaseHold(); navigate('/book/nursing/dates'); }}>Change the dates</button></span></div>`}
       ${isNursing && checks.some((c) => !c.ok) && html`<div class="card stack-sm"><div class="strong small">Availability checks</div>
         <div class="check-list">${checks.map((c) => html`<div style=${`color:${c.ok ? 'var(--ok)' : 'var(--bad)'}`}><${Icon} name=${c.ok ? 'check' : 'x'} size=${16} />${c.label}</div>`)}</div></div>`}
       ${isNursing && !checks.some((c) => !c.ok) && html`<div class="row small" style="color:var(--ok);gap:6px"><${Icon} name="shield-check" size=${18} />Availability verified for all ${nursingRequest(db, draft.nursing).dates.length} shifts.</div>`}

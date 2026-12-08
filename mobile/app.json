@@ -19,6 +19,19 @@
     },
     "splash": {
       "backgroundColor": "#6488FF"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Cradlewell uses your location to fill in the address where the nurse will come."
+        }
+      ],
+      "expo-web-browser"
+    ],
+    "scheme": "cradlewell",
+    "extra": {
+      "apiUrl": ""
     }
   }
 }

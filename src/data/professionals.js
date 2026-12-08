@@ -18,9 +18,9 @@ export default [
     "languages": ["English", "Tamil", "Kannada"],
     "about": "Meera helps mothers with latching, milk supply, pumping and returning to work. She works gently and practically, at the mother's pace.",
     "education": ["B.Sc. Nursing"], "certifications": ["IBCLC (demo record)", "Childbirth Education Certification (demo record)"],
-    "specialisations": ["Latch and positioning", "Low milk supply", "Pumping and storage", "Breastfeeding after C-section", "Childbirth education", "Labour preparation"],
+    "specialisations": ["Latch and positioning", "Low milk supply", "Pumping and storage", "Breastfeeding after C-section", "Childbirth education"],
     "mode": "Online (Google Meet)", "verified": false,
-    "services": ["lactation", "lactation-prep", "birth-prep", "labour-prep"],
+    "services": ["lactation", "lactation-prep", "birth-prep"],
     "schedule": { "workDays": [1, 2, 3, 4, 5, 6], "slots": ["09:00", "10:00", "11:30", "14:00", "16:00"] },
     "leave": [{ "from": "2026-12-08", "to": "2026-12-08", "reason": "Leave" }]
   },
@@ -42,9 +42,9 @@ export default [
     "languages": ["English", "Hindi"],
     "about": "Neha teaches gentle, safe yoga for pregnancy and recovery after birth, with a focus on breathing, posture and pelvic floor awareness.",
     "education": ["B.A. Physical Education"], "certifications": ["Prenatal and Postnatal Yoga Certification (demo record)"],
-    "specialisations": ["Prenatal yoga", "Postnatal recovery yoga", "Breathing and relaxation"],
+    "specialisations": ["Prenatal yoga", "Postnatal recovery yoga", "Labour preparation", "Breathing and relaxation"],
     "mode": "Online (Google Meet)", "verified": false,
-    "services": ["prenatal-yoga", "postnatal-yoga"],
+    "services": ["prenatal-yoga", "postnatal-yoga", "labour-prep"],
     "schedule": { "workDays": [1, 2, 3, 4, 5, 6], "slots": ["07:00", "08:00", "17:00", "18:00"] },
     "leave": []
   },

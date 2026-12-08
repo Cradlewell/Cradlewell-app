@@ -60,9 +60,11 @@ export async function saveCustomer(conn, id, data) {
   const state = Object.fromEntries(STATE_KEYS.filter((k) => k in data).map((k) => [k, data[k]]));
   const c = data.customer ?? {};
   const area = data.addresses?.[0]?.area ?? null;
-  await conn.query(`INSERT INTO customers (id, name, mobile, email, area, state, version) VALUES (?,?,?,?,?,?,1)
-    ON DUPLICATE KEY UPDATE name = VALUES(name), mobile = VALUES(mobile), email = VALUES(email), area = VALUES(area), state = VALUES(state), version = version + 1`,
-  [id, c.name ?? 'Customer', c.mobile ?? null, c.email ?? null, area, JSON.stringify(state)]);
+  // Updated by ID, or added when new. (Not "ON DUPLICATE KEY": a mobile or email already used by another
+  // family must fail with the one-account-per-contact key, never change that other family's row.)
+  const row = [c.name ?? 'Customer', c.mobile || null, c.email || null, area, JSON.stringify(state)];
+  const [u] = await conn.query('UPDATE customers SET name = ?, mobile = ?, email = ?, area = ?, state = ?, version = version + 1 WHERE id = ?', [...row, id]);
+  if (!u.affectedRows) await conn.query('INSERT INTO customers (name, mobile, email, area, state, version, id) VALUES (?,?,?,?,?,1,?)', [...row, id]);
   for (const t of ['bookings', 'sessions', 'payments', 'replacement_requests', 'enquiries', 'nurse_shifts']) {
     await conn.query(`DELETE FROM ${t} WHERE customer_id = ?`, [id]);
   }
@@ -84,8 +86,51 @@ export async function saveCustomer(conn, id, data) {
   await bumpVersion(conn);
 }
 
+// What the app itself may save: profile, addresses, family, settings and read notifications.
+// Bookings, sessions, payments, nurse shifts and replacement requests change only through the server's
+// booking actions (POST /api/app/act), so a family cannot write a price, a payment or a nurse's shift.
+// Email and mobile stay as the account has them (they are how people sign in). New enquiries are added.
+export async function saveProfile(conn, id, data, stored) {
+  const state = Object.fromEntries(STATE_KEYS.filter((k) => k in data).map((k) => [k, data[k]]));
+  state.customer = { ...(data.customer ?? {}), id, email: stored.customer?.email ?? '', mobile: stored.customer?.mobile ?? '' };
+  state.counter = Math.max(Number(stored.counter) || 0, Number(data.counter) || 0); // never reuse a booking number
+  state.careTeam = stored.careTeam ?? []; // changed by bookings, not by the app
+  const area = data.addresses?.[0]?.area ?? null;
+  await conn.query('UPDATE customers SET name = ?, area = ?, state = ?, version = version + 1 WHERE id = ?',
+    [String(state.customer.name ?? 'Customer').slice(0, 120), area, JSON.stringify(state), id]);
+  const known = new Set((stored.enquiries ?? []).map((e) => e.id));
+  for (const e of (data.enquiries ?? []).filter((x) => x?.id && !known.has(x.id)).slice(0, 5)) {
+    const { id: eid, status, createdAt, ...rest } = e;
+    await conn.query('INSERT IGNORE INTO enquiries (id, customer_id, status, created_at, data) VALUES (?,?,?,?,?)', [String(eid).slice(0, 40), id, 'received', String(createdAt ?? '').slice(0, 10), JSON.stringify(rest)]);
+  }
+  // Only this family's data changed: other families' phones do not reload (see appVersion); the dashboard does.
+  await conn.query(`INSERT INTO meta (k, v) VALUES ('profiles', 1) ON DUPLICATE KEY UPDATE v = v + 1`);
+}
+
 // Runs fn(conn) in a transaction. Duplicate-shift errors become a readable message.
-export async function tx(fn) {
+// Two families booking the same nurse at the same moment can make MySQL stop one of them ("deadlock"):
+// that one is simply run again, and then sees the other booking and gets the readable message.
+export async function tx(fn, tries = 3) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await txOnce(fn);
+    } catch (e) {
+      if ((e.code === 'ER_LOCK_DEADLOCK' || e.code === 'ER_LOCK_WAIT_TIMEOUT') && attempt < tries) {
+        await new Promise((r) => setTimeout(r, 20 + Math.random() * 80));
+        continue;
+      }
+      if (e.code === 'ER_DUP_ENTRY' && /one_shift_per_day/.test(e.message)) {
+        throw Object.assign(new Error('That nurse is already booked on one of these days. Please choose another nurse.'), { status: 409 });
+      }
+      if (e.code === 'ER_DUP_ENTRY' && /one_account_per_(mobile|email)/.test(e.message)) {
+        const what = /mobile/.test(e.message) ? 'mobile number' : 'email';
+        throw Object.assign(new Error(`This ${what} already has an account. Please sign in.`), { status: 409 });
+      }
+      throw e;
+    }
+  }
+}
+async function txOnce(fn) {
   const conn = await db().getConnection();
   try {
     await conn.beginTransaction();
@@ -94,11 +139,6 @@ export async function tx(fn) {
     return out;
   } catch (e) {
     await conn.rollback();
-    if (e.code === 'ER_DUP_ENTRY' && /one_shift_per_day/.test(e.message)) {
-      const err = new Error('That nurse is already booked on one of these days. Please choose another nurse.');
-      err.status = 409;
-      throw err;
-    }
     throw e;
   } finally {
     conn.release();
@@ -127,9 +167,10 @@ export async function sharedFor(customerId) {
   const [busy] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ?`, [customerId]);
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
-    pros,
+    // The team without their private phone and email, and leave without its reason (e.g. "Medical").
+    pros: pros.map(({ phone, email, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
     nurseShifts: shifts,
-    nurseLeaves: (await loadLeaves()).map(({ nurseId, from, to, reason }) => ({ nurseId, from, to, reason })),
+    nurseLeaves: (await loadLeaves()).map(({ nurseId, from, to }) => ({ nurseId, from, to, reason: 'Away' })),
     externalExpertSlots: busy.map((r) => ({ proId: r.pro_id, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) })),
   };
 }
@@ -137,4 +178,16 @@ export async function sharedFor(customerId) {
 export async function currentVersion() {
   const [[row]] = await db().query(`SELECT v FROM meta WHERE k = 'version'`);
   return Number(row.v);
+}
+
+// What a family's phone watches: changes everyone shares (bookings, team, leave, check-ins) plus its own data.
+// A profile change of another family does not change it, so phones do not all reload at once.
+export async function appVersion(customerId) {
+  const [[r]] = await db().query(`SELECT (SELECT v FROM meta WHERE k = 'version') AS g, (SELECT version FROM customers WHERE id = ?) AS c`, [customerId]);
+  return `${r.g}.${r.c ?? 0}`;
+}
+// What the dashboard watches: everything, profile changes included.
+export async function adminVersion() {
+  const [[r]] = await db().query(`SELECT (SELECT v FROM meta WHERE k = 'version') AS g, (SELECT v FROM meta WHERE k = 'profiles') AS p`);
+  return `${r.g}.${r.p ?? 0}`;
 }

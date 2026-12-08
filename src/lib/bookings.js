@@ -2,9 +2,20 @@
 // In production these run server-side (Supabase) with verified payment webhooks.
 import { getConsultOption, getNursingPackage, getPerson, getService, nurses, packagePrice, getPregnancyPackage, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
 import { slotState, onLeave } from './slots.js';
-import { checkNurse, countServiceDays, serviceDates } from './nursing.js';
+import { checkNurse, countServiceDays, serviceDates, validateRange, earliestStart } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin } from './dates.js';
 import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN } from '../config.js';
+
+// Notifications: only the last 3 days are kept, and a read one goes 1 day after it was read.
+const NOTIF_KEEP_MIN = 3 * 1440;
+const NOTIF_READ_KEEP_MIN = 1440;
+export const currentNotifications = (list, now) => {
+  const at = absMin(now.date, now.time);
+  return (list ?? []).filter((n) => at - absMin(n.date, n.time) < NOTIF_KEEP_MIN && !(n.read && n.readAt != null && at - n.readAt >= NOTIF_READ_KEEP_MIN));
+};
+// Marks notifications read (all when ids is null), noting when, and drops the ones that are past their time.
+export const readNotifications = (list, ids, now) => currentNotifications(list, now)
+  .map((n) => (!n.read && (ids === null || ids.includes(n.id)) ? { ...n, read: true, readAt: absMin(now.date, now.time) } : n));
 
 export const expertCtx = (db, now) => ({ now, sessions: db.sessions, external: db.externalExpertSlots });
 
@@ -14,6 +25,11 @@ export const nurseCtx = (db, nowMs, excludeReservationId) => ({
 
 export const shiftOption = (shiftType, shiftId) =>
   SHIFT_OPTIONS[shiftType]?.find((s) => s.id === shiftId) ?? SHIFT_OPTIONS[shiftType]?.[0];
+
+// First day care can start for the chosen shift timing: today if it has not started yet, else tomorrow (never a Sunday).
+export const firstCareDay = (now, n, pkg) => earliestStart(now, shiftOption(n.shiftType, n.shiftId)?.start, pkg.weeklyOff);
+// The package rules for the chosen dates, with that first day. Checked again when paying (the time may have passed).
+export const nursingDatesError = (pkg, n, now) => validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg));
 
 // Turns the nursing part of a booking draft into an availability request.
 export function nursingRequest(db, nursing) {
@@ -82,13 +98,30 @@ export function confirmConsultBooking(db, draft, { now, method }) {
   const option = getConsultOption(draft.serviceId, draft.optionId);
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
-  // draft.cal: already booked on Cal.com (the expert's real calendar), which decided the time.
+  // draft.cal: the booking on Cal.com (the expert's real calendar), which decides the time. The server books it
+  // only after this function has accepted the same draft once without it, so a refused payment never books.
   const cal = draft.cal;
+  if (!option || !pro || !service) return { db, error: 'Please choose the session again.' };
+  if (pro.active === false || !pro.services?.includes(service.id)) return { db, error: `${pro.name} does not offer this session now. Please choose another expert.` };
+  // Times come from the app; the number of sessions and their length come from the option that is paid for.
+  const asked = cal ? [{ date: cal.date, start: cal.start }]
+    : draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time }];
+  if (!cal && asked.length !== option.sessions) return { db, error: 'Not every session could be scheduled. Please choose the date and time again.' };
+  if (!asked.every((s) => /^\d{4}-\d{2}-\d{2}$/.test(s?.date ?? '') && /^\d{2}:\d{2}$/.test(s?.start ?? ''))) return { db, error: 'Please choose the date and time again.' };
+  if (cal) {
+    // Cal.com decides if the expert is free; these are the app's own rules, checked before Cal.com is asked.
+    if (option.sessions !== 1) return { db, error: `${pro.name} is booked one session at a time. Please choose a single session.` };
+    if (absMin(cal.date, cal.start) <= absMin(now.date, now.time)) return { db, error: 'That time has passed. Please choose another time.' };
+    if (db.sessions.some((s) => s.proId === pro.id && s.date === cal.date && s.start === cal.start && s.status !== 'cancelled')) {
+      return { db, error: 'You have already booked this session. See My Bookings.' };
+    }
+  }
   const planned = cal ? [{ date: cal.date, start: cal.start, end: cal.end }]
-    : draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time, end: fromMin(toMin(draft.time) + option.duration) }];
+    : asked.map((s) => ({ date: s.date, start: s.start, end: fromMin(toMin(s.start) + option.duration) }));
   const ctx = expertCtx(db, now);
-  if (!cal) for (const s of planned) {
-    const reason = slotState(pro, s.date, s.start, option.duration, ctx);
+  if (!cal) for (const [i, s] of planned.entries()) {
+    const reason = slotState(pro, s.date, s.start, option.duration, ctx)
+      || (planned.slice(0, i).some((o) => o.date === s.date && toMin(o.start) < toMin(s.end) && toMin(s.start) < toMin(o.end)) && 'Two sessions at the same time');
     if (reason) return { db, error: `The slot on ${fmtDate(s.date)} at ${fmtTime(s.start)} is no longer available (${reason.toLowerCase()}). Choose another time.` };
   }
   let [next, n] = bump(db);
@@ -121,6 +154,8 @@ export function confirmConsultBooking(db, draft, { now, method }) {
 }
 
 export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
+  const datesError = getNursingPackage(draft.nursing?.packageId) ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : 'Choose a care package.';
+  if (datesError) return { db: draft.reservationId ? releaseReservation(db, draft.reservationId) : db, error: datesError };
   const req = nursingRequest(db, draft.nursing);
   const nurse = getPerson(draft.nurseId);
   const reservation = db.reservations.find((r) => r.id === draft.reservationId);
@@ -479,13 +514,22 @@ export function extensionStart(db, plan, now, weeklyOff = [0]) {
 export const pendingReplacement = (db, planId) => (db.replacementRequests ?? []).find((r) => r.bookingId === planId && r.status === 'received');
 
 export function requestReplacement(db, planId, { reason, details, when, date }, now) {
-  const plan = db.bookings.find((b) => b.id === planId);
+  const plan = db.bookings.find((b) => b.id === planId && b.type === 'nursing' && !b.extendsBookingId && b.status !== 'cancelled');
   if (!plan) return { db, error: 'Booking not found.' };
-  if (!reason) return { db, error: 'Choose a reason for the replacement.' };
-  if (when === 'date' && !date) return { db, error: 'Choose the date you need the replacement from.' };
-  const nurseId = careSummary(db, plan, now).current.proId;
+  if (pendingReplacement(db, planId)) return { db, error: 'Your earlier replacement request is still being arranged. Our care team will call you.' };
+  if (!reason || typeof reason !== 'string') return { db, error: 'Choose a reason for the replacement.' };
+  if (!['asap', 'date'].includes(when)) return { db, error: 'Choose when you need the new nurse.' };
+  const care = careSummary(db, plan, now);
+  if (!care.current) return { db, error: 'Booking not found.' };
+  if (when === 'date') {
+    // A typed date is checked too: from tomorrow, and not after care ends.
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) return { db, error: 'Choose the date you need the replacement from.' };
+    if (date <= now.date) return { db, error: 'Choose a date from tomorrow onwards.' };
+    if (date > care.end) return { db, error: `Choose a date on or before ${fmtDate(care.end)}, when this care ends.` };
+  }
+  const nurseId = care.current.proId;
   let [next, n] = bump(db);
-  const request = { id: `CW-R-${n}`, bookingId: planId, nurseId, reason, details: details?.trim() || '', when, date: when === 'date' ? date : null, status: 'received', createdAt: now.date };
+  const request = { id: `CW-R-${n}`, bookingId: planId, nurseId, reason: reason.slice(0, 80), details: String(details ?? '').trim().slice(0, 1000), when, date: when === 'date' ? date : null, status: 'received', createdAt: now.date };
   next = { ...next, replacementRequests: [...(next.replacementRequests ?? []), request] };
   next = note(next, n, 'nurse_changed', 'Replacement request received',
     `Ananya S. will review your request and arrange a suitable nurse${when === 'date' ? ` from ${fmtDate(date)}` : ' as soon as possible'}.`, '/bookings', now);
@@ -506,7 +550,8 @@ export function canReschedule(session, now) {
 const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : `https://app.cal.com/booking/${cal.uid}`);
 
 // Moves one session to a new date/time with the same expert. Keeps where it was originally booked.
-// cal: the session was moved on Cal.com already (Cal.com checked the time), so only the app's copy changes.
+// cal: the move on Cal.com (Cal.com checks the expert is free). The server moves it there only after this
+// function accepted the same change, so the 1-hour cutoff and the package end are always checked first.
 export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s) return { db, error: 'Appointment not found.' };
@@ -517,6 +562,9 @@ export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const reason = cal ? null : slotState(pro, date, time, duration, others);
   if (reason) return { db, error: `That time is not available (${reason.toLowerCase()}). Choose another time.` };
   if (date === s.date && time === s.start) return { db, error: 'Choose a different date or time.' };
+  // Same rule as booking a session in a package: not after the package's last day.
+  const booking = db.bookings.find((b) => b.id === s.bookingId);
+  if (booking?.validUntil && date > booking.validUntil) return { db, error: `Choose a date on or before ${fmtDate(booking.validUntil)}, when your package ends.` };
   const moved = { ...s, date, start: time, end: cal ? cal.end : fromMin(toMin(time) + duration), ...(cal && { calUid: cal.uid, meetUrl: calMeetUrl(cal) }),
     rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date };
   let [next, n] = bump(db);

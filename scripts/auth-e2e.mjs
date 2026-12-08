@@ -93,10 +93,29 @@ check('03 Account data needs its own sign-in token', noToken.status === 401 && w
 const forged = await api('/app/state', { method: 'PUT', body: JSON.stringify({ db: { ...withToken.data.customer, customer: { ...withToken.data.customer.customer, name: 'Hacker' } }, force: true }) });
 check('    Saving someone\'s account without their token is refused', forged.status === 401, forged.status);
 const demo = await api('/app/state?customer=CW-C-0001');
-check('    Demo customer (no account) still works without a token', demo.status === 200);
+check('    Demo families on the server also need a sign-in (no open reads or writes)', demo.status === 401, demo.status);
 await p.hash('/profile'); await sleep(300);
 t = await body();
-check('    Profile shows the new account; no Demo tools', t.includes('Asha Verma') && t.includes(mobile) && !t.includes('Demo tools'));
+const delOff = () => p.evaluate('[...document.querySelectorAll("button")].find((b) => b.innerText.includes("Delete demo"))?.disabled');
+check('    Profile shows the new account and Demo tools (Delete demo only once a demo is loaded)', t.includes('Asha Verma') && t.includes(mobile) && t.includes('Demo tools') && t.includes('Load demo') && (await delOff()) === true);
+// Load demo on a signed-in account: sample bookings on this phone only; the account on the server is not changed.
+await p.evaluate('window.confirm = () => true');
+await p.click('Load demo'); await sleep(500);
+await p.hash('/bookings'); await sleep(300);
+const inDemo = await body();
+await sleep(4500); // one sync round of the app (every 4 seconds)
+const srvDemo = await api(`/app/state?customer=${s1.customerId}`, { headers: { Authorization: `Bearer ${s1.token}` } });
+check('    Load demo: sample bookings on this phone; the account on the server is unchanged', !inDemo.includes('Your care journey starts here.') && inDemo.includes('Mental Wellness Consultation') && srvDemo.data.customer.bookings.length === 0
+  && srvDemo.data.customer.customer.name === 'Asha Verma' && (await session())?.customerId === s1.customerId, `${srvDemo.status} ${srvDemo.data.customer?.bookings?.length}`);
+await p.hash('/profile'); await sleep(200);
+check('    Demo is on: Profile says so and Delete demo can be used', (await body()).includes('Demo is on') && (await delOff()) === false);
+await p.click('Delete demo'); await sleep(1500);
+await p.hash('/profile'); await sleep(300);
+t = await body();
+await p.hash('/bookings'); await sleep(300);
+const afterDemo = await body();
+check('    Delete demo: the real account data is back (no sample bookings)', t.includes('Asha Verma') && t.includes(mobile) && !afterDemo.includes('Mental Wellness Consultation') && afterDemo.includes('Your care journey starts here.'), afterDemo.slice(0, 200));
+await p.hash('/profile'); await sleep(200);
 
 // --- sign out, sign in ---
 await signOut();
@@ -195,7 +214,7 @@ await signOut();
 
 // --- too many wrong passwords ---
 let last;
-for (let i = 0; i < 6; i++) last = await api('/app/signin', { method: 'POST', body: JSON.stringify({ login: `9${tag}99`.slice(0, 10), password: 'nope12345' }) });
+for (let i = 0; i < 6; i++) last = await api('/app/signin', { method: 'POST', headers: { 'X-Test-Ip': '10.9.9.9' }, body: JSON.stringify({ login: `9${tag}99`.slice(0, 10), password: 'nope12345' }) });
 check('09 Too many wrong passwords: wait 15 minutes', last.status === 429, last.status);
 
 // --- offline demo is unchanged ---

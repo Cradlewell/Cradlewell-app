@@ -33,7 +33,7 @@ check('00 Fresh start: new Home design', (await t()).includes('A little care mak
 await p.hash('/bookings');
 check('    Fresh start has no sessions in My Bookings', (await t()).includes('Your care journey starts here.') && !(await t()).includes('Meera S.'));
 await p.evaluate('window.confirm = () => true');
-await p.hash('/profile'); await p.click('Load sample bookings'); await sleep(300);
+await p.hash('/profile'); await p.click('Load demo'); await sleep(300);
 await p.hash('/home');
 
 await step('home', async () => {
@@ -245,7 +245,7 @@ await step('nursing booking', async () => {
   const planId = await store('s.db.bookings.filter((b) => b.type === "nursing").slice(-1)[0].id');
   await p.hash('/care/plan/' + planId); const cd = await t();
   check('    Care details: package card with status, nurse photo, dates, shift and home address', cd.includes('YOUR CARE PACKAGE') && cd.includes('Confirmed') && cd.includes('3-Day Trial') && cd.includes('Priya R.') && cd.includes('Assigned nurse')
-    && cd.includes('7–9 December 2026') && cd.includes('9:00 AM – 5:00 PM') && cd.includes('Whitefield') && (await p.evaluate('!!document.querySelector(".plan-head .avatar img")')), cd.slice(0, 500));
+    && cd.includes('7 December – 9 December') && cd.includes('9:00 AM – 5:00 PM') && cd.includes('Whitefield') && (await p.evaluate('!!document.querySelector(".plan-head .avatar img")')), cd.slice(0, 500));
   check('    Care details: no Booking ID or Assignment', !cd.includes('Booking ID') && !cd.includes('Assignment'), cd.slice(0, 400));
   check('    Care details: Your schedule (3 nurse visits, no expert row for nurse only), then Invoice, Extend care and Replace nurse',
     cd.includes('Your schedule') && cd.includes('View your 3 nurse visits') && !cd.includes('Expert sessions')
@@ -604,7 +604,7 @@ await step('notifications', async () => {
 await step('reset + new customer', async () => {
   await p.evaluate('window.confirm = () => true');
   await p.hash('/profile'); await shot('21-profile');
-  await p.click('Reset Demo Data (no sessions)'); await sleep(300);
+  await p.click('Delete demo'); await sleep(300);
   await p.hash('/home'); const x = await t();
   check('25 New customer: same Home, no experts or sessions until one is booked', x.includes('Priya') && !x.includes('Expert sessions') && x.includes('A little care makes a big difference.') && !x.includes('Your care experts') && !x.includes('Meet your care experts'));
   await p.hash('/experts'); await sleep(200);
@@ -674,7 +674,7 @@ await step('reset + new customer', async () => {
   await shot('34-free-review');
   await p.click('Confirm free consultation'); await sleep(1500);
   check('    Free consultation confirmed', (await t()).includes('Booking Confirmed!'));
-  await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Load sample bookings'); await sleep(300);
+  await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Load demo'); await sleep(300);
   await p.hash('/bookings');
   check('30 Sample bookings restore demo data', (await t()).includes('Meera') && !(await t()).includes('3-Day Trial'));
 });

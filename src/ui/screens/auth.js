@@ -3,7 +3,7 @@
 import { html, useState, useEffect, Icon, navigate, match } from '../core.js';
 import { useStore } from '../../store.js';
 import { Logo } from './home.js';
-import { authConfig, signUpStart, signUpVerify, signIn, googleSignIn, googleResult, passwordStart, passwordVerify, passwordReset } from '../../lib/sync.js';
+import { authConfig, signUpStart, signUpVerify, signIn, googleSignIn, passwordStart, passwordVerify, passwordReset } from '../../lib/sync.js';
 
 const NONCE_KEY = 'cradlewell:google-nonce';
 const inPhoneApp = () => typeof window !== 'undefined' && !!window.ReactNativeWebView;
@@ -14,14 +14,14 @@ const GoogleG = () => html`<svg width="20" height="20" viewBox="0 0 48 48" aria-
 // Same checks as the server, so most mistakes show before anything is sent.
 const digits = (v) => { const d = String(v).replace(/\D/g, ''); return d.length === 12 && d.startsWith('91') ? d.slice(2) : d; };
 const mobileOk = (v) => /^[6-9]\d{9}$/.test(digits(v));
-const emailOk = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
+export const emailOk = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
 const passwordOk = (v) => v.length >= 8 && /[A-Za-z]/.test(v) && /\d/.test(v);
 
 // Every field must be filled in: the label has a red *, and a problem shows under the field itself.
 const Label = ({ text }) => html`<span>${text}<b class="req" aria-hidden="true"> *</b></span>`;
 const FieldErr = ({ msg }) => msg && html`<span class="auth-hint bad" role="alert"><${Icon} name="circle-x" size=${14} />${msg}</span>`;
 
-function Field({ label, icon, prefix, hint, error, children }) {
+export function Field({ label, icon, prefix, hint, error, children }) {
   return html`<label class="auth-f"><${Label} text=${label} />
     <div class=${`auth-in${error ? ' bad' : ''}`}>${prefix ? html`<span class="cc">${prefix}</span>` : html`<${Icon} name=${icon} size=${18} />`}${children}</div>
     ${error ? html`<${FieldErr} msg=${error} />` : hint}</label>`;
@@ -37,35 +37,23 @@ function Password({ label, value, onInput, autocomplete, hint, error }) {
 }
 
 const Terms = () => html`<p class="auth-small">By continuing you agree to our <b>Terms</b> and <b>Privacy Policy</b>.</p>`;
-const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
+export const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
 
-// "Continue with Google": the browser (or, in the phone app, the phone's browser) goes to Google and comes back.
+// "Continue with Google": the browser goes to Google and comes back. In the phone app, the app opens Google in
+// the phone's sign-in browser and brings the answer straight back here (see mobile/App.js, type 'google').
 function GoogleButton() {
   const { apiBase, toast } = useStore();
   const [on, setOn] = useState(null); // is Google sign-in set up on the server?
-  const [waiting, setWaiting] = useState(null); // phone app: the nonce while the phone's browser is open
   useEffect(() => { authConfig(apiBase).then((c) => setOn(!!c.google)).catch(() => setOn(false)); }, []);
-  // Phone app: ask the server until Google has answered (up to 10 minutes).
-  useEffect(() => {
-    if (!waiting) return undefined;
-    const until = Date.now() + 10 * 60e3;
-    const t = setInterval(async () => {
-      if (Date.now() > until) { clearInterval(t); setWaiting(null); return; }
-      const ticket = await googleResult(apiBase, waiting).catch(() => null);
-      if (ticket) { clearInterval(t); setWaiting(null); navigate(`/auth/google/${ticket}`); }
-    }, 2000);
-    return () => clearInterval(t);
-  }, [waiting]);
   const start = () => {
     if (on === false) { toast('Google sign-in is not set up yet. Please use your email or mobile number.'); return; }
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
     localStorage.setItem(NONCE_KEY, nonce);
     const url = `${apiBase}/api/app/google/start?nonce=${nonce}&from=${inPhoneApp() ? 'app' : 'web'}`;
-    if (inPhoneApp()) setWaiting(nonce);
-    location.href = url; // the phone app opens this in the phone's browser
+    if (inPhoneApp()) window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'google', url }));
+    else location.href = url;
   };
-  return html`<button type="button" class="auth-g" onClick=${start}><${GoogleG} />Continue with Google</button>
-    ${waiting && html`<p class="auth-small">Finish signing in with Google in your browser, then come back here.</p>`}`;
+  return html`<button type="button" class="auth-g" onClick=${start}><${GoogleG} />Continue with Google</button>`;
 }
 
 // Which field a server message is about (so it shows under that field).
@@ -73,7 +61,7 @@ const fieldOf = (msg) => (/mobile number already|10-digit mobile/.test(msg) ? 'm
   : /^Password needs/.test(msg) ? 'password' : /full name/.test(msg) ? 'name' : null);
 
 // fn returns nothing (done), [field, message] or a message for the whole form.
-function useSubmit(fn) {
+export function useSubmit(fn) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState({});
   const run = async (e) => {
@@ -258,7 +246,7 @@ const MatchHint = ({ password, confirm }) => confirm && (confirm === password
   : html`<span class="auth-hint bad">The passwords are not the same</span>`);
 
 // "We emailed a 6-digit code": type it, or ask for a new one after 30 seconds.
-function CodeStep({ email, title, button, onVerify, onResend, onBack, backLabel }) {
+export function CodeStep({ email, title, button, onVerify, onResend, onBack, backLabel }) {
   const { toast } = useStore();
   const [code, setCode] = useState('');
   const [wait, setWait] = useState(30);

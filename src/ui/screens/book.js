@@ -348,11 +348,18 @@ export function SlotPicker() {
 
 // ---------- Baby in hospital: advance nursing enquiry ----------
 export function Enquiry() {
-  const { db, enquire } = useStore();
+  const { db, enquire, toast } = useStore();
   const [form, setForm] = useState({ hospital: '', discharge: '', notes: '' });
   const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
-  const submit = (e) => { e.preventDefault(); enquire({ type: 'nursing', ...form, customerId: db.customer.id }); setSent(true); };
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    const out = await enquire({ type: 'nursing', ...form, customerId: db.customer.id });
+    setBusy(false);
+    if (out.error) toast(out.error); else setSent(true);
+  };
   if (sent) {
     return html`<div><${TopBar} title="Nursing enquiry" back="/book" />
       <div class="page"><${Empty} icon="circle-check" title="Enquiry received" body="Your care coordinator will call you to plan nursing care for after discharge.">
@@ -365,7 +372,7 @@ export function Enquiry() {
       <div class="field"><label for="hosp">Hospital name</label><input id="hosp" class="input" required value=${form.hospital} onInput=${set('hospital')} /></div>
       <div class="field"><label for="dis">Expected discharge date</label><input id="dis" type="date" class="input" value=${form.discharge} onInput=${set('discharge')} /></div>
       <div class="field"><label for="notes">Anything we should know?</label><textarea id="notes" class="input" rows="3" value=${form.notes} onInput=${set('notes')}></textarea></div>
-      <button class="btn primary block" type="submit">Send enquiry</button>
+      <button class="btn primary block" type="submit" disabled=${busy}>Send enquiry</button>
     </form>
   </div>`;
 }

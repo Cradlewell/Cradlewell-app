@@ -72,7 +72,7 @@ function NursingPlanDetail({ db, plan, now }) {
           <${Avatar} person=${nurse} size=${40} />
           <span><span class="strong">${nurse.name}</span><span class="small muted">Assigned nurse</span></span>
         </div>
-        <div class="plan-line"><${Icon} name="calendar" size=${20} /><span>${fmtRange(s.start, s.end)} ${s.end.slice(0, 4)}</span></div>
+        <div class="plan-line"><${Icon} name="calendar" size=${20} /><span>${fmtRange(s.start, s.start)} – ${fmtRange(s.end, s.end)}</span></div>
         <div class="plan-line"><${Icon} name=${night ? 'moon' : 'clock'} size=${20} /><span>${fmtTimeRange(s.current.shiftStart, s.current.shiftEnd)}</span></div>
         <div class="plan-line"><${Icon} name="map-pin" size=${20} /><span><span>Home</span><span class="small muted">${root.address.line1}, ${root.address.area}</span></span></div>
         ${root.yogaSwap?.rescueNights > 0 && html`<${RescueLine} db=${db} root=${root} />`}
@@ -286,12 +286,15 @@ export function YogaSchedule({ id }) {
   const teacher = yogaTeacher();
   const [date, setDate] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
   const top = html`<${TopBar} title="Choose first class" back=${`/yoga/${id}`} />`;
   if (!plan || !teacher) return html`<div>${top}<div class="page"><${Empty} title="Your yoga classes are all planned." /></div></div>`;
   const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d) ? 'off' : yogaDates(db, d, plan.left, now).error ? 'full' : 'available');
   const picked = date ? yogaDates(db, date, plan.left, now) : null;
-  const confirm = () => {
-    const out = scheduleYoga({ bookingId: id, date });
+  const confirm = async () => {
+    setBusy(true);
+    const out = await scheduleYoga({ bookingId: id, date });
+    setBusy(false);
     if (out.error) { setError(out.error); return; }
     replace(`/scheduled/${out.sessions[0].id}`);
   };
@@ -309,7 +312,7 @@ export function YogaSchedule({ id }) {
         <p class="tiny muted" style="margin:0">Class days that clash with your other sessions are skipped.</p>
       </div>`}
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <div class="sticky-cta"><button class="btn primary block" disabled=${!picked || !!picked.error} onClick=${confirm}>${picked && !picked.error ? `Confirm ${picked.dates.length} classes` : 'Confirm classes'}</button></div>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!picked || !!picked.error || busy} onClick=${confirm}>${picked && !picked.error ? `Confirm ${picked.dates.length} classes` : 'Confirm classes'}</button></div>
     </div>
   </div>`;
 }
@@ -324,10 +327,13 @@ export function YogaSwap({ id }) {
   const yoga = root ? yogaSwapState(db, root, now) : null;
   const [pick, setPick] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
   const top = html`<${TopBar} title="Swap yoga classes" back=${`/care/plan/${id}/experts`} />`;
   if (!root || !yoga.canSwap) return html`<div>${top}<div class="page"><${Empty} title=${yoga?.reason ?? 'Plan not found.'} /></div></div>`;
-  const confirm = () => {
-    const out = swapYoga(root.id, pick);
+  const confirm = async () => {
+    setBusy(true);
+    const out = await swapYoga(root.id, pick);
+    setBusy(false);
     if (out.error) { setError(out.error); return; }
     toast(`Yoga classes swapped for ${out.option.label}.`);
     // Sessions the family now books itself (private yoga, breastfeeding ...): ask the date and time of each, one by one.
@@ -347,7 +353,7 @@ export function YogaSwap({ id }) {
       </div>
       <div class="alert info small"><${Icon} name="info" size=${18} /><span>You can swap once, before your first yoga class. It cannot be undone.</span></div>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <div class="sticky-cta"><button class="btn primary block" disabled=${!pick} onClick=${confirm}>Swap yoga classes</button></div>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!pick || busy} onClick=${confirm}>Swap yoga classes</button></div>
     </div>
   </div>`;
 }

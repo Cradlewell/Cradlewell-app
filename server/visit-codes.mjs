@@ -1,8 +1,8 @@
 // Check-in and check-out PINs for home nursing visits.
 // The family sees a 4-digit PIN for today's visit in their app: the check-in PIN until the nurse has checked in,
 // then a different check-out PIN until she has checked out. The check-in PIN opens 1 hour before the shift starts
-// and the check-out PIN 1 hour before it ends: the app shows it from then and the server accepts it from then. The nurse types it into the nurse app, which checks
-// it with POST /api/app/visits/verify. A PIN belongs to the visit (booking + date), not to a nurse: if a backup
+// and the check-out PIN 1 hour before it ends: the app shows it from then and the server accepts it from then. The nurse, signed in to the same app,
+// types it on her visit screen, which checks it with POST /api/app/nurse/check. A PIN belongs to the visit (booking + date), not to a nurse: if a backup
 // nurse replaces the usual one, the same PINs work for the backup nurse only.
 // PINs are not stored: they are worked out from the booking, the date, the step and a secret in .env.local.
 // Check-in and check-out times are kept in shift_checks.
@@ -38,6 +38,36 @@ export async function familyPins(customerId, today) {
   });
 }
 
+// For the nurse's screens: her visits from yesterday (a night shift may still be going) to 2 weeks ahead,
+// with the family's name, phone and address, and whether check-in or check-out is open now.
+// step: 'check-in' | 'check-out' | 'done'. open: the PIN can be entered now (from 1 hour before start / end).
+export async function nurseVisits(nurseId, now) {
+  const [rows] = await db().query(`SELECT s.booking_id, s.date, s.start, s.end, s.shift_type, s.customer_id, s.original_nurse_id,
+      c.checked_in_at, c.checked_out_at, cu.name AS family, cu.mobile, b.option_label, b.data
+    FROM nurse_shifts s LEFT JOIN shift_checks c ON c.booking_id = s.booking_id AND c.date = s.date
+    LEFT JOIN customers cu ON cu.id = s.customer_id LEFT JOIN bookings b ON b.id = s.booking_id
+    WHERE s.nurse_id = ? AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start`, [nurseId, addDays(now.date, -1), addDays(now.date, 14)]);
+  const nowAbs = absMin(now.date, now.time);
+  const visits = rows.map((r) => {
+    const s = { date: r.date, start: r.start, end: r.end };
+    const step = r.checked_out_at ? 'done' : r.checked_in_at ? 'check-out' : 'check-in';
+    const opens = step === 'done' ? null : pinOpensAbs(s, step, PIN_OPENS_BEFORE_MIN);
+    const data = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    const a = data?.address;
+    return {
+      bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, coverFor: r.original_nurse_id ?? null,
+      family: r.family ?? 'Family', familyPhone: r.mobile ?? '', care: r.option_label ?? 'Newborn nursing',
+      address: a ? [a.line1, a.area, a.city].filter(Boolean).join(', ') : '',
+      step, open: opens !== null && nowAbs >= opens, opensAt: opens === null ? null : fromMin(((opens % 1440) + 1440) % 1440),
+      checkedInAt: r.checked_in_at?.slice(11, 16) ?? null, checkedOutAt: r.checked_out_at?.slice(11, 16) ?? null,
+      endsAbs: pinOpensAbs(s, 'check-out', 0),
+    };
+  });
+  // Yesterday's visits only while a night shift is still going (or not yet checked out).
+  return visits.filter((v) => v.date !== addDays(now.date, -1) || v.step === 'check-out' || (v.step === 'check-in' && v.endsAbs > nowAbs))
+    .map(({ endsAbs: _e, ...v }) => v);
+}
+
 // Wrong PINs: 5 tries per visit and step, then 10 minutes' wait (4 digits must not be guessable).
 const tries = new Map();
 
@@ -49,8 +79,7 @@ export async function verifyPin({ bookingId, date, nurseId, pin, step = 'check-i
   if (!bookingId || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || !nurseId) throw fail(400, 'bookingId, date and nurseId are required.');
   if (!STEPS.includes(step)) throw fail(400, "step must be 'check-in' or 'check-out'.");
   const key = `${bookingId}|${date}|${step}`;
-  const t = tries.get(key);
-  if (t?.until > Date.now()) throw fail(429, 'Too many wrong PINs. Please wait 10 minutes and try again.');
+  if (tries.get(key)?.until > Date.now()) throw fail(429, 'Too many wrong PINs. Please wait 10 minutes and try again.');
   const [[s]] = await db().query('SELECT * FROM nurse_shifts WHERE booking_id = ? AND date = ?', [bookingId, date]);
   if (!s) throw fail(404, 'No visit found for this booking and date.');
   if (s.nurse_id !== nurseId) throw fail(403, 'This visit is assigned to another nurse.');
@@ -61,11 +90,15 @@ export async function verifyPin({ bookingId, date, nurseId, pin, step = 'check-i
   if (absMin(now.date, now.time) < opens) {
     throw fail(409, `${step === 'check-in' ? 'Check-in' : 'Check-out'} opens at ${fmtTime(fromMin(((opens % 1440) + 1440) % 1440))}, 1 hour before the shift ${step === 'check-in' ? 'starts' : 'ends'}.`);
   }
+  // Read, counted and compared in one step (no waiting in between), so PINs sent at the same moment
+  // cannot all get past the limit: the 6th one sees the wait.
+  const t = tries.get(key) ?? { n: 0, until: 0 };
+  if (t.until > Date.now()) throw fail(429, 'Too many wrong PINs. Please wait 10 minutes and try again.');
   if (String(pin ?? '').trim() !== visitPin(bookingId, date, step)) {
-    const x = t ?? { n: 0, until: 0 };
-    x.n += 1;
-    if (x.n >= 5) { x.n = 0; x.until = Date.now() + 10 * 60e3; }
-    tries.set(key, x);
+    t.n += 1;
+    if (t.n >= 5) { t.n = 0; t.until = Date.now() + 10 * 60e3; }
+    tries.set(key, t);
+    if (tries.size > 5000) for (const [k, v] of tries) if (v.until <= Date.now() && !v.n) tries.delete(k);
     return { ok: false, error: `That PIN is not right. Ask the family for the ${step} PIN shown in their Cradlewell app.` };
   }
   tries.delete(key);
@@ -73,9 +106,9 @@ export async function verifyPin({ bookingId, date, nurseId, pin, step = 'check-i
   const already = step === 'check-in' ? !!c?.checked_in_at : !!c?.checked_out_at;
   if (!already) {
     if (step === 'check-in') {
-      await db().query('INSERT INTO shift_checks (booking_id, date, checked_in_at, checked_in_by) VALUES (?,?,?,?)', [bookingId, date, at, nurseId]);
+      await db().query('INSERT IGNORE INTO shift_checks (booking_id, date, checked_in_at, checked_in_by) VALUES (?,?,?,?)', [bookingId, date, at, nurseId]);
     } else {
-      await db().query('UPDATE shift_checks SET checked_out_at = ?, checked_out_by = ? WHERE booking_id = ? AND date = ?', [at, nurseId, bookingId, date]);
+      await db().query('UPDATE shift_checks SET checked_out_at = ?, checked_out_by = ? WHERE booking_id = ? AND date = ? AND checked_out_at IS NULL', [at, nurseId, bookingId, date]);
     }
     await bumpVersion(); // the family's app picks up the next PIN
   }

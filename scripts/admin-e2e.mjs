@@ -27,10 +27,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
 const api = (path, method = 'GET', body) => p.evaluate(`fetch('/api${path}', { method: '${method}', headers: {'Content-Type':'application/json'}, body: ${body ? `'${JSON.stringify(body)}'` : 'undefined'} }).then(r => r.json())`);
 
-// The demo database starts with every nurse free. This test needs nurses at work, so it books them the way
-// the family app does (PUT /api/app/state) before it starts.
+// The demo database starts with every nurse free. This test needs nurses at work, so it books them first through
+// the care team's own route (PUT /api/admin/customers/:id/state): families themselves can only book through the
+// server's booking actions, never by writing bookings.
 const datesFrom = (from, to) => { const out = []; for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) if (d.getUTCDay() !== 0) out.push(d.toISOString().slice(0, 10)); return out; };
-const http = async (path, method = 'GET', body) => (await fetch(`${BASE}/api${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })).json();
+const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: EMAIL, password: PW }) });
+const COOKIE = (login.headers.get('set-cookie') ?? '').split(';')[0];
+const http = async (path, method = 'GET', body) => (await fetch(`${BASE}/api${path}`, { method, headers: { 'Content-Type': 'application/json', Cookie: COOKIE }, body: body && JSON.stringify(body) })).json();
 // [bookingId, family, nurse, from, to, shift, start, end, package, amount, booked on]
 const NURSING = [
   ['EXT-1', 'CW-C-0101', 'CW-N-002', '2026-12-07', '2026-12-09', 'day', '09:00', '17:00', 'trial-3', 10000, '2026-11-28'],
@@ -52,8 +55,8 @@ for (const [id, cid, nurseId, from, to, shiftType, start, end, packageId, amount
   d.sessions = [...(d.sessions ?? []), ...dates.map((date, k) => ({ id: `${id}-S${k + 1}`, bookingId: id, customerId: cid, proId: nurseId, serviceId: 'newborn-nursing', title, date, start, end, mode: 'home', status: 'confirmed', seq: k + 1, of: dates.length }))];
   d.payments = [...(d.payments ?? []), { id: `P-${id}`, bookingId: id, customerId: cid, amount, method: 'UPI', status: 'paid', date: created, invoiceNo: `INV-${id}` }];
   d.nurseShifts = [...(d.nurseShifts ?? []).filter((s) => s.customerId === cid), ...dates.map((date) => ({ nurseId, date, start, end, shiftType, customerId: cid, bookingId: id }))];
-  const saved = await http('/app/state', 'PUT', { db: d, force: true });
-  if (!saved.customerVersion) throw new Error(`Could not book ${id}: ${JSON.stringify(saved).slice(0, 200)}`);
+  const saved = await http(`/admin/customers/${cid}/state`, 'PUT', { db: d });
+  if (!saved.ok) throw new Error(`Could not book ${id}: ${JSON.stringify(saved).slice(0, 200)}`);
 }
 
 await p.goto(`${BASE}/admin`);
@@ -164,6 +167,8 @@ await step('team', async () => {
     set(field('Full name'), 'Rekha T.');
     set(field('Qualification'), 'B.Sc. Nursing');
     set(field('Experience'), '5');
+    set(field('Phone'), '98450 12345');
+    set(field('Email'), 'rekha.t@example.net');
     set(field('About'), 'Calm and experienced with newborn routines.');
   })()`);
   // Photo: a generated 200x200 JPEG through the real upload path.
@@ -178,6 +183,7 @@ await step('team', async () => {
   check('    Photo uploaded and previewed', await p.evaluate('!!document.querySelector(".drawer img.avatar[src*=uploads]")'));
   await shot('a05-add-nurse');
   await p.click('Add', '.drawer-f button'); await sleep(1200);
+  check('    Nurse form: ID box instead of designation', !(await t()).includes('Designation'));
   check('07 New nurse saved and listed', (await t()).includes('Rekha T.') && (await t()).includes('CW-N-008'));
   const app = await api('/app/state?customer=CW-C-0001');
   const rekha = app.shared.pros.find((x) => x.name === 'Rekha T.');
@@ -186,6 +192,14 @@ await step('team', async () => {
   await p.click('Experts', '[role=tab]'); await sleep(200);
   await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Meera S.")).click()'); await sleep(400);
   await p.evaluate(`(() => { const el = document.querySelector('.drawer input[type=url]'); el.value = 'https://cal.com/meera/lactation'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  // Phone and email are required: the sample expert has none yet.
+  await p.click('Save changes'); await sleep(600);
+  check('    Phone and email are required', (await t()).includes('Phone and email are required.'));
+  await p.evaluate(`(() => {
+    const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    set(document.querySelector('.drawer input[type=tel]'), '9845012346'); set(document.querySelector('.drawer input[type=email]'), 'meera@example.net');
+  })()`);
+  check('    Expert with a Cal.com link: no demo calendar or leave', !(await t()).includes('Availability (demo calendar)') && !(await t()).includes('Leave and absence'));
   await shot('a06-edit-expert');
   await p.click('Save changes'); await sleep(1000);
   check('08 Expert Cal.com link saved', (await api('/admin/pros')).pros.find((x) => x.id === 'CW-E-002').calUrl === 'https://cal.com/meera/lactation');
@@ -225,8 +239,6 @@ await step('remove account', async () => {
   // Refused while upcoming work is assigned.
   const meera = await api('/admin/pros/CW-E-002', 'DELETE');
   check('13 Remove refused while sessions are upcoming', /upcoming session/.test(meera.error ?? ''), JSON.stringify(meera));
-  const ananya = await api('/admin/pros/CW-E-001', 'DELETE');
-  check('    Refused for the only expert of a service (care coordinator)', /only expert for Free Care Consultation/.test(ananya.error ?? ''), JSON.stringify(ananya));
   // Remove Rekha (no bookings) with the button.
   await p.hash('/team'); await sleep(600);
   await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Rekha T.")).click()'); await sleep(400);
@@ -234,9 +246,11 @@ await step('remove account', async () => {
   await shot('a10-remove');
   await p.click('Yes, remove account'); await sleep(1200);
   check('    Removed from the database and the list', !(await t()).includes('Rekha T.') && !(await api('/admin/pros')).pros.some((x) => x.name === 'Rekha T.'));
-  // Ananya has only past sessions. Once a second coordinator exists she can be removed; history keeps her name.
-  await api('/admin/pros', 'POST', { role: 'coordinator', name: 'Test Coordinator', designation: 'Care Coordinator', services: ['free-consult'], workDays: [1, 2, 3, 4, 5, 6], slots: ['10:00'] });
+  // Ananya has only past sessions and is the only coordinator: she can still be removed, with a warning
+  // that no one offers free consultations now. History keeps her name. Then a new coordinator is added.
   const out = await api('/admin/pros/CW-E-001', 'DELETE');
+  check('    The only expert of a service can be removed; the dashboard is told the service has no expert now', out.ok && out.noExpert?.join() === 'Free Care Consultation', JSON.stringify(out));
+  await api('/admin/pros', 'POST', { role: 'coordinator', name: 'Test Coordinator', designation: 'Care Coordinator', phone: '9845012347', email: 'coord@example.net', services: ['free-consult'], workDays: [1, 2, 3, 4, 5, 6], slots: ['10:00'] });
   const after = (await api('/admin/bookings')).filter((b) => b.proId === 'CW-E-001');
   check("    Ananya removed; families' history kept with her name", out.ok && after.length === 2 && after.every((b) => b.pro === 'Ananya S. (removed)'), JSON.stringify({ out, after: after.map((b) => b.pro) }));
   const fam = await api('/app/state?customer=CW-C-0101');
@@ -244,7 +258,7 @@ await step('remove account', async () => {
 });
 
 await step('whatsapp link', async () => {
-  const { id } = await api('/admin/pros', 'POST', { role: 'nurse', name: 'Phone Test', designation: 'Newborn Nurse', phone: '98765 43210', shiftTypes: ['day'], weeklyOff: [0] });
+  const { id } = await api('/admin/pros', 'POST', { role: 'nurse', name: 'Phone Test', designation: 'Newborn Nurse', phone: '98765 43210', email: 'phone.test@example.net', shiftTypes: ['day'], weeklyOff: [0] });
   await api(`/admin/pros/${id}/leave`, 'POST', { from: '2026-12-20', to: '2026-12-21', kind: 'leave' });
   const msg = (await api('/admin/messages')).items.find((x) => x.toId === id);
   check('    Nurse with a phone gets a WhatsApp link with the message', msg?.whatsapp?.startsWith('https://wa.me/919876543210?text=Hi%20Phone') && msg.subject === 'Leave recorded', JSON.stringify(msg));

@@ -23,9 +23,6 @@ const b64 = (x) => Buffer.from(x).toString('base64url');
 const sign = (kind, s) => createHmac('sha256', process.env.AUTH_SECRET).update(`${kind}:${s}`).digest('base64url');
 const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-// Account customers get IDs of 5+ digits (CW-C-10001 ...). Shorter ones are the built-in demo families.
-export const isAccountId = (id) => /^CW-C-\d{5,}$/.test(id ?? '');
-
 // --- passwords ------------------------------------------------------------------------------
 export async function hashPassword(pw) {
   const salt = randomBytes(16);
@@ -38,17 +35,32 @@ export async function checkPassword(pw, stored) {
 }
 
 // --- tokens ---------------------------------------------------------------------------------
-export function sessionToken(customerId) {
+// The token is signed together with the end of the password hash: after a password change (or reset)
+// every older token stops working. passwordHash: the account's stored hash (null for Google-only accounts).
+const pwTail = (passwordHash) => String(passwordHash ?? '').slice(-12);
+export function sessionToken(customerId, passwordHash) {
   const body = `${customerId}.${Date.now() + TOKEN_DAYS * 864e5}`;
-  return `${body}.${sign('session', body)}`;
+  return `${body}.${sign('session', `${body}|${pwTail(passwordHash)}`)}`;
 }
-// The customer ID in a valid token, or null.
-export function tokenCustomer(token) {
+// The customer ID a token claims (not yet checked), or null. Check it with tokenValid.
+export function tokenClaim(token) {
   const m = /^(CW-C-\d+)\.(\d+)\.([\w-]+)$/.exec(token ?? '');
-  if (!m || Number(m[2]) < Date.now() || !same(m[3], sign('session', `${m[1]}.${m[2]}`))) return null;
-  return m[1];
+  return m && Number(m[2]) >= Date.now() ? { id: m[1], body: `${m[1]}.${m[2]}`, sig: m[3] } : null;
 }
+export const tokenValid = (claim, passwordHash) => same(claim.sig, sign('session', `${claim.body}|${pwTail(passwordHash)}`));
 export const bearer = (req) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
+
+// Nurse sign-in (same app, email code): signed together with the nurse's email, so changing her email
+// in the dashboard ends older sign-ins. A nurse token never passes as a family's token (other ID pattern).
+export const nurseToken = (nurseId, email) => {
+  const body = `${nurseId}.${Date.now() + TOKEN_DAYS * 864e5}`;
+  return `${body}.${sign('nurse', `${body}|${String(email).toLowerCase()}`)}`;
+};
+export function nurseClaim(token) {
+  const m = /^(CW-N-\d+)\.(\d+)\.([\w-]+)$/.exec(token ?? '');
+  return m && Number(m[2]) >= Date.now() ? { id: m[1], body: `${m[1]}.${m[2]}`, sig: m[3] } : null;
+}
+export const nurseTokenValid = (claim, email) => same(claim.sig, sign('nurse', `${claim.body}|${String(email ?? '').toLowerCase()}`));
 
 // Short-lived signed notes (Google sign-in, password reset).
 function note(kind, obj, minutes) {
@@ -93,17 +105,34 @@ export function checkNewPassword(pw) {
   return p;
 }
 
-// Too many wrong passwords for one email or mobile: wait 15 minutes.
+// Too many wrong passwords: wait 15 minutes. Counted per login *and* visitor (5 tries), so someone else
+// cannot lock a family out from their own phone, plus per login overall (30 tries), so guessing from
+// many places is still slow. Old entries are removed, so the list cannot grow without end.
 const misses = new Map();
-export function tooManyTries(key) {
-  const m = misses.get(key);
-  return !!m && m.until > Date.now() && m.n >= 5;
+const prune = (map) => { if (map.size > 5000) { const t = Date.now(); for (const [k, v] of map) if (v.until <= t) map.delete(k); } };
+const count = (map, key, windowMs) => {
+  prune(map);
+  const m = map.get(key);
+  map.set(key, m && m.until > Date.now() ? { n: m.n + 1, until: m.until } : { n: 1, until: Date.now() + windowMs });
+};
+const over = (map, key, max) => { const m = map.get(key); return !!m && m.until > Date.now() && m.n >= max; };
+export const tooManyTries = (key, ip = '') => over(misses, `${key}|${ip}`, 5) || over(misses, key, 30);
+export function missed(key, ip = '') { count(misses, `${key}|${ip}`, 15 * 60e3); count(misses, key, 15 * 60e3); }
+export const clearMisses = (key, ip = '') => { misses.delete(`${key}|${ip}`); misses.delete(key); };
+
+// Requests per visitor (IP address), e.g. at most 10 code emails an hour from one place, so a script
+// cannot use up the email account's daily limit and stop codes reaching real families.
+const hits = new Map();
+export function rateLimit(ip, what, max, windowMs, message = 'Too many tries from this device. Please wait a while and try again.') {
+  const key = `${what}|${ip}`;
+  if (over(hits, key, max)) throw Object.assign(new Error(message), { status: 429 });
+  count(hits, key, windowMs);
 }
-export function missed(key) {
-  const m = misses.get(key);
-  misses.set(key, m && m.until > Date.now() ? { n: m.n + 1, until: m.until } : { n: 1, until: Date.now() + 15 * 60e3 });
-}
-export const clearMisses = (key) => misses.delete(key);
+// The visitor's address. Behind a proxy (TRUST_PROXY=1) the proxy's X-Forwarded-For says who it is.
+// Test servers (CRADLEWELL_MAIL_TEST=1): a test names its visitor with X-Test-Ip; without it each request counts
+// as a new visitor, so long test runs from one computer are not slowed by these limits.
+export const clientIp = (req) => (process.env.CRADLEWELL_MAIL_TEST === '1' ? String(req.headers['x-test-ip'] ?? '') || randomBytes(6).toString('hex') : '')
+  || (process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : '') || req.socket?.remoteAddress || '';
 
 // --- a new account ----------------------------------------------------------------------------
 // The app's data for a brand-new customer: no bookings, no address yet, a welcome note.
@@ -180,9 +209,12 @@ export async function sendCode(email, purpose, data = null) {
   const count = row && now - row.sent_at < 3600e3 ? row.sent_count + 1 : 1;
   if (count > 5) throw tooMany('Too many codes sent to this email. Please try again in an hour.');
   const code = String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
-  const isSignup = purpose === 'signup';
-  await mail(email, isSignup ? 'Confirm your email for Cradlewell' : 'Reset your Cradlewell password', code,
-    isSignup ? 'Thank you for joining Cradlewell. Please enter this code in the app to confirm your email address:' : 'We received a request to reset your Cradlewell password. Please enter this code in the app:');
+  const [subject, intro] = {
+    signup: ['Confirm your email for Cradlewell', 'Thank you for joining Cradlewell. Please enter this code in the app to confirm your email address:'],
+    reset: ['Reset your Cradlewell password', 'We received a request to reset your Cradlewell password. Please enter this code in the app:'],
+    nurse: ['Your Cradlewell nurse sign-in code', 'Please enter this code in the Cradlewell app to sign in as a Cradlewell nurse:'],
+  }[purpose];
+  await mail(email, subject, code, intro);
   if (process.env.CRADLEWELL_MAIL_TEST === '1') testCodes.set(`${purpose}:${email}`, code);
   await db().query(`INSERT INTO email_codes (email, purpose, code_hash, data, tries, sent_count, sent_at, expires_at) VALUES (?,?,?,?,0,?,?,?)
     ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), data = VALUES(data), tries = 0, sent_count = VALUES(sent_count), sent_at = VALUES(sent_at), expires_at = VALUES(expires_at)`,
@@ -190,16 +222,19 @@ export async function sendCode(email, purpose, data = null) {
 }
 
 // Checks a code. Right: returns the saved data ({} if none) and the code can't be used again. Wrong: throws.
+// Each try is counted in one database step before the code is compared, so many guesses sent at the same
+// moment still get only 5 tries, and a right code can be used only once.
 export async function useCode(email, purpose, code) {
   const bad = (message) => Object.assign(new Error(message), { status: 400 });
+  const [counted] = await db().query('UPDATE email_codes SET tries = tries + 1 WHERE email = ? AND purpose = ? AND tries < 5 AND expires_at >= ?', [email, purpose, Date.now()]);
   const [[row]] = await db().query('SELECT * FROM email_codes WHERE email = ? AND purpose = ?', [email, purpose]);
   if (!row || row.expires_at < Date.now()) throw bad('This code has expired. Please ask for a new one.');
-  if (row.tries >= 5) throw bad('Too many wrong codes. Please ask for a new one.');
+  if (!counted.affectedRows) throw bad('Too many wrong codes. Please ask for a new one.');
   if (!/^\d{6}$/.test(String(code ?? '')) || !same(codeHash(email, purpose, String(code)), row.code_hash)) {
-    await db().query('UPDATE email_codes SET tries = tries + 1 WHERE email = ? AND purpose = ?', [email, purpose]);
-    throw bad(row.tries >= 4 ? 'Too many wrong codes. Please ask for a new one.' : 'That code is not right. Please check the email and try again.');
+    throw bad(row.tries >= 5 ? 'Too many wrong codes. Please ask for a new one.' : 'That code is not right. Please check the email and try again.');
   }
-  await db().query('DELETE FROM email_codes WHERE email = ? AND purpose = ?', [email, purpose]);
+  const [gone] = await db().query('DELETE FROM email_codes WHERE email = ? AND purpose = ? AND code_hash = ?', [email, purpose, row.code_hash]);
+  if (!gone.affectedRows) throw bad('This code was already used. Please ask for a new one.');
   const d = row.data;
   return (typeof d === 'string' ? JSON.parse(d) : d) ?? {};
 }

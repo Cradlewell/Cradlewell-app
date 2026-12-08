@@ -3,7 +3,7 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, SampleTag } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs } from '../../lib/dates.js';
 import { getPerson, getService } from '../../lib/catalog.js';
-import { displayStatus, canReschedule } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, currentNotifications } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
 
@@ -236,7 +236,7 @@ function Banners({ actions }) {
 // One Home for every customer, new or returning. Bookings and sessions live in the My Bookings tab.
 export function Home() {
   const { db, setDraft, now } = useStore();
-  const unread = db.notifications.filter((n) => !n.read).length;
+  const unread = currentNotifications(db.notifications, now).filter((n) => !n.read).length;
   const first = db.customer.name.split(' ')[0];
   const careStage = db.customer.careStage;
 
@@ -315,15 +315,16 @@ const notifIcon = {
 };
 
 export function Notifications() {
-  const { db, markRead, markAllRead } = useStore();
+  const { db, now, markRead, markAllRead } = useStore();
+  const list = currentNotifications(db.notifications, now); // last 3 days; read ones go a day after reading
   const open = (n) => { markRead(n.id); navigate(n.link); };
   return html`<div>
-    <${TopBar} title="Notifications" right=${db.notifications.some((n) => !n.read) && html`<button class="link-btn" onClick=${markAllRead}>Mark all read</button>`} />
+    <${TopBar} title="Notifications" right=${list.some((n) => !n.read) && html`<button class="link-btn" onClick=${markAllRead}>Mark all read</button>`} />
     <div class="page">
-      ${db.notifications.length === 0
-        ? html`<${Empty} icon="bell" title="No notifications yet." />`
+      ${list.length === 0
+        ? html`<${Empty} icon="bell" title="No new notifications." />`
         : html`<div class="list">
-          ${db.notifications.map((n) => html`<button class=${`notif ${n.read ? '' : 'unread'}`} onClick=${() => open(n)}>
+          ${list.map((n) => html`<button class=${`notif ${n.read ? '' : 'unread'}`} onClick=${() => open(n)}>
             <span class="ic"><${Icon} name=${notifIcon[n.type] || 'bell'} /></span>
             <span class="grow stack-sm" style="gap:2px">
               <span class="strong">${n.title}</span>
