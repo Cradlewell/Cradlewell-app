@@ -6,6 +6,7 @@ import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
+import { NurseOwnVisits } from './nurse.js';
 
 // Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
 export const Logo = () => html`<div class="logo" role="img" aria-label="Cradlewell">
@@ -55,7 +56,7 @@ export function visitInfo(db, s, now) {
   const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
   // Check-in and check-out PINs (with the server connected), today's visits only. The family gives the check-in PIN
   // to the nurse when she arrives and the check-out PIN when she leaves; she enters them in the nurse app.
-  // Each PIN shows from 30 minutes (PIN_OPENS_BEFORE_MIN) before the shift starts / ends; before that, the time it will appear.
+  // Each PIN shows from 1 hour before the shift starts / ends; before that, the time it will appear.
   const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
   const checkedIn = v?.step === 'check-out';
   const done = over || !!v?.checkedOutAt;
@@ -283,6 +284,7 @@ export function Home() {
         </div>
       </section>
 
+      <${NurseOwnVisits} />
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
       ${!db.bookings.some((b) => b.status !== 'cancelled') && html`<${MeetExperts} /><${HowItWorks} />`}

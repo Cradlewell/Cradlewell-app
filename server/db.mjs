@@ -116,24 +116,6 @@ const SCHEMA = [
     checked_out_at DATETIME NULL, checked_out_by VARCHAR(20) NULL,
     PRIMARY KEY (booking_id, date)
   )`,
-  // Nurse app: the Expo push token of each phone a nurse signed in on (POST /api/app/nurse/device).
-  `CREATE TABLE IF NOT EXISTS nurse_devices (
-    token VARCHAR(250) PRIMARY KEY, nurse_id VARCHAR(20) NOT NULL, updated_at DATETIME NOT NULL, INDEX (nurse_id)
-  )`,
-  // Nurse app: each nurse's last sign-in (POST /api/app/nurse/link). state: 'approved', or 'pending' (her account is not yet
-  // approved on the nurse app's own server, so she sees only "waiting for approval").
-  `CREATE TABLE IF NOT EXISTS nurse_app_links (
-    nurse_id VARCHAR(20) PRIMARY KEY, state VARCHAR(10) NOT NULL, linked_at DATETIME NOT NULL
-  )`,
-  // Nurse app sign-ins whose mobile number and email match no nurse in Nurses & experts (last 30 days), for the dashboard.
-  `CREATE TABLE IF NOT EXISTS nurse_app_unmatched (
-    k VARCHAR(200) PRIMARY KEY, name VARCHAR(120) NULL, email VARCHAR(160) NULL, phone VARCHAR(20) NULL, tried_at DATETIME NOT NULL
-  )`,
-  // Nurse app: notifications already sent (nurse-push.mjs), so each is sent once. kind: new | check-in | check-out.
-  `CREATE TABLE IF NOT EXISTS nurse_alerts (
-    booking_id VARCHAR(30) NOT NULL, date DATE NOT NULL, nurse_id VARCHAR(20) NOT NULL, kind VARCHAR(10) NOT NULL, sent_at DATETIME NOT NULL,
-    PRIMARY KEY (booking_id, date, nurse_id, kind), INDEX (date)
-  )`,
   // Phones and browsers that opened the app (one row each), for "App downloads" on the dashboard.
   // The app makes up a random ID the first time it opens; no personal data. Store download counts can replace this later.
   `CREATE TABLE IF NOT EXISTS app_installs (
@@ -200,10 +182,7 @@ async function open() {
   await admin.query(`CREATE DATABASE IF NOT EXISTS \`${config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await admin.end();
   const p = mysql.createPool({ ...config, dateStrings: true, connectionLimit: 8, multipleStatements: false });
-  const [[hadAlerts]] = await p.query("SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = ? AND table_name = 'nurse_alerts'", [config.database]);
   for (const sql of SCHEMA) await p.query(sql);
-  // First start with nurse notifications: visits already assigned count as announced (no flood of "new visit" messages).
-  if (!hadAlerts.n) await p.query("INSERT IGNORE INTO nurse_alerts (booking_id, date, nurse_id, kind, sent_at) SELECT booking_id, date, nurse_id, 'new', NOW() FROM nurse_shifts");
   await p.query(`INSERT IGNORE INTO meta (k, v) VALUES ('version', 1)`);
   // Nurses no longer have service areas (they work anywhere in Bengaluru): drop the old column.
   const [[old]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'service_areas'`, [config.database]);

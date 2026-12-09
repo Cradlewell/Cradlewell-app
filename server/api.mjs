@@ -2,8 +2,7 @@
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
-import { familyPins, familyDone, verifyPin, nurseVisits, nurseMonth } from './visit-codes.mjs';
-import { nurseAlertPass, validPushToken, testPushes } from './nurse-push.mjs';
+import { familyPins, verifyPin, nurseVisits } from './visit-codes.mjs';
 import {
   hashPassword, checkPassword, sessionToken, tokenClaim, tokenValid, bearer, googleTicket, readTicket,
   cleanMobile, cleanEmail, cleanName, checkNewPassword, tooManyTries, missed, clearMisses, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
@@ -17,7 +16,7 @@ import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
 import {
   schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
-  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry, shiftOption, moveNursingDays,
+  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry, shiftOption,
 } from '../src/lib/bookings.js';
 import { daySlots } from '../src/lib/slots.js';
 import { sessionMinutes, getNursingPackage } from '../src/lib/catalog.js';
@@ -119,94 +118,39 @@ route('GET', '/api/app/state', async ({ req, query }) => {
 }, { admin: false });
 
 // Other families' busy times, plus this family's check-in / check-out PINs for nurse visits.
-const sharedOut = async (id) => ({ ...await sharedFor(id, addDays(now().date, -1)), visitPins: await familyPins(id, now().date), visitsDone: await familyDone(id) });
+const sharedOut = async (id) => ({ ...await sharedFor(id, addDays(now().date, -1)), visitPins: await familyPins(id, now().date) });
 
-// ===== Nurses (Cradlewell nurse app) ===============================================================
-// A nurse signs in to the nurse app with her mobile number and a text code, on the nurse app's own server (NURSE_BACKEND_URL).
-// The app hands that sign-in to /nurse/link, which gives her this server's nurse sign-in when her mobile number and email
-// match a nurse in Nurses & experts and her account is approved on the nurse app's server. With it she sees the visits
-// assigned to her now (usual or backup), checks in and out with the family's PINs, and gets notifications (nurse-push.mjs).
+// ===== Nurses (same app, same sign-in screen) ====================================================
+// A nurse signs in like a family, with an account whose email and mobile number are the ones the care team saved
+// for her (Nurses & experts); see /nurse/me. Her screens show only the visits assigned to her now (usual or backup).
 const mobile10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
 const nurseKey = (n) => `${String(n.email ?? '').trim().toLowerCase()}|${mobile10(n.phone)}`;
 async function nurseOnly(req) {
   const claim = nurseClaim(bearer(req));
   if (claim) {
-    const [[n]] = await db().query(`SELECT p.id, p.name, p.phone, p.email, l.state FROM professionals p
-      LEFT JOIN nurse_app_links l ON l.nurse_id = p.id WHERE p.id = ? AND p.kind = 'nurse' AND p.active = 1`, [claim.id]);
-    if (n?.state === 'approved' && mobile10(n.phone).length === 10 && nurseTokenValid(claim, nurseKey(n))) return n;
+    const [[n]] = await db().query("SELECT id, name, phone, email FROM professionals WHERE id = ? AND kind = 'nurse' AND active = 1", [claim.id]);
+    if (n?.email && nurseTokenValid(claim, nurseKey(n))) return n;
   }
   throw fail(401, 'Please sign in again.');
 }
 
-// Body: { token, phone } = the nurse app's sign-in on its own server, and the mobile number she signed in with. We ask that
-// server who it is (GET /nurse/get-nurse); its mobile number was checked there with a text code. Her mobile number (from that
-// profile, else the one the app sends) and her email (from that profile) must both be those of one active nurse in
-// Nurses & experts, and her account must be approved there. Answers { nurse: { nurseId, name, token } }; 403 while she waits for
-// approval; 404 when nothing matches (kept for the dashboard). Changing her mobile number or email in the dashboard ends that sign-in.
-// Approval is decided on the nurse app's own server: its profile field NURSE_APPROVAL_FIELD, else the first of these it has.
-// No such field counts as not approved (and its field names are logged, to set NURSE_APPROVAL_FIELD).
-const APPROVAL_FIELDS = process.env.NURSE_APPROVAL_FIELD ? [process.env.NURSE_APPROVAL_FIELD]
-  : ['isApproved', 'approved', 'isVerified', 'verified', 'approvalStatus', 'profileStatus', 'status'];
-function approvedThere(pr) {
-  const f = APPROVAL_FIELDS.find((k) => pr[k] !== undefined && pr[k] !== null);
-  if (!f) { console.log('Nurse link: no approval field in the nurse server profile. Fields:', Object.keys(pr).join(', ')); return false; }
-  return pr[f] === true || /^(true|1|approved|active|verified|accepted)$/i.test(String(pr[f]));
-}
-const lowEmail = (v) => String(v ?? '').trim().toLowerCase();
-const NURSE_BACKEND = (process.env.NURSE_BACKEND_URL || 'https://prod.cradlewell.com').replace(/\/$/, '');
-route('POST', '/api/app/nurse/link', async ({ req, body }) => {
-  rateLimit(clientIp(req), 'nurse-link', 30, 3600e3);
-  const token = String(body?.token ?? '');
-  if (!token || token.length > 4000) throw fail(400, 'token is required.');
-  let r;
-  try {
-    r = await fetch(`${NURSE_BACKEND}/nurse/get-nurse`, { signal: AbortSignal.timeout(10000),
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'User-Agent': 'Cradlewell app' } });
-  } catch { throw fail(503, 'Could not reach the sign-in server. Please try again.'); }
-  if (r.status !== 200) throw fail(401, 'Please sign in again.');
-  const data = await r.json().catch(() => ({}));
-  // The nurse server sends { profile: {...}, status, isApproved }: read fields from both levels.
-  const pr = { ...data, ...(data?.profile ?? data?.nurse) };
-  const mobile = mobile10(pr.phoneNumber ?? pr.phone ?? pr.mobile ?? pr.mobileNumber ?? body?.phone);
-  const email = lowEmail(pr.email ?? pr.emailId);
-  // Testing only (NURSE_LINK_TRUST_APP=1 in .env.local): no approval on the nurse server needed, and with no email
-  // there the match is by mobile alone. That mobile may come from the app itself, so never turn this on in production.
-  const trustApp = process.env.NURSE_LINK_TRUST_APP === '1';
-  if (mobile.length !== 10 || (!email && !trustApp)) {
-    console.log('Nurse link: no mobile number or email in the nurse server profile. Fields:', Object.keys(pr).join(', '));
-    throw fail(404, 'Your mobile number or email could not be read. Please add them to your profile or contact the care team.');
-  }
-  const [rows] = await db().query("SELECT id, name, email, phone FROM professionals WHERE kind = 'nurse' AND active = 1");
-  const n = rows.find((x) => mobile10(x.phone) === mobile && ((trustApp && !email) || lowEmail(x.email) === email));
-  if (!n) {
-    const name = String(pr.fullName ?? pr.name ?? '').slice(0, 120) || null;
-    await db().query(`INSERT INTO nurse_app_unmatched (k, name, email, phone, tried_at) VALUES (?,?,?,?,NOW())
-      ON DUPLICATE KEY UPDATE name = VALUES(name), tried_at = NOW()`, [`${email}|${mobile}`.slice(0, 200), name, email.slice(0, 160), mobile]);
-    await db().query('DELETE FROM nurse_app_unmatched WHERE tried_at < NOW() - INTERVAL 30 DAY');
-    throw fail(404, 'Your mobile number and email do not match a Cradlewell nurse. Please ask the care team to check them.');
-  }
-  const state = trustApp || approvedThere(pr) ? 'approved' : 'pending';
-  await db().query('INSERT INTO nurse_app_links (nurse_id, state, linked_at) VALUES (?,?,NOW()) ON DUPLICATE KEY UPDATE state = VALUES(state), linked_at = NOW()', [n.id, state]);
-  if (state !== 'approved') throw fail(403, 'Your account is waiting for approval. You can use the app once the care team approves it.');
-  return { nurse: { nurseId: n.id, name: n.name, token: nurseToken(n.id, nurseKey(n)) } };
+// Same sign-in as families: is the signed-in account a nurse? Yes when both its email and its mobile number are the
+// ones the care team saved for an active nurse, however she signs in (email, mobile number or Google: it is one account).
+// The email was checked with a code (or by Google) and the family cannot change either, so nobody can become a nurse
+// by typing her mobile number alone (mobile numbers are not checked with a code).
+// Answers { nurse: { nurseId, name, token } } or { nurse: null }.
+route('GET', '/api/app/nurse/me', async ({ req, query }) => {
+  const id = query.get('customer');
+  if (!id) throw fail(400, 'customer is required.');
+  await ownOnly(req, id);
+  const [[c]] = await db().query('SELECT email, mobile FROM customers WHERE id = ?', [id]);
+  const email = String(c?.email ?? '').trim().toLowerCase();
+  const mobile = mobile10(c?.mobile);
+  const [rows] = email && mobile.length === 10
+    ? await db().query("SELECT id, name, email, phone FROM professionals WHERE kind = 'nurse' AND active = 1 AND LOWER(TRIM(email)) = ?", [email]) : [[]];
+  const n = rows.find((x) => mobile10(x.phone) === mobile);
+  return { nurse: n ? { nurseId: n.id, name: n.name, token: nurseToken(n.id, nurseKey(n)) } : null };
 }, { admin: false });
-
-// The nurse app saves its Expo push token here after sign-in, for notifications. Body: { pushToken }.
-route('POST', '/api/app/nurse/device', async ({ req, body }) => {
-  const n = await nurseOnly(req);
-  const t = String(body?.pushToken ?? '');
-  if (!validPushToken(t)) throw fail(400, 'pushToken must be an Expo push token.');
-  await db().query('INSERT INTO nurse_devices (token, nurse_id, updated_at) VALUES (?,?,NOW()) ON DUPLICATE KEY UPDATE nurse_id = VALUES(nurse_id), updated_at = NOW()', [t, n.id]);
-  return { ok: true };
-}, { admin: false });
-
-// Test servers only (CRADLEWELL_MAIL_TEST=1): runs the notification check now; answers what was "sent" to one phone.
-if (process.env.CRADLEWELL_MAIL_TEST === '1') {
-  route('POST', '/api/app/test/nurse-alerts', async ({ query }) => {
-    await nurseAlertPass(now());
-    return { sent: testPushes.filter((m) => m.to === query.get('to')) };
-  }, { admin: false });
-}
 
 // The signed-in nurse: her details, her visits, and how many visits she has finished.
 route('GET', '/api/app/nurse/visits', async ({ req }) => {
@@ -214,16 +158,6 @@ route('GET', '/api/app/nurse/visits', async ({ req }) => {
   const t = now();
   const [[{ done }]] = await db().query('SELECT COUNT(*) AS done FROM shift_checks WHERE checked_out_by = ?', [n.id]);
   return { nurse: { id: n.id, name: n.name, phone: n.phone ?? '', email: n.email }, now: t, done, visits: await nurseVisits(n.id, t) };
-}, { admin: false });
-
-// One month of the nurse's visits (with check-in / check-out times) and leaves, for her Schedule and Attendance.
-// ?month=YYYY-MM (default: this month).
-route('GET', '/api/app/nurse/month', async ({ req, query }) => {
-  const n = await nurseOnly(req);
-  const t = now();
-  const month = query.get('month') || t.date.slice(0, 7);
-  if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw fail(400, 'month must be YYYY-MM.');
-  return { now: t, ...await nurseMonth(n.id, month) };
 }, { admin: false });
 
 // Is the PIN the nurse typed right for her visit? If so the check-in or check-out is recorded.
@@ -804,15 +738,6 @@ async function autoCoverTick() {
 }
 export function startAutoCover() {
   setInterval(autoCoverTick, Number(process.env.AUTO_COVER_TICK_MS ?? 30000)).unref();
-  setInterval(nurseAlertTick, Number(process.env.NURSE_ALERT_TICK_MS ?? 60000)).unref();
-}
-
-// Nurse app notifications (new visits, check-in and check-out reminders), once a minute: see nurse-push.mjs.
-let alerting = false;
-async function nurseAlertTick() {
-  if (alerting) return;
-  alerting = true;
-  try { await connect(); await nurseAlertPass(now()); } catch (e) { if (db()) console.log('Nurse notifications failed:', e.message); } finally { alerting = false; }
 }
 
 // ===== Admin: overview ===========================================================================
@@ -1072,33 +997,6 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
   });
   for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted');
   return { ok: true };
-});
-
-// Nurse app page: each active nurse's nurse-app sign-in (approved / waiting for approval / not signed in yet), phones saved for
-// notifications, today's visits with check-in and check-out times, and recent sign-ins that matched no nurse.
-route('GET', '/api/admin/nurse-app', async () => {
-  const t = now();
-  const [nurses] = await db().query(`SELECT p.id, p.name, p.phone, p.email, l.state, l.linked_at,
-      (SELECT COUNT(*) FROM nurse_devices d WHERE d.nurse_id = p.id) AS phones
-    FROM professionals p LEFT JOIN nurse_app_links l ON l.nurse_id = p.id
-    WHERE p.kind = 'nurse' AND p.active = 1 ORDER BY p.name`);
-  // Today's visits, and yesterday's night shifts not yet checked out.
-  const [visits] = await db().query(`SELECT s.nurse_id, s.booking_id, s.date, s.start, s.end, s.original_nurse_id, cu.name AS family,
-      c.checked_in_at, c.checked_out_at
-    FROM nurse_shifts s LEFT JOIN shift_checks c ON c.booking_id = s.booking_id AND c.date = s.date
-    LEFT JOIN customers cu ON cu.id = s.customer_id
-    WHERE s.date = ? OR (s.date = ? AND c.checked_in_at IS NOT NULL AND c.checked_out_at IS NULL)
-    ORDER BY s.date, s.start`, [t.date, addDays(t.date, -1)]);
-  const [unmatched] = await db().query('SELECT name, email, phone, tried_at FROM nurse_app_unmatched ORDER BY tried_at DESC LIMIT 50');
-  return {
-    now: t,
-    nurses: nurses.map((n) => ({ id: n.id, name: n.name, phone: n.phone ?? '', email: n.email ?? '', state: n.state ?? 'none',
-      linkedAt: n.linked_at ?? null, phones: Number(n.phones) })),
-    visits: visits.map((v) => ({ nurseId: v.nurse_id, bookingId: v.booking_id, date: v.date, start: v.start, end: v.end,
-      backup: !!v.original_nurse_id, family: v.family ?? 'Family',
-      checkedInAt: v.checked_in_at ?? null, checkedOutAt: v.checked_out_at ?? null })),
-    unmatched: unmatched.map((u) => ({ name: u.name ?? '', email: u.email ?? '', phone: u.phone ?? '', triedAt: u.tried_at })),
-  };
 });
 
 route('GET', '/api/admin/payments', async () => {
@@ -1511,31 +1409,6 @@ route('POST', '/api/admin/messages/:id', async ({ params, body }) => {
 route('POST', '/api/admin/cover', async ({ body }) => {
   await loadPros();
   return { dates: await coverOne(body) };
-});
-
-// The family asked (e.g. on WhatsApp) to move their nursing days. Body: { from, start }: every day of the booking from
-// `from` that has not started moves to the service days from `start` (moveNursingDays). The family app, the nurse app
-// and the nurse's alerts read the saved shifts, so they all follow. Answers { moves: [{ from, to }], onLeave: [dates] }.
-route('POST', '/api/admin/bookings/:id/move-days', async ({ params, body }) => {
-  await loadPros();
-  const [[b]] = await db().query("SELECT customer_id FROM bookings WHERE id = ? AND type = 'nursing'", [params.id]);
-  if (!b) throw fail(404, 'Nursing booking not found.');
-  const [checks] = await db().query('SELECT date FROM shift_checks WHERE booking_id = ? AND checked_in_at IS NOT NULL', [params.id]);
-  const ctx = { shifts: await allShifts(), leaves: await loadLeaves(), checked: checks.map((c) => c.date) };
-  let family;
-  const out = await changeCustomer(b.customer_id, (data) => {
-    family = data;
-    return moveNursingDays(data, { bookingId: params.id, from: String(body.from ?? ''), start: String(body.start ?? '') }, now(), ctx);
-  });
-  const fam = { id: family.customer.id, name: family.customer.name, mobile: family.customer.mobile };
-  const list = out.moves.map((m) => `${m.from} → ${m.to}`).join(', ');
-  await saveMessages([
-    { kind: 'family', to: fam, phone: fam.mobile, channel: 'app', status: 'delivered', subject: out.db.notifications[0].title, body: out.db.notifications[0].body, bookingId: params.id },
-    { kind: 'nurse', to: { id: out.nurse.id, name: out.nurse.name }, phone: out.nurse.phone, subject: `Visit dates changed: ${fam.name}`, bookingId: params.id,
-      body: `Hello ${out.nurse.name.split(' ')[0]}, ${fam.name}'s visits have moved: ${list}. Same shift timings. Your Cradlewell nurse app shows the new dates.` },
-  ]);
-  await bumpVersion();
-  return { moves: out.moves, onLeave: out.onLeave };
 });
 
 // Assigns the best available nurse to every shift that needs cover.

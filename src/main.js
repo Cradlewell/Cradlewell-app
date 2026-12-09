@@ -6,6 +6,7 @@ import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
 import { PlanDetail, PlanSchedule, PlanExperts, YogaSwap, YogaChoice, YogaSchedule } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { VisitDetails } from './ui/screens/visit.js';
+import { NurseVisitDetails } from './ui/screens/nurse.js';
 import { BookStart, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
 import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
 import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/checkout.js';
@@ -34,6 +35,7 @@ const ROUTES = [
   ['/yoga/:id', YogaChoice, 'bookings'],
   ['/care/plan/:id', PlanDetail, 'bookings'],
   ['/visit/:id', VisitDetails, null], // one home nursing visit (shift)
+  ['/nurse-visit/:bookingId/:date', NurseVisitDetails, null], // a nurse's own visit, with Check in / Check out
   ['/pro/:id/visit', ProProfile, null], // from a booking, visit or reschedule: the profile only, no booking buttons
   ['/pro/:id', ProProfile, null],
   ['/book-expert', BookExpert, 'experts'],

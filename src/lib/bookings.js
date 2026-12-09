@@ -2,7 +2,7 @@
 // In production these run server-side (Supabase) with verified payment webhooks.
 import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
 import { slotState, onLeave } from './slots.js';
-import { checkNurse, dateConflict, serviceDates, validateRange, earliestStart } from './nursing.js';
+import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
 import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN } from '../config.js';
 
@@ -523,59 +523,6 @@ export function extensionStart(db, plan, now, weeklyOff = [0]) {
 }
 
 export const pendingReplacement = (db, planId) => (db.replacementRequests ?? []).find((r) => r.bookingId === planId && r.status === 'received');
-
-// Care team (CRM): the family asked (e.g. on WhatsApp) to move their nursing days. Every day of the booking from `from`
-// on that has not started is moved, in order, to the service days from `start` (weekly offs skipped, the same number of
-// days). Moved days go back to the booking's nurse (a backup was only for the old dates). Days already checked in
-// (`checked`: dates) never move. ctx: { shifts: every nurse's shifts, leaves }. Answers { db, moves: [{ from, to }],
-// onLeave: [dates the nurse is on leave: they need a backup] } or { db, error }.
-export function moveNursingDays(db, { bookingId, from, start }, now, { shifts, leaves, checked = [] }) {
-  const b = db.bookings.find((x) => x.id === bookingId);
-  if (!b || b.type !== 'nursing' || b.status === 'cancelled') return { db, error: 'Nursing booking not found.' };
-  if (!validDateTime(from, '00:00') || !validDateTime(start, '00:00')) return { db, error: 'Choose the dates again.' };
-  const weeklyOff = getNursingPackage(b.packageId)?.weeklyOff ?? [0];
-  const mine = db.nurseShifts.filter((s) => s.bookingId === bookingId);
-  const started = (s) => checked.includes(s.date) || s.date < now.date || (s.date === now.date && now.time >= s.start);
-  const moving = mine.filter((s) => s.date >= from && !started(s)).sort((a, c) => a.date.localeCompare(c.date));
-  if (!moving.length) return { db, error: 'No days left to move from this date: they have started or passed.' };
-  if (weeklyOff.includes(dow(start))) return { db, error: 'The new start date is a Sunday (weekly off). Choose another day.' };
-  const first = moving[0];
-  if (start < now.date || (start === now.date && now.time >= first.start)) return { db, error: "The new dates must start from a shift that has not started yet." };
-  const kept = mine.filter((s) => !moving.includes(s)).map((s) => s.date);
-  const to = [];
-  for (let d = start; to.length < moving.length; d = addDays(d, 1)) if (!weeklyOff.includes(dow(d)) && !kept.includes(d)) to.push(d);
-  if (to.every((d, i) => d === moving[i].date)) return { db, error: 'These are already the dates.' };
-  const nurse = getPerson(b.proId);
-  if (!nurse) return { db, error: 'The booking has no nurse.' };
-  const others = shifts.filter((s) => s.bookingId !== bookingId);
-  const req = { shiftType: b.shiftType, shiftStart: first.start, shiftEnd: first.end };
-  const ctx = { shifts: others, leaves, reservations: [], nowMs: 0 };
-  const clash = [];
-  const leaveDays = [];
-  for (const d of to) {
-    const why = dateConflict(nurse, d, req, ctx);
-    if (why === 'On leave') leaveDays.push(d); else if (why) clash.push(`${fmtDate(d)} (${why.toLowerCase()})`);
-  }
-  if (clash.length) return { db, error: `${nurse.name} is not free on ${clash.join(', ')}. Choose other dates, or move fewer days.` };
-  const moves = moving.map((s, i) => ({ from: s.date, to: to[i] }));
-  const newDate = new Map(moves.map((m) => [m.from, m.to]));
-  const dates = [...kept, ...to].sort();
-  let [next, n] = bump(db);
-  next = {
-    ...next,
-    bookings: next.bookings.map((x) => (x.id === bookingId ? { ...x, dates, start: dates[0], end: dates.at(-1) } : x)),
-    sessions: next.sessions.map((s) => (s.bookingId === bookingId && s.mode === 'home' && newDate.has(s.date)
-      ? (({ coverFor: _c, ...rest }) => ({ ...rest, date: newDate.get(s.date), proId: nurse.id }))(s) : s)),
-    nurseShifts: [
-      ...next.nurseShifts.filter((s) => !(s.bookingId === bookingId && newDate.has(s.date))),
-      ...moving.map(({ originalNurseId: _o, coverReason: _r, ...s }) => ({ ...s, date: newDate.get(s.date), nurseId: nurse.id })),
-    ],
-  };
-  next = note(next, n, 'booking', 'Care dates changed',
-    `As you asked, newborn nursing with ${nurse.name} now runs ${fmtRange(dates[0], dates.at(-1))} (${moves.length} day${moves.length === 1 ? '' : 's'} moved). Same shift timings.`,
-    `/care/plan/${bookingId}`, now);
-  return { db: next, moves, onLeave: leaveDays, nurse };
-}
 
 export function requestReplacement(db, planId, { reason, details, when, date }, now) {
   const plan = db.bookings.find((b) => b.id === planId && b.type === 'nursing' && !b.extendsBookingId && b.status !== 'cancelled');

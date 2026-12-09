@@ -1,7 +1,7 @@
 // Visit Details: one home nursing visit (one shift). Opened from Home > Nurse visits and from the
 // nursing package card in My Bookings. Visit status follows the clock: before the start the nurse is expected,
 // during the shift it is in progress, after the end it is completed. With the server, today's visit also shows the
-// check-in PIN (then the check-out PIN) that the family gives the nurse; she types it in the Cradlewell nurse app.
+// check-in PIN (then the check-out PIN) that the family gives the nurse; she types it in her Visit Details (nurse.js).
 import { html, Icon } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty } from '../components.js';

@@ -1,8 +1,8 @@
 // Check-in and check-out PINs for home nursing visits.
 // The family sees a 4-digit PIN for today's visit in their app: the check-in PIN until the nurse has checked in,
-// then a different check-out PIN until she has checked out. The check-in PIN opens PIN_OPENS_BEFORE_MIN (30) minutes before the shift
-// starts and the check-out PIN 30 minutes before it ends: the app shows it from then and the server accepts it from then. The nurse, signed in to
-// the Cradlewell nurse app, types it on her visit, which checks it with POST /api/app/nurse/check. A PIN belongs to the visit (booking + date), not to a nurse: if a backup
+// then a different check-out PIN until she has checked out. The check-in PIN opens 1 hour before the shift starts
+// and the check-out PIN 1 hour before it ends: the app shows it from then and the server accepts it from then. The nurse, signed in to the same app,
+// types it on her visit screen, which checks it with POST /api/app/nurse/check. A PIN belongs to the visit (booking + date), not to a nurse: if a backup
 // nurse replaces the usual one, the same PINs work for the backup nurse only.
 // PINs are not stored: they are worked out from the booking, the date, the step and a secret in .env.local.
 // Check-in and check-out times are kept in shift_checks.
@@ -25,14 +25,6 @@ function visitPin(bookingId, date, step = 'check-in') {
   return String(h.readUInt32BE(0) % 10000).padStart(4, '0');
 }
 
-// For the family's app: the visits that are completed, meaning the nurse confirmed both the check-in and the check-out PIN.
-export async function familyDone(customerId) {
-  const [rows] = await db().query(`SELECT c.booking_id, c.date FROM shift_checks c
-    JOIN nurse_shifts s ON s.booking_id = c.booking_id AND s.date = c.date
-    WHERE s.customer_id = ? AND c.checked_in_at IS NOT NULL AND c.checked_out_at IS NOT NULL`, [customerId]);
-  return rows.map((r) => ({ bookingId: r.booking_id, date: r.date }));
-}
-
 // For the family's app: yesterday's (a night shift may still be going), today's and tomorrow's visits.
 // step: which PIN to show now ('check-in', 'check-out', or null once the nurse has checked out).
 export async function familyPins(customerId, today) {
@@ -48,12 +40,12 @@ export async function familyPins(customerId, today) {
 
 // For the nurse's screens: her visits from yesterday (a night shift may still be going) to 2 weeks ahead,
 // with the family's name, phone and address, and whether check-in or check-out is open now.
-// step: 'check-in' | 'check-out' | 'done'. open: the PIN can be entered now (from 30 minutes before start / end).
+// step: 'check-in' | 'check-out' | 'done'. open: the PIN can be entered now (from 1 hour before start / end).
 export async function nurseVisits(nurseId, now) {
-  const [rows] = await db().query(`SELECT s.booking_id, s.date, s.start, s.end, s.shift_type, s.customer_id, s.original_nurse_id, op.name AS cover_name,
+  const [rows] = await db().query(`SELECT s.booking_id, s.date, s.start, s.end, s.shift_type, s.customer_id, s.original_nurse_id,
       c.checked_in_at, c.checked_out_at, cu.name AS family, cu.mobile, b.option_label, b.data
     FROM nurse_shifts s LEFT JOIN shift_checks c ON c.booking_id = s.booking_id AND c.date = s.date
-    LEFT JOIN customers cu ON cu.id = s.customer_id LEFT JOIN bookings b ON b.id = s.booking_id LEFT JOIN professionals op ON op.id = s.original_nurse_id
+    LEFT JOIN customers cu ON cu.id = s.customer_id LEFT JOIN bookings b ON b.id = s.booking_id
     WHERE s.nurse_id = ? AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start`, [nurseId, addDays(now.date, -1), addDays(now.date, 14)]);
   const nowAbs = absMin(now.date, now.time);
   const visits = rows.map((r) => {
@@ -63,7 +55,7 @@ export async function nurseVisits(nurseId, now) {
     const data = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
     const a = data?.address;
     return {
-      bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, coverFor: r.original_nurse_id ?? null, coverForName: r.cover_name ?? null,
+      bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, coverFor: r.original_nurse_id ?? null,
       family: r.family ?? 'Family', familyPhone: r.mobile ?? '', care: r.option_label ?? 'Newborn nursing',
       address: a ? [a.line1, a.area, a.city].filter(Boolean).join(', ') : '',
       step, open: opens !== null && nowAbs >= opens, opensAt: opens === null ? null : fromMin(((opens % 1440) + 1440) % 1440),
@@ -74,33 +66,6 @@ export async function nurseVisits(nurseId, now) {
   // Yesterday's visits only while a night shift is still going (or not yet checked out).
   return visits.filter((v) => v.date !== addDays(now.date, -1) || v.step === 'check-out' || (v.step === 'check-in' && v.endsAbs > nowAbs))
     .map(({ endsAbs: _e, ...v }) => v);
-}
-
-// For the nurse's Schedule and Attendance: one month (YYYY-MM) of her visits with the check-in / check-out times,
-// and her leaves that touch the month. Times are HH:MM; a visit is completed when both times are set.
-export async function nurseMonth(nurseId, month) {
-  const from = `${month}-01`;
-  const to = addDays(addDays(from, 31).slice(0, 7) + '-01', -1); // last day of the month
-  const [rows] = await db().query(`SELECT s.booking_id, s.date, s.start, s.end, s.original_nurse_id, op.name AS cover_name,
-      c.checked_in_at, c.checked_out_at, cu.name AS family, b.option_label, b.data
-    FROM nurse_shifts s LEFT JOIN shift_checks c ON c.booking_id = s.booking_id AND c.date = s.date
-    LEFT JOIN customers cu ON cu.id = s.customer_id LEFT JOIN bookings b ON b.id = s.booking_id LEFT JOIN professionals op ON op.id = s.original_nurse_id
-    WHERE s.nurse_id = ? AND s.date BETWEEN ? AND ? ORDER BY s.date, s.start`, [nurseId, from, to]);
-  const [leaves] = await db().query('SELECT from_date, to_date, kind, reason FROM leaves WHERE pro_id = ? AND from_date <= ? AND to_date >= ? ORDER BY from_date',
-    [nurseId, to, from]);
-  return {
-    month,
-    visits: rows.map((r) => {
-      const data = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-      return {
-        bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, coverFor: r.original_nurse_id ?? null, coverForName: r.cover_name ?? null,
-        family: r.family ?? 'Family', care: r.option_label ?? 'Newborn nursing', area: data?.address?.area ?? '',
-        checkedInAt: r.checked_in_at?.slice(11, 16) ?? null, checkedOutAt: r.checked_out_at?.slice(11, 16) ?? null,
-        checkedOutOn: r.checked_out_at?.slice(0, 10) ?? null,
-      };
-    }),
-    leaves: leaves.map((l) => ({ from: l.from_date, to: l.to_date, kind: l.kind, reason: l.reason })),
-  };
 }
 
 // Wrong PINs: 5 tries per visit and step, then 10 minutes' wait (4 digits must not be guessable).
@@ -123,7 +88,7 @@ export async function verifyPin({ bookingId, date, nurseId, pin, step = 'check-i
   if (step === 'check-in' && c?.checked_out_at) throw fail(409, 'This visit is already finished.');
   const opens = pinOpensAbs(s, step, PIN_OPENS_BEFORE_MIN);
   if (absMin(now.date, now.time) < opens) {
-    throw fail(409, `${step === 'check-in' ? 'Check-in' : 'Check-out'} opens at ${fmtTime(fromMin(((opens % 1440) + 1440) % 1440))}, ${PIN_OPENS_BEFORE_MIN} minutes before the shift ${step === 'check-in' ? 'starts' : 'ends'}.`);
+    throw fail(409, `${step === 'check-in' ? 'Check-in' : 'Check-out'} opens at ${fmtTime(fromMin(((opens % 1440) + 1440) % 1440))}, 1 hour before the shift ${step === 'check-in' ? 'starts' : 'ends'}.`);
   }
   // Read, counted and compared in one step (no waiting in between), so PINs sent at the same moment
   // cannot all get past the limit: the 6th one sees the wait.

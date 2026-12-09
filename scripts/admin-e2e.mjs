@@ -78,7 +78,7 @@ await step('overview', async () => {
   const x = await t();
   check('02 KPIs', ['Sessions today', 'Nurses on duty today', 'Active nursing plans', 'Collected today', 'Needs action', 'Collected this month', 'Refunds this month', 'App downloads'].every((k) => x.includes(k)));
   // Fixed clock: Thu 3 Dec, 3:52 PM. Suma's day shift started at 9:00 with no check-in; Lakshmi's night shift starts at 9:00 PM.
-  check('    Check-ins: late nurse and later today', x.includes('Suma P. · Meghna Das') && x.includes('6 h 52 min late') && x.includes('Lakshmi K. · Fatima Khan') && x.includes('Check-in PIN opens 8:30 PM'), x.slice(x.indexOf("Today's nurse check-ins"), x.indexOf("Today's nurse check-ins") + 400));
+  check('    Check-ins: late nurse and later today', x.includes('Suma P. · Meghna Das') && x.includes('6 h 52 min late') && x.includes('Lakshmi K. · Fatima Khan') && x.includes('Check-in PIN opens 8:00 PM'), x.slice(x.indexOf("Today's nurse check-ins"), x.indexOf("Today's nurse check-ins") + 400));
   check('    The three package cards', ['Pregnancy packages', 'Nursing care packages', 'Expert session packages', 'Month 3–4', '3-Day Trial', 'Care extensions', 'Postnatal Yoga · 4 sessions'].every((k) => x.includes(k)));
   const before = (await api('/admin/overview')).downloads;
   await api('/app/install', 'POST', { installId: 'test-phone-0001', platform: 'android' });
@@ -287,17 +287,6 @@ await step('bookings & payments', async () => {
   await p.hash('/payments'); await sleep(600);
   check('11 Payments', (await t()).includes('Collected in December') && (await t()).includes('Demo payments only'));
   await shot('a09-payments');
-});
-
-await step('nurse app page', async () => {
-  await p.hash('/nurse-app'); await sleep(700);
-  const x = await t();
-  const d = await api('/admin/nurse-app');
-  const today = d.visits.filter((v) => v.date === d.now.date);
-  check('14 Nurse app page: today\'s visits with check-in status, and every nurse\'s app sign-in', x.includes('Nurse app') && x.includes("Today's visits")
-    && today.length > 0 && today.every((v) => x.includes(v.family)) && x.includes('Not checked in')
-    && x.includes('Not signed in yet') && x.includes('Phones for alerts') && x.includes('Waiting for approval'), x.slice(0, 400));
-  await shot('a11-nurse-app');
 });
 
 const errors = p.errors.filter((e) => !/favicon|Unauthorized|Conflict/.test(e)); // 401/409 come from the deliberate wrong-password and refused-removal checks
