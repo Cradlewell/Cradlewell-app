@@ -71,6 +71,7 @@ const PAGES = [
   ['/team', 'Nurses & experts', 'users'],
   ['/bookings', 'Bookings', 'receipt'],
   ['/payments', 'Payments', 'indian-rupee'],
+  ['/families', 'Families', 'house'],
   ['/messages', 'Messages', 'message-square'],
 ];
 
@@ -102,7 +103,7 @@ function App() {
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const page = PAGES.find(([p]) => p === path) ?? PAGES[0];
-  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/messages': Messages }[page[0]];
+  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/families': Families, '/messages': Messages }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
@@ -1041,6 +1042,58 @@ function Payments() {
     ${period.kind === 'month' && html`<${MonthlyRecord} rows=${d} dateOf=${(p) => p.date} current=${period.kind === 'month' ? period.month : null}
       onPick=${(m) => setPeriod((x) => ({ ...x, kind: 'month', month: m }))}
       cols=${[['Payments', (l) => l.length], ['Collected', (l) => rupees(sum(l, 'paid')), true], ['Refunded', (l) => rupees(sum(l, 'refunded')), true]]} />`}`;
+}
+
+// Family accounts. "Delete permanently" removes the account and everything linked to it from the database.
+function Families() {
+  const state = useData('/admin/customers');
+  const [q, setQ] = useState('');
+  const [del, setDel] = useState(null);
+  const d = state.data;
+  const rows = (d ?? []).filter((c) => !q || `${c.id} ${c.name} ${c.mobile ?? ''} ${c.email ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const pg = usePages(rows, q);
+  if (!d) return html`<${Loading} state=${state} />`;
+  return html`
+    <div class="toolbar">
+      <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search name, mobile, email, account ID" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
+      <span class="muted small">${d.length} account${d.length === 1 ? '' : 's'}</span>
+    </div>
+    <div class="card table-wrap"><table>
+      <thead><tr><th>Account</th><th>Mobile</th><th>Email</th><th class="num">Bookings</th><th>Upcoming</th><th></th></tr></thead>
+      <tbody>${pg.rows.map((c) => html`<tr>
+        <td><div class="strong">${c.name}</div><div class="small muted">${c.id}${c.area ? ` · ${c.area}` : ''}${c.signedUp ? '' : ' · demo / not signed up'}</div>
+          ${c.deleteAsked && html`<span class="chip bad">Asked to delete</span>`}</td>
+        <td class="small">${c.mobile || '—'}</td><td class="small">${c.email || '—'}</td>
+        <td class="num">${c.bookings}</td>
+        <td class="small">${[c.visitsLeft && `${c.visitsLeft} nurse visit${c.visitsLeft === 1 ? '' : 's'}`, c.sessionsLeft && `${c.sessionsLeft} session${c.sessionsLeft === 1 ? '' : 's'}`].filter(Boolean).join(', ') || '—'}</td>
+        <td><button class="btn sm danger" onClick=${() => setDel(c)}><${Icon} name="trash-2" size=${15} />Delete permanently</button></td>
+      </tr>`)}
+      ${rows.length === 0 && html`<tr><td colspan="6" class="empty">No accounts found.</td></tr>`}</tbody></table></div>
+    <${Pager} p=${pg} noun="accounts" />
+    ${del && html`<${DeleteFamily} c=${del} onClose=${() => setDel(null)} />`}`;
+}
+
+// Typing the account ID first, so an account is never deleted by a stray click.
+function DeleteFamily({ c, onClose }) {
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const upcoming = c.visitsLeft + c.sessionsLeft;
+  const remove = async () => {
+    setBusy(true); setErr(null);
+    try { await api(`/admin/customers/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); toast(`${c.name}'s account was deleted permanently.`); refreshAll(); onClose(); }
+    catch (e) { setErr(e.message); setBusy(false); }
+  };
+  const footer = html`<button class="btn" onClick=${onClose}>Keep account</button>
+    <button class="btn danger-solid" disabled=${busy || typed.trim() !== c.id} onClick=${remove}><${Icon} name="trash-2" size=${16} />${busy ? 'Deleting…' : 'Delete permanently'}</button>`;
+  return html`<${Modal} title=${`Delete ${c.name}'s account`} onClose=${onClose} footer=${footer}>
+    <div class="stack">
+      <p style="margin:0">This deletes the account and everything linked to it from the database: sign-in, profile, addresses, ${c.bookings} booking${c.bookings === 1 ? '' : 's'}, payments, nurse visits, requests and messages. <b>This cannot be undone.</b></p>
+      ${upcoming > 0 && html`<div class="alert bad"><${Icon} name="triangle-alert" /><div>${c.name} still has ${upcoming} upcoming visit${upcoming === 1 ? '' : 's'} or session${upcoming === 1 ? '' : 's'}. They will be cancelled and the nurses' and experts' time freed. Tell the nurses on WhatsApp.</div></div>`}
+      ${err && html`<div class="alert bad" role="alert">${err}</div>`}
+      <label class="f">Type <b>${c.id}</b> to confirm<input class="input" aria-label="Account ID to confirm" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></label>
+    </div>
+  <//>`;
 }
 
 render(html`<${App} />`, document.getElementById('root'));

@@ -287,6 +287,30 @@ describe('cases the app must refuse', () => {
     const slot = nextAvailableSlot(getPerson(s.proId), 45, expertCtx(d, NOW), '2026-12-09');
     expect(rescheduleSession(d, s.id, slot.date, slot.time, NOW).error).toContain('package ends');
   });
+  it('nursing dates must be real calendar days ("2026-12-1" would sort before today and pass)', () => {
+    const nursing = { packageId: 'trial-3', start: '2026-12-1', end: '2026-12-05', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
+    expect(confirmNursingBooking(base, { nurseId: 'CW-N-001', nursing }, { now: NOW, nowMs: T0, method: 'UPI' }).error).toContain('dates again');
+    expect(confirmNursingBooking(base, { nurseId: 'CW-N-001', nursing: { ...nursing, start: '2026-12-07', end: '2026-12-32' } }, { now: NOW, nowMs: T0, method: 'UPI' }).error).toContain('dates again');
+  });
+  it('a package-only session cannot be bought on its own', () => {
+    const out = confirmConsultBooking(base, { serviceId: 'birth-prep', proId: 'CW-E-002', optionId: 'bp-single', date: '2026-12-15', time: '09:00' }, { now: NOW, method: 'UPI' });
+    expect(out.error).toContain('only with a pregnancy package');
+  });
+  it('a pregnancy package must match the chosen month', async () => {
+    const { confirmPackageBooking } = await import('../src/lib/bookings.js');
+    expect(confirmPackageBooking(base, { packageId: 'preg-m9', stage: { type: 'pregnancy', month: 3 } }, { now: NOW, method: 'UPI' }).error).toContain('no longer available');
+    expect(confirmPackageBooking(base, { packageId: 'preg-m9' }, { now: NOW, method: 'UPI' }).error).toContain('no longer available');
+    expect(confirmPackageBooking(base, { packageId: 'preg-m9', stage: { type: 'pregnancy', month: 9 } }, { now: NOW, method: 'UPI' }).error).toBe(undefined);
+  });
+  it('a family cannot book an included session after the nursing plan has ended', async () => {
+    const { schedulePackageSession } = await import('../src/lib/bookings.js');
+    const ended = { id: 'CW-B-7', type: 'nursing', packageId: 'care-15-expert', customerId: base.customer.id, proId: 'CW-N-001', status: 'completed', start: '2026-11-01', end: '2026-11-20' };
+    const out = schedulePackageSession({ ...base, bookings: [ended] }, { bookingId: 'CW-B-7', serviceId: 'lactation', proId: 'CW-E-002', date: '2028-01-12', start: '09:00' }, NOW, [], { byCustomer: true });
+    expect(out.error).toContain('has ended');
+  });
+  it('replacement: a date that does not exist is refused', () => {
+    expect(ask({ when: 'date', date: '2026-12-32' }).error).toContain('Choose the date');
+  });
   it('paying checks the care dates again: a shift that started today is refused', () => {
     const nursing = { packageId: 'trial-3', start: '2026-12-03', end: '2026-12-05', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
     expect(confirmNursingBooking(base, { nurseId: 'CW-N-001', nursing }, { now: NOW, nowMs: T0, method: 'UPI' }).error).toContain('already started');
@@ -325,7 +349,7 @@ describe('pregnancy combination packages', () => {
   it('is paid in the app, then the care team schedules each session within the package', async () => {
     const { confirmPackageBooking, packageProgress, schedulePackageSession } = await import('../src/lib/bookings.js');
     const db = buildSeed('new');
-    const bought = confirmPackageBooking(db, { packageId: 'preg-m5' }, { now: NOW, method: 'UPI' });
+    const bought = confirmPackageBooking(db, { packageId: 'preg-m5', stage: { type: 'pregnancy', month: 5 } }, { now: NOW, method: 'UPI' });
     expect(bought.booking.type).toBe('package');
     expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === 11700)).toBe(true);
     expect(packageProgress(bought.db, bought.booking).left).toBe(10);
@@ -344,7 +368,7 @@ describe('pregnancy combination packages', () => {
     const { confirmPackageBooking, schedulePackageSession, sessionsToSchedule } = await import('../src/lib/bookings.js');
     const base = buildSeed('new');
     const nurse = { id: 'CW-B-NX', type: 'nursing', customerId: base.customer.id, packageId: 'care-45-expert', start: '2026-12-07', end: '2027-01-30', dates: [], status: 'confirmed' };
-    let db = confirmPackageBooking({ ...base, bookings: [...base.bookings, nurse] }, { packageId: 'preg-m5' }, { now: NOW, method: 'UPI' }).db;
+    let db = confirmPackageBooking({ ...base, bookings: [...base.bookings, nurse] }, { packageId: 'preg-m5', stage: { type: 'pregnancy', month: 5 } }, { now: NOW, method: 'UPI' }).db;
     const pkgId = db.bookings.find((b) => b.type === 'package').id;
     const todo = sessionsToSchedule(db, NOW).map((i) => `${i.booking.id === 'CW-B-NX' ? 'nurse' : 'pkg'}:${i.serviceId}:${i.left}`);
     expect(todo.join(',')).toBe('nurse:lactation:1,nurse:mental-wellness:1,nurse:nutrition:1,pkg:nutrition:1,pkg:mental-wellness:1'); // yoga is left to the care team

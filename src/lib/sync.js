@@ -9,7 +9,8 @@ const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservatio
 export function apiBase() {
   try { if (localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
   if (typeof window !== 'undefined' && window.CRADLEWELL_API) return String(window.CRADLEWELL_API).replace(/\/$/, '');
-  return typeof location !== 'undefined' && /^https?:$/.test(location.protocol) ? '' : null;
+  // The phone app loads the page from https://cradlewell-app.invalid/, which is not a server.
+  return typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !location.hostname.endsWith('.invalid') ? '' : null;
 }
 
 // What this customer owns (compared to decide whether there is anything to save).

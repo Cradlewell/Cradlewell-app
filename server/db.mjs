@@ -8,7 +8,7 @@ import mysql from 'mysql2/promise';
 import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
 import { buildSeed } from '../src/lib/seed.js';
-import { DEMO_MEET_URL } from '../src/config.js';
+import { DEMO_MEET_URL, DEMO_MODE } from '../src/config.js';
 
 // --- settings ---------------------------------------------------------------------------
 const ENV_FILE = '.env.local';
@@ -140,7 +140,8 @@ const SCHEMA = [
   )`,
   `CREATE TABLE IF NOT EXISTS enquiries (
     id VARCHAR(30) PRIMARY KEY,
-    customer_id VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL, created_at DATE NOT NULL, data JSON NOT NULL
+    customer_id VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL, created_at DATE NOT NULL, data JSON NOT NULL,
+    INDEX (customer_id)
   )`,
   // Messages about nurse changes. Families get them in the app at once (status 'delivered').
   // Nurses have no app: their messages wait as 'to_send' until sent on WhatsApp from the dashboard.
@@ -203,6 +204,9 @@ async function open() {
   if (!hasAuth.n) {
     await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password', ADD COLUMN google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google'");
   }
+  // Older databases: enquiries had no customer_id index, so each family save locked the whole table.
+  const [[enqIdx]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = 'enquiries' AND column_name = 'customer_id'`, [config.database]);
+  if (!enqIdx.n) await p.query('ALTER TABLE enquiries ADD INDEX (customer_id)');
   await oneAccountPerContact(p);
   await retireSampleExperts(p);
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
@@ -332,6 +336,9 @@ async function seed(p) {
   for (const pro of professionals) {
     for (const l of pro.leave ?? []) await p.query('INSERT INTO leaves (pro_id, from_date, to_date, reason) VALUES (?,?,?,?)', [pro.id, l.from, l.to, l.reason]);
   }
+  // Sample families, bookings and payments only in demo mode: a live database starts with no fake
+  // customers (their mobile numbers would block real sign-ups) and no fake revenue.
+  if (!DEMO_MODE) { console.log('Seed complete (nurses and experts only; DEMO_MODE is off).'); return; }
   const app = buildSeed('new');
 
   const families = [

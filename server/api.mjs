@@ -207,8 +207,8 @@ route('PUT', '/api/app/state', async ({ req, body }) => {
 // from the app, and a nurse already booked by another family is refused before anything is confirmed.
 // Body: { customer, action, args, clock? }. Answers { result, customer, shared, version } or an error.
 const testClock = (c) => (process.env.CRADLEWELL_FIXED_CLOCK === '1' && /^\d{4}-\d{2}-\d{2}$/.test(c?.date ?? '') && /^\d{2}:\d{2}$/.test(c?.time ?? '') ? { date: c.date, time: c.time } : now());
-const ACTIONS = {
-  async pay(d, { draft = {}, method = 'UPI' }, ctx) {
+// One payment (see ACTIONS.pay).
+async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
     const m = String(method).slice(0, 20);
     if (draft.kind === 'nursing') {
       if (!draft.nursing || !d.addresses.some((a) => a.id === draft.nursing.addressId)) return { error: 'Choose the address where the nurse will come.' };
@@ -230,6 +230,18 @@ const ACTIONS = {
     const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, plain.date, plain.time, trial.db.sessions.at(-1).title);
     ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
     return confirmConsultBooking(d, { ...plain, cal }, { ...ctx, method: m });
+}
+
+const ACTIONS = {
+  // payKey: made by the app once per purchase. If the answer to the first try was lost and the family taps
+  // Pay again, the booking that try made is returned instead of booking (and charging) a second time.
+  async pay(d, args, ctx) {
+    const key = typeof args.draft?.payKey === 'string' ? args.draft.payKey.slice(0, 60) : null;
+    const done = key && d.bookings.find((b) => b.payKey === key);
+    if (done) return { db: d, booking: done };
+    const r = await payOnce(d, args, ctx);
+    if (r.error || !key || !r.booking) return r;
+    return { ...r, booking: { ...r.booking, payKey: key }, db: { ...r.db, bookings: r.db.bookings.map((b) => (b.id === r.booking.id ? { ...b, payKey: key } : b)) } };
   },
   replace: (d, { planId, data = {} }, ctx) => requestReplacement(d, planId, data, ctx.now),
   scheduleSession: (d, input = {}, ctx) => schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true }),
@@ -260,8 +272,18 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   const out = await tx(async (conn) => {
     const [[row]] = await conn.query('SELECT id FROM customers WHERE id = ? FOR UPDATE', [id]);
     if (!row) throw fail(404, 'Account not found. Please sign in again.');
+    // Booking a nurse: lock her first, then read other families' shifts with her again. A locking read sees
+    // what was saved meanwhile, so a booking that just took her (or her rest after a night) is not missed.
+    const nurseId = body.action === 'pay' && body.args?.draft?.kind === 'nursing' ? String(body.args.draft.nurseId ?? '') : '';
+    let others = shared.nurseShifts;
+    if (nurseId) {
+      await conn.query('SELECT id FROM professionals WHERE id = ? FOR UPDATE', [nurseId]);
+      const [fresh] = await conn.query('SELECT nurse_id, date, start, end, shift_type FROM nurse_shifts WHERE nurse_id = ? AND customer_id <> ? AND date >= ? FOR SHARE', [nurseId, id, addDays(clock.date, -1)]);
+      others = [...others.filter((x) => x.nurseId !== nurseId),
+        ...fresh.map((r) => ({ nurseId: r.nurse_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, customerId: 'other', bookingId: 'other' }))];
+    }
     const mine = await loadCustomer(id, conn);
-    const d = { ...mine, nurseShifts: [...mine.nurseShifts, ...shared.nurseShifts], nurseLeaves: shared.nurseLeaves,
+    const d = { ...mine, nurseShifts: [...mine.nurseShifts, ...others], nurseLeaves: shared.nurseLeaves,
       externalExpertSlots: shared.externalExpertSlots, reservations: [], demoClock: clock };
     calWork.undo.length = 0;
     const r = await act(d, body.args ?? {}, { now: clock, nowMs: Date.now(), ...calWork });
@@ -305,7 +327,7 @@ const slow = () => new Promise((r) => setTimeout(r, 400)); // a wrong password c
 // Is this mobile number or email already used by someone?
 async function taken(conn, { mobile, email }) {
   if (mobile) { const [[m]] = await conn.query('SELECT id FROM customers WHERE mobile = ? LIMIT 1', [mobile]); if (m) throw fail(409, 'This mobile number already has an account. Please sign in.'); }
-  if (email) { const [[e]] = await conn.query('SELECT id FROM customers WHERE LOWER(email) = ? LIMIT 1', [email]); if (e) throw fail(409, 'This email already has an account. Please sign in.'); }
+  if (email) { const [[e]] = await conn.query('SELECT id FROM customers WHERE email = ? LIMIT 1', [email]); if (e) throw fail(409, 'This email already has an account. Please sign in.'); }
 }
 
 // Makes the customer row (with their empty app data) for a new account, inside a transaction.
@@ -348,7 +370,7 @@ route('POST', '/api/app/signup/verify', async ({ req, body }) => {
 route('POST', '/api/app/password/start', async ({ req, body }) => {
   rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
   const email = cleanEmail(body.email);
-  const [[row]] = await db().query('SELECT id FROM customers WHERE LOWER(email) = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
+  const [[row]] = await db().query('SELECT id FROM customers WHERE email = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
   if (!row) throw fail(404, 'No Cradlewell account uses this email. Check it, or create an account.');
   await sendCode(email, 'reset');
   return { sent: true, email };
@@ -359,7 +381,7 @@ route('POST', '/api/app/password/verify', async ({ req, body }) => {
   rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
   const email = cleanEmail(body.email);
   await useCode(email, 'reset', body.code);
-  const [[row]] = await db().query('SELECT id, password_hash FROM customers WHERE LOWER(email) = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
+  const [[row]] = await db().query('SELECT id, password_hash FROM customers WHERE email = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
   if (!row) throw fail(404, 'No Cradlewell account uses this email.');
   return { resetToken: resetTicket(row.id, row.password_hash) };
 }, { admin: false });
@@ -389,7 +411,7 @@ route('POST', '/api/app/signin', async ({ req, body }) => {
   rateLimit(ip, 'signin', 30, 15 * 60e3);
   const key = login.includes('@') ? login : login.replace(/\D/g, '').slice(-10);
   if (tooManyTries(key, ip)) throw fail(429, 'Too many wrong tries. Please wait 15 minutes, or reset your password.');
-  const [[row]] = await db().query(`SELECT id, name, password_hash FROM customers WHERE password_hash IS NOT NULL AND ${login.includes('@') ? 'LOWER(email) = ?' : 'mobile = ?'} LIMIT 1`, [key]);
+  const [[row]] = await db().query(`SELECT id, name, password_hash FROM customers WHERE password_hash IS NOT NULL AND ${login.includes('@') ? 'email = ?' : 'mobile = ?'} LIMIT 1`, [key]);
   if (!row || !(await checkPassword(body.password, row.password_hash))) { missed(key, ip); await slow(); throw fail(401, 'Wrong email, mobile number or password.'); }
   clearMisses(key, ip);
   return signedIn(row.id, row.name, row.password_hash);
@@ -481,7 +503,7 @@ route('POST', '/api/app/google', async ({ req, body }) => {
   rateLimit(clientIp(req), 'google', 30, 15 * 60e3);
   const g = readTicket(body.ticket);
   if (!g || g.nonce !== body.nonce) throw fail(401, 'Google sign-in expired. Please try again.');
-  const [[known]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE google_sub = ? OR (LOWER(email) = ? AND password_hash IS NOT NULL) ORDER BY google_sub IS NULL LIMIT 1', [g.sub, g.email]);
+  const [[known]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE google_sub = ? OR (email = ? AND password_hash IS NOT NULL) ORDER BY google_sub IS NULL LIMIT 1', [g.sub, g.email]);
   if (known) {
     if (!known.google_sub) await db().query('UPDATE customers SET google_sub = ? WHERE id = ?', [g.sub, known.id]);
     return signedIn(known.id, known.name, known.password_hash);
@@ -935,6 +957,48 @@ route('GET', '/api/admin/bookings', async () => {
   });
 });
 
+// Family accounts, for the Families page: who they are, what they booked, and whether they asked to be deleted.
+route('GET', '/api/admin/customers', async () => {
+  const t = now();
+  const [rows] = await db().query(`SELECT c.id, c.name, c.mobile, c.email, c.area, c.password_hash IS NOT NULL OR c.google_sub IS NOT NULL AS signedUp,
+      (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id) AS bookings,
+      (SELECT COUNT(*) FROM nurse_shifts s WHERE s.customer_id = c.id AND s.date >= ?) AS visitsLeft,
+      (SELECT COUNT(*) FROM sessions s WHERE s.customer_id = c.id AND s.status = 'confirmed' AND s.date >= ?) AS sessionsLeft,
+      (SELECT COUNT(*) FROM enquiries e WHERE e.customer_id = c.id AND e.status = 'received' AND JSON_UNQUOTE(JSON_EXTRACT(e.data, '$.type')) = 'delete-account') > 0 AS deleteAsked
+    FROM customers c ORDER BY c.id`, [t.date, t.date]);
+  return rows.map((r) => ({ ...r, signedUp: !!r.signedUp, deleteAsked: !!r.deleteAsked, bookings: Number(r.bookings), visitsLeft: Number(r.visitsLeft), sessionsLeft: Number(r.sessionsLeft) }));
+});
+
+// Deletes a family's account and everything linked to it, permanently: profile, sign-in, bookings, sessions,
+// payments, nurse shifts and visit check-ins, requests, messages and app installs. Their nurse days become free.
+// Upcoming Cal.com sessions are cancelled there too, so the expert's calendar is cleared. Cannot be undone.
+route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
+  const id = params.id;
+  const [[c]] = await db().query('SELECT id, email FROM customers WHERE id = ?', [id]);
+  if (!c) throw fail(404, 'Account not found.');
+  const t = now();
+  const [cal] = await db().query(`SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS uid FROM sessions
+    WHERE customer_id = ? AND status = 'confirmed' AND date >= ? AND JSON_EXTRACT(data, '$.calUid') IS NOT NULL`, [id, t.date]);
+  await tx(async (conn) => {
+    const [bk] = await conn.query('SELECT id FROM bookings WHERE customer_id = ?', [id]);
+    const ids = bk.map((b) => b.id);
+    if (ids.length) {
+      for (const table of ['shift_checks', 'cover_alerts']) await conn.query(`DELETE FROM ${table} WHERE booking_id IN (?)`, [ids]);
+      await conn.query('DELETE FROM messages WHERE booking_id IN (?)', [ids]);
+    }
+    await conn.query("DELETE FROM messages WHERE recipient_kind = 'family' AND recipient_id = ?", [id]);
+    for (const table of ['nurse_shifts', 'sessions', 'payments', 'replacement_requests', 'enquiries', 'bookings']) {
+      await conn.query(`DELETE FROM ${table} WHERE customer_id = ?`, [id]);
+    }
+    await conn.query('UPDATE app_installs SET customer_id = NULL WHERE customer_id = ?', [id]); // the install count stays, not who it was
+    if (c.email) await conn.query('DELETE FROM email_codes WHERE email = ?', [c.email]);
+    await conn.query('DELETE FROM customers WHERE id = ?', [id]);
+    await bumpVersion(conn);
+  });
+  for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted');
+  return { ok: true };
+});
+
 route('GET', '/api/admin/payments', async () => {
   const L = await lookups();
   const [rows] = await db().query('SELECT p.*, b.service_id, b.type FROM payments p LEFT JOIN bookings b ON b.id = p.booking_id ORDER BY p.date DESC, p.id DESC');
@@ -1008,7 +1072,12 @@ route('POST', '/api/admin/pros', async ({ body }) => {
   await tx(async (conn) => {
     const [ids] = await conn.query('SELECT id, sort_order FROM professionals FOR UPDATE');
     const maxId = Math.max(0, ...ids.filter((r) => r.id.startsWith(prefix)).map((r) => Number(r.id.slice(5)) || 0));
-    p.id = `${prefix}${String(maxId + 1).padStart(3, '0')}`;
+    // A counter that only goes up: a removed person's ID (and her history) is never given to someone new.
+    const seqKey = `pro-seq-${prefix}`;
+    const [[seq]] = await conn.query('SELECT v FROM meta WHERE k = ? FOR UPDATE', [seqKey]);
+    const n = Math.max(maxId, Number(seq?.v ?? 0)) + 1;
+    await conn.query('INSERT INTO meta (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)', [seqKey, n]);
+    p.id = `${prefix}${String(n).padStart(3, '0')}`;
     p.sortOrder = Math.max(0, ...ids.map((r) => r.sort_order ?? 0)) + 1;
     await insertPro(conn, p);
     await bumpVersion(conn);
@@ -1309,7 +1378,9 @@ const waLink = (phone, text) => {
 };
 
 route('GET', '/api/admin/messages', async () => {
-  const [rows] = await db().query("SELECT *, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS at FROM messages ORDER BY id DESC LIMIT 300");
+  // The newest 300, plus every message still to send or unread however old, so none drops off the list.
+  const [rows] = await db().query(`SELECT *, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS at FROM messages
+    WHERE status IN ('to_send', 'new') OR id > (SELECT m.top FROM (SELECT COALESCE(MAX(id), 0) - 300 AS top FROM messages) m) ORDER BY id DESC`);
   const pros = await loadPros();
   return {
     toSend: rows.filter((r) => r.status === 'to_send').length,

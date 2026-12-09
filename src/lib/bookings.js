@@ -1,6 +1,6 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, getPregnancyPackage, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
 import { slotState, onLeave } from './slots.js';
 import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
@@ -29,7 +29,10 @@ export const shiftOption = (shiftType, shiftId) =>
 // First day care can start for the chosen shift timing: today if it has not started yet, else tomorrow (never a Sunday).
 export const firstCareDay = (now, n, pkg) => earliestStart(now, shiftOption(n.shiftType, n.shiftId)?.start, pkg.weeklyOff);
 // The package rules for the chosen dates, with that first day. Checked again when paying (the time may have passed).
-export const nursingDatesError = (pkg, n, now) => validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg));
+// Dates must be real calendar days ('2026-12-1' would sort before '2026-12-08' and pass the text comparisons).
+export const nursingDatesError = (pkg, n, now) => (!validDateTime(n.start, '00:00') || !validDateTime(n.end, '00:00')
+  ? 'Choose the start and end dates again.'
+  : validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg)));
 
 // Turns the nursing part of a booking draft into an availability request.
 export function nursingRequest(db, nursing) {
@@ -105,6 +108,7 @@ export function confirmConsultBooking(db, draft, { now, method }) {
   // only after this function has accepted the same draft once without it, so a refused payment never books.
   const cal = draft.cal;
   if (!option || !pro || !service) return { db, error: 'Please choose the session again.' };
+  if (service.packageOnly) return { db, error: 'This session comes only with a pregnancy package.' };
   if (pro.active === false || !pro.services?.includes(service.id)) return { db, error: `${pro.name} does not offer this session now. Please choose another expert.` };
   // Times come from the app; the number of sessions and their length come from the option that is paid for.
   const asked = cal ? [{ date: cal.date, start: cal.start }]
@@ -220,7 +224,8 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
 export const COORDINATOR_ID = 'CW-E-001';
 
 export function confirmPackageBooking(db, draft, { now, method }) {
-  const pkg = getPregnancyPackage(draft.packageId);
+  // Only a package on sale for the chosen month of pregnancy (not one switched off or meant for another month).
+  const pkg = pregnancyPackages(Number(draft.stage?.month)).find((p) => p.id === draft.packageId);
   if (!pkg) return { db, error: 'This package is no longer available.' };
   let [next, n] = bump(db);
   const bookingId = `CW-B-${n}`;
@@ -228,7 +233,7 @@ export function confirmPackageBooking(db, draft, { now, method }) {
   const booking = {
     id: bookingId, type: 'package', customerId: db.customer.id, serviceId: PACKAGE_SERVICE_ID, proId: COORDINATOR_ID,
     packageId: pkg.id, optionLabel: pkg.name, includes: pkg.includes.map((i) => ({ ...i })),
-    sessionsTotal: pkg.includes.reduce((a, i) => a + i.sessions, 0), amount: pkg.price, month: draft.stage?.month ?? null,
+    sessionsTotal: pkg.includes.reduce((a, i) => a + i.sessions, 0), amount: pkg.price, month: Number(draft.stage.month),
     status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'pending', createdAt: now.date, paymentId,
     validUntil: addDays(now.date, pkg.validityDays ?? 90),
   };
@@ -443,6 +448,7 @@ export function schedulePackageSession(db, { bookingId, serviceId, proId, date, 
   const b = db.bookings.find((x) => x.id === bookingId);
   if (!b || !includedItems(b).length) return { db, error: 'Package booking not found.' };
   if (b.status === 'cancelled') return { db, error: 'This package was cancelled.' };
+  if (byCustomer && b.type === 'nursing' && (b.end ?? '') < now.date) return { db, error: 'This nursing care has ended, so its sessions can no longer be booked.' };
   const item = packageProgress(db, b).items.find((i) => i.serviceId === serviceId);
   const service = getService(serviceId);
   if (!item || !service) return { db, error: 'That service is not part of this package.' };
@@ -528,7 +534,7 @@ export function requestReplacement(db, planId, { reason, details, when, date }, 
   if (!care.current) return { db, error: 'Booking not found.' };
   if (when === 'date') {
     // A typed date is checked too: from tomorrow, and not after care ends.
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) return { db, error: 'Choose the date you need the replacement from.' };
+    if (!validDateTime(date, '00:00')) return { db, error: 'Choose the date you need the replacement from.' };
     if (date <= now.date) return { db, error: 'Choose a date from tomorrow onwards.' };
     if (date > care.end) return { db, error: `Choose a date on or before ${fmtDate(care.end)}, when this care ends.` };
   }

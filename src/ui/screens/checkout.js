@@ -215,10 +215,7 @@ export function ScheduledConfirmed({ id }) {
         <dt>Time</dt><dd>${fmtTimeRange(first.start, first.end)}${many ? ' (every class)' : ''}</dd>
       </dl>
     </div>
-    <div class="stack-sm">
-      <button class="btn primary block" onClick=${() => { setBookingsTab('upcoming'); navigate('/bookings'); }}>View My Bookings</button>
-      <button class="btn soft block" onClick=${() => navigate('/home')}>Go to Home</button>
-    </div>
+    <${ConfirmedButtons} />
   </div>`;
 }
 
@@ -254,9 +251,9 @@ function ScheduledMany({ ids }) {
 export function Receipt({ id }) {
   const { db } = useStore();
   const p = db.payments.find((x) => x.id === id);
-  if (!p) return html`<div><${TopBar} title="Receipt" back="/profile/payments" /><div class="page"><${Empty} title="Receipt not found." /></div></div>`;
-  const b = db.bookings.find((x) => x.id === p.bookingId);
-  const pro = getPerson(b.proId);
+  const b = p && db.bookings.find((x) => x.id === p.bookingId);
+  if (!b) return html`<div><${TopBar} title="Receipt" back="/profile/payments" /><div class="page"><${Empty} title="Receipt not found." /></div></div>`;
+  const pro = getPerson(b.proId) ?? { name: 'Cradlewell' };
   const title = bookingTitle(b);
   return html`<div>
     <${TopBar} title="Receipt" back="/profile/payments" />

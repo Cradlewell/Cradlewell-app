@@ -71,7 +71,7 @@ export function StoreProvider({ children }) {
   const [nurse, setNurse] = useState(null);
   const nurseRef = useRef(null);
   const [toastMsg, setToast] = useState(null);
-  const [tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
   const ref = useRef(state);
   ref.current = state;
 
@@ -156,8 +156,11 @@ export function StoreProvider({ children }) {
       try {
         // Changes made on this phone while the server could not be reached are saved first.
         if (S.customerVersion != null && S.lastKey && ownKey(ref.current.db) !== S.lastKey) { S.on = true; await save(); }
+        const before = ownKey(ref.current.db);
         const st = await fetchState(S.base, id());
         if (stopped || !st.customer) return;
+        // Edited while loading (after an earlier save): kept, then saved and loaded on the next try.
+        if (S.lastKey && ownKey(ref.current.db) !== before) return;
         S.on = true;
         applyServer(st);
         if (!S.installed) { S.installed = true; registerInstall(S.base, id()); }
@@ -176,7 +179,10 @@ export function StoreProvider({ children }) {
         // Unsaved changes go to the server before anything is loaded, so a refresh never wipes them.
         if (ownKey(ref.current.db) !== S.lastKey && !(await save())) return;
         const v = await fetchVersion(S.base, id());
-        if (v !== S.version && !S.saving && !S.timer && !S.acting) applyServer(await fetchState(S.base, id()));
+        if (v === S.version || S.saving || S.timer || S.acting) return;
+        const st = await fetchState(S.base, id());
+        // Checked again after the download: an edit saved meanwhile must not be replaced by the older copy.
+        if (!S.saving && !S.timer && !S.acting && ownKey(ref.current.db) === S.lastKey) applyServer(st);
       } catch (e) { if (e.status === 401) forget(); /* else server unreachable for now */ }
     }, 4000);
     return () => { stopped = true; clearInterval(poll); };
@@ -217,9 +223,8 @@ export function StoreProvider({ children }) {
 
   const actions = {
     toast: setToast,
-    setDraft: (patch) => update((s) => ({ ...s, draft: { ...s.draft, ...(typeof patch === 'function' ? patch(s.draft) : patch) } })),
-    setNursing: (patch) => update((s) => ({ ...s, draft: { ...s.draft, nursing: { ...(s.draft.nursing || {}), ...patch } } })),
-    clearBooking: () => update((s) => ({ ...s, draft: emptyDraft(s.draft.stage) })),
+    setDraft: (patch) => update((s) => ({ ...s, draft: { ...s.draft, payKey: null, ...(typeof patch === 'function' ? patch(s.draft) : patch) } })),
+    setNursing: (patch) => update((s) => ({ ...s, draft: { ...s.draft, payKey: null, nursing: { ...(s.draft.nursing || {}), ...patch } } })),
     startBooking: () => update((s) => ({ ...s, draft: emptyDraft(null) })),
     setDb: (fn) => update((s) => ({ ...s, db: fn(s.db) })),
 
@@ -249,7 +254,10 @@ export function StoreProvider({ children }) {
         return { error: isNursing ? 'Payment failed (simulated). The nurse hold has been released.' : 'Payment failed (simulated). You have not been charged.' };
       }
       if (online()) {
-        const out = await onServer('pay', { draft: s.draft, method });
+        // Kept with the draft, so tapping Pay again after a lost answer is recognised by the server (no second booking).
+        const payKey = s.draft.payKey || `K-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+        if (!s.draft.payKey) commit({ ...ref.current, draft: { ...ref.current.draft, payKey } });
+        const out = await onServer('pay', { draft: { ...s.draft, payKey }, method });
         if (out.error) {
           // Not booked (e.g. another family paid for this nurse first): the hold here goes too.
           if (isNursing) commit({ ...ref.current, db: dropHold(ref.current.db), draft: { ...ref.current.draft, reservationId: null } });
@@ -282,7 +290,9 @@ export function StoreProvider({ children }) {
     resetDemo: (persona = 'new') => { commit({ db: buildSeed(persona), draft: emptyDraft() }); },
     async loadDemo() {
       const S = sync.current;
-      if (S.on && !demoRef.current) await save(); // the account's own unsaved changes first
+      // The account's own unsaved changes are saved first; if that is not possible, nothing is replaced.
+      const unsaved = sessionRef.current && !demoRef.current && ownKey(ref.current.db) !== S.lastKey;
+      if (unsaved && !(S.on && await save())) return { error: 'Connect to the internet to save your changes first.' };
       clearTimeout(S.timer); S.timer = null;
       localStorage.setItem(DEMO_KEY, '1'); demoRef.current = true; setDemo(true);
       S.on = false; dropNurse();
@@ -327,7 +337,7 @@ export function StoreProvider({ children }) {
     },
   };
 
-  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, demo, nurse: nurse?.data ?? null, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), tick, nowMs: Date.now(), ...actions }}>
+  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, demo, nurse: nurse?.data ?? null, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), nowMs: Date.now(), ...actions }}>
     ${children}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}
   <//>`;

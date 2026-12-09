@@ -41,7 +41,8 @@ export function Profile() {
   // Offline demo: replaces the data on this phone. Signed in: sample bookings on this phone only (see store.js).
   const load = async () => {
     if (!confirm(session ? 'Show sample bookings on this phone? Your account and its bookings are not changed.' : 'Replace your data with sample bookings?')) return;
-    if (session) await loadDemo(); else resetDemo('existing');
+    const out = session ? await loadDemo() : resetDemo('existing');
+    if (out?.error) { toast(out.error); return; }
     toast('Demo loaded.');
     navigate('/home');
   };
@@ -183,7 +184,7 @@ function Payments() {
   return html`<div class="stack">
     <div class="list">${list.map((p) => {
       const b = db.bookings.find((x) => x.id === p.bookingId);
-      const title = bookingTitle(b);
+      const title = b ? bookingTitle(b) : 'Payment';
       return html`<button class="list-row" onClick=${() => navigate(`/receipt/${p.id}`)}>
         <span class="ic"><${Icon} name="receipt" size=${18} /></span>
         <span class="grow"><span class="strong small">${title}</span><br/><span class="tiny muted">${p.invoiceNo} · ${fmtDate(p.date)} · ${p.method}</span></span>
@@ -343,11 +344,11 @@ function Refunds() {
 
 // Account deletion is a request: the care team confirms by phone, closes open bookings and deletes the data.
 function DeleteAccount() {
-  const { db, setDb, toast } = useStore();
+  const { db, setDb, toast, now: today } = useStore();
   const sent = (db.enquiries ?? []).find((e) => e.type === 'delete-account' && e.status === 'received');
   const request = () => {
     if (!confirm('Send a request to delete your Cradlewell account?')) return;
-    const now = new Date().toISOString().slice(0, 10);
+    const now = today.date; // India date (toISOString would give the UTC date before 05:30)
     setDb((d) => ({ ...d, enquiries: [...(d.enquiries ?? []), { id: `Q-${Date.now()}`, type: 'delete-account', status: 'received', createdAt: now,
       note: 'Customer asked to delete the account from Profile.', phone: d.customer.mobile }] }));
     toast('Request sent. Our care team will call you to confirm.');
