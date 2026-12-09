@@ -217,8 +217,9 @@ let last;
 for (let i = 0; i < 6; i++) last = await api('/app/signin', { method: 'POST', headers: { 'X-Test-Ip': '10.9.9.9' }, body: JSON.stringify({ login: `9${tag}99`.slice(0, 10), password: 'nope12345' }) });
 check('09 Too many wrong passwords: wait 15 minutes', last.status === 429, last.status);
 
-// --- a nurse uses the same app: same sign-in, same tabs, her visits on Home, Check in with the family's PIN ---
-// The server's test clock is 2026-12-03 15:52; the shift is 16:00-20:00 (the nurse also has a 21:00 night shift from the demo data), so check-in is open (from 15:00).
+// --- the family gives the nurse the check-in PIN; nurses check in with the Cradlewell nurse app, not in this app ---
+// The server's test clock is 2026-12-03 15:52; the shift is 16:00-20:00, so the check-in PIN shows (from 15:30).
+// (Check-in itself, through the nurse app's server routes, is tested in security-e2e.)
 {
   const ENV = (await import('node:fs')).readFileSync('.env.local', 'utf8');
   const login = await fetch(`${BASE}api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -236,7 +237,8 @@ check('09 Too many wrong passwords: wait 15 minutes', last.status === 429, last.
   // The care team: a nursing booking for the family with the first nurse free that day, and her email saved as Lakshmi's.
   const bid = `NV-UI-${tag}`; const date = '2026-12-03';
   let saved; let nid;
-  for (const id of ['CW-N-008', 'CW-N-007', 'CW-N-001', 'CW-N-002', 'CW-N-003', 'CW-N-004']) {
+  const nurseIds = (await admin('/admin/pros')).data.pros.filter((x) => x.role === 'nurse').map((x) => x.id).reverse(); // newest first: the least booked
+  for (const id of nurseIds) {
     const { data: { customer: d } } = await admin(`/app/state?customer=${fam.customerId}`);
     d.bookings.push({ id: bid, type: 'nursing', customerId: fam.customerId, serviceId: 'newborn-nursing', proId: id, packageId: 'trial-3', optionLabel: '3-Day Trial', sessionsTotal: 1, amount: 1,
       start: date, end: date, dates: [date], shiftType: 'day', shiftStart: '16:00', shiftEnd: '20:00', status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'confirmed', createdAt: '2026-12-01',
@@ -265,31 +267,14 @@ check('09 Too many wrong passwords: wait 15 minutes', last.status === 429, last.
   await shot('11-family-pin');
   await signOut();
 
-  // The nurse: same sign-in screen, same tabs; Home shows her visit with the family's name.
+  // A nurse who also has an account here (her email and mobile are the ones saved for her) sees the family app only.
   await signInAs(nurseMobile);
   await p.hash('/home'); await sleep(2500);
-  const home = await p.evaluate('document.querySelector(".nurse-own")?.innerText ?? ""');
-  const tabs = await p.evaluate('[...document.querySelectorAll(".bottom-nav button")].map((b) => b.innerText.trim()).join("|")');
-  check('12 Nurse: same sign-in and tabs; Home shows her visit (family, time, check-in open)', home.includes('Your visits') && home.includes('Rao Family') && home.includes('4:00 PM') && home.includes('Check-in is open')
-    && tabs.includes('Home') && tabs.includes('My Bookings') && tabs.includes('Book Care') && tabs.includes('Profile'), `${home} | ${tabs}`);
-  await shot('12-nurse-home');
-  await p.click('Rao Family', '.nurse-own .visit'); await sleep(600);
-  const vd = await body();
-  check('    Her Visit Details: same screen, with Check in and the family', (await hash()) === `#/nurse-visit/${bid}/${date}` && vd.includes('Visit Details') && vd.includes('Check in') && vd.includes('Family')
-    && vd.includes('Rao Family') && vd.includes('Visit status') && vd.includes('Whitefield'), vd.slice(0, 400));
-  const wrong = pinIn === '0000' ? '1111' : '0000';
-  await type('input.auth-code', wrong); await submit('Check in');
-  const err = await body();
-  await type('input.auth-code', pinIn); await submit('Check in'); await sleep(800);
-  const after = await body();
-  check('13 A wrong PIN is refused; the family\'s PIN checks her in; then Check out waits for its time', err.includes('That PIN is not right') && after.includes('Checked in at 3:52 PM')
-    && after.includes('Check out opens at 7:00 PM'), `${err.slice(0, 200)} || ${after.slice(0, 400)}`);
-  await shot('13-nurse-checked-in');
-  await signOut();
-  await signInAs(famEmail);
-  await p.hash(`/visit/${bid}-1`); await sleep(800);
-  const famAfter = await body();
-  check('    Family then sees the check-out PIN time instead', famAfter.includes('Check-out PIN') && famAfter.includes('7:00 PM'), famAfter.slice(0, 300));
+  const home = await body();
+  await p.hash(`/nurse-visit/${bid}/${date}`); await sleep(600);
+  const old = await body();
+  check('12 Nurse visits and Check in are not in this app (they are in the nurse app)', !home.includes('Your visits') && !home.includes('Rao Family') && !old.includes('Check in')
+    && !(await p.evaluate('!!document.querySelector(".nurse-own")')), `${home.slice(0, 200)} || ${old.slice(0, 200)}`);
   await signOut();
   await p.evaluate('localStorage.removeItem("cradlewell:clock")');
 }

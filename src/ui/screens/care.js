@@ -105,14 +105,18 @@ export function PlanSchedule({ id }) {
   const { root, visits } = planGroup(db, plan);
   const s = careSummary(db, root, now);
   const first = visits.find((v) => ['upcoming', 'live'].includes(visitPhase(v, now))) ?? visits[0];
+  // Completed = the nurse confirmed both the check-in and the check-out PIN. Without the server there is no such
+  // record (visitsDone is null), so a visit counts as completed once its time is over, as before.
+  const confirmed = db.visitsDone && new Set(db.visitsDone.map((x) => `${x.bookingId}|${x.date}`));
+  const completed = (v) => (confirmed ? confirmed.has(`${v.bookingId}|${v.date}`) : visitPhase(v, now) === 'done');
   return html`<div>
     <${TopBar} title="Nursing schedule" back=${`/care/plan/${id}`} />
-    <div class="page"><${VisitCalendar} visits=${visits} plan=${{ start: s.start, end: s.end }} now=${now} initial=${first?.date ?? s.start} /></div>
+    <div class="page"><${VisitCalendar} visits=${visits} completed=${completed} plan=${{ start: s.start, end: s.end }} now=${now} initial=${first?.date ?? s.start} /></div>
   </div>`;
 }
 
 const WD = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-function VisitCalendar({ visits, plan, now, initial }) {
+function VisitCalendar({ visits, completed, plan, now, initial }) {
   const [sel, setSel] = useState(initial);
   const [ym, setYm] = useState(initial.slice(0, 7));
   const [y, m] = ym.split('-').map(Number);
@@ -134,14 +138,14 @@ function VisitCalendar({ visits, plan, now, initial }) {
       </div>
       <div class="vc-grid">
         ${WD.map((d) => html`<span class="vc-wd">${d}</span>`)}
-        ${cells.map((d) => !d ? html`<span></span>` : html`<button class=${`vc-day ${byDate(d) ? 'has' : ''} ${d === sel ? 'sel' : ''} ${d === now.date ? 'today' : ''}`}
-          aria-label=${`${fmtDate(d, 'long')}${byDate(d) ? ': nurse visit' : ''}`} aria-pressed=${d === sel} onClick=${() => setSel(d)}>
-          ${Number(d.slice(8))}${byDate(d) && html`<i></i>`}</button>`)}
+        ${cells.map((d) => { const v = byDate(d); const ok = v && completed(v); return !d ? html`<span></span>` : html`<button class=${`vc-day ${v ? 'has' : ''} ${ok ? 'done' : ''} ${d === sel ? 'sel' : ''} ${d === now.date ? 'today' : ''}`}
+          aria-label=${`${fmtDate(d, 'long')}${ok ? ': nurse visit completed' : v ? ': nurse visit' : ''}`} aria-pressed=${d === sel} onClick=${() => setSel(d)}>
+          ${Number(d.slice(8))}${v && html`<i></i>`}</button>`; })}
       </div>
-      <div class="vc-legend"><i></i>Scheduled nurse visit</div>
+      <div class="vc-legend"><span><i></i>Scheduled nurse visit</span><span class="done"><i></i>Completed</span></div>
     </section>
     <h2 class="section-title">${fmtDate(sel, 'long')}</h2>
-    ${visit ? html`<${VisitDayCard} visit=${visit} index=${visits.filter((v) => v.status !== 'cancelled').indexOf(visit) + 1} total=${visits.filter((v) => v.status !== 'cancelled').length} now=${now} />`
+    ${visit ? html`<${VisitDayCard} visit=${visit} done=${completed(visit)} index=${visits.filter((v) => v.status !== 'cancelled').indexOf(visit) + 1} total=${visits.filter((v) => v.status !== 'cancelled').length} now=${now} />`
       : html`<div class="card vd-card">
           <div class="strong">No nurse visit</div>
           <div class="small muted">${sel >= plan.start && sel <= plan.end && dow(sel) === 0 ? 'Scheduled weekly off' : 'No visit is scheduled on this day.'}</div>
@@ -150,11 +154,13 @@ function VisitCalendar({ visits, plan, now, initial }) {
 }
 
 // One day's visit: status (confirmed, in progress, completed, or a nurse change), nurse and time.
-function VisitDayCard({ visit, index, total, now }) {
+// Completed only when the nurse confirmed both PINs (done); a past visit without both shows "Not confirmed".
+function VisitDayCard({ visit, done, index, total, now }) {
   const nurse = getPerson(visit.proId);
   const phase = visitPhase(visit, now);
   const usual = visit.coverFor && getPerson(visit.coverFor);
-  const status = phase === 'done' ? ['ok', 'Completed', 'circle-check'] : phase === 'live' ? ['ok', 'In progress'] : usual ? ['warn', 'Nurse change'] : ['ok', 'Confirmed'];
+  const status = done ? ['ok', 'Completed', 'circle-check'] : phase === 'done' ? ['grey', 'Not confirmed'] : phase === 'live' ? ['ok', 'In progress']
+    : usual ? ['warn', 'Nurse change'] : ['ok', 'Confirmed'];
   return html`<div class="card vd-card">
     <div class="row between">
       <span class=${`vd-status ${status[0]} ${status[2] ? 'ic' : ''}`}>${status[2] && html`<${Icon} name=${status[2]} size=${14} />`}${status[1]}</span>

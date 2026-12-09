@@ -4,7 +4,7 @@
 // The server only ever sends other families' bookings as busy dates and times.
 import { setCatalog, setRemoved } from './catalog.js';
 
-const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version', 'visitPins'];
+const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version', 'visitPins', 'visitsDone'];
 
 export function apiBase() {
   try { if (localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
@@ -33,6 +33,7 @@ export function adopt(local, server, base) {
       nurseLeaves: server.shared.nurseLeaves,
       externalExpertSlots: server.shared.externalExpertSlots,
       visitPins: server.shared.visitPins ?? [], // check-in / check-out PINs for nurse visits (only with the server)
+      visitsDone: server.shared.visitsDone ?? null, // visits with both PINs confirmed: [{ bookingId, date }] (null: no server)
     },
     customerVersion: version,
   };
@@ -63,10 +64,6 @@ export const passwordVerify = (base, body) => post(base, '/app/password/verify',
 export const passwordReset = (base, body) => post(base, '/app/password/reset', body);
 export const signIn = (base, body) => post(base, '/app/signin', body);
 export const googleSignIn = (base, body) => post(base, '/app/google', body);
-// Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
-export const nurseMe = (base, customerId) => call(base, `/app/nurse/me?customer=${encodeURIComponent(customerId)}`).then((r) => r.nurse);
-export const nurseVisits = (base, auth) => call(base, '/app/nurse/visits', undefined, auth);
-export const nurseCheck = (base, auth, body) => call(base, '/app/nurse/check', { method: 'POST', body: JSON.stringify(body) }, auth);
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
 export const fetchVersion = (base, customerId) => call(base, `/version?customer=${encodeURIComponent(customerId)}`).then((r) => r.version);

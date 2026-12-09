@@ -6,7 +6,7 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
-import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, nurseMe, nurseVisits, nurseCheck } from './lib/sync.js';
+import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken } from './lib/sync.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
   requestReplacement, swapYoga, scheduleYogaClasses, readNotifications,
@@ -66,10 +66,6 @@ export function StoreProvider({ children }) {
   const sessionRef = useRef(session);
   sessionRef.current = session;
   setToken(session?.token ?? null);
-  // A nurse signs in like a family. When the account's email is a nurse's, she also gets her visits and Check in / Check out.
-  // { token, data: { nurse, now, done, visits } }. Kept in memory only: worked out again after each start.
-  const [nurse, setNurse] = useState(null);
-  const nurseRef = useRef(null);
   const [toastMsg, setToast] = useState(null);
   const [, setTick] = useState(0);
   const ref = useRef(state);
@@ -90,29 +86,7 @@ export function StoreProvider({ children }) {
   const forget = () => {
     localStorage.removeItem(SESSION_KEY); localStorage.removeItem(SYNC_KEY); localStorage.removeItem(DEMO_KEY); demoRef.current = false; setDemo(false); setToken(null); sessionRef.current = null; setSession(null);
     Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
-    dropNurse();
     commit({ db: buildSeed('new'), draft: emptyDraft() });
-  };
-  const dropNurse = () => { nurseRef.current = null; setNurse(null); };
-  // Is this account a nurse? Then load her visits (on start, every 30 seconds, and after a check-in or check-out).
-  const loadNurse = async () => {
-    const S = sync.current;
-    const who = sessionRef.current;
-    if (!online() || !who) return;
-    try {
-      let n = nurseRef.current;
-      // A family (not a nurse) is asked again only every 5 minutes, e.g. after the care team adds her as a nurse.
-      if (!n || n.customerId !== who.customerId || (!n.token && Date.now() > n.askAgain)) {
-        const me = await nurseMe(S.base, who.customerId);
-        if (sessionRef.current !== who) return;
-        if (!me) { nurseRef.current = { customerId: who.customerId, token: null, askAgain: Date.now() + 5 * 60e3 }; setNurse(null); return; }
-        n = { customerId: who.customerId, token: me.token, data: null };
-      }
-      if (!n.token) return;
-      const data = await nurseVisits(S.base, n.token);
-      if (sessionRef.current !== who || demoRef.current) return;
-      nurseRef.current = { ...n, data }; setNurse(nurseRef.current);
-    } catch (e) { if (e.status === 401) dropNurse(); /* else try again later */ }
   };
   // What was last saved to (or loaded from) the server, kept so changes made offline are saved after a restart.
   const remember = () => {
@@ -164,15 +138,12 @@ export function StoreProvider({ children }) {
         S.on = true;
         applyServer(st);
         if (!S.installed) { S.installed = true; registerInstall(S.base, id()); }
-        loadNurse();
       } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: try again shortly */ }
     };
     S.connect = connect;
     connect();
-    let polls = 0;
     const poll = setInterval(async () => {
       if (demoRef.current) return;
-      if (S.on && ++polls % 8 === 0) loadNurse(); // about every 30 seconds
       if (!S.on) { if (!S.connecting) { S.connecting = true; await connect(); S.connecting = false; } return; }
       if (S.saving || S.timer || S.acting) return;
       try {
@@ -295,7 +266,7 @@ export function StoreProvider({ children }) {
       if (unsaved && !(S.on && await save())) return { error: 'Connect to the internet to save your changes first.' };
       clearTimeout(S.timer); S.timer = null;
       localStorage.setItem(DEMO_KEY, '1'); demoRef.current = true; setDemo(true);
-      S.on = false; dropNurse();
+      S.on = false;
       commit({ db: buildSeed('existing'), draft: emptyDraft() });
     },
     deleteDemo() {
@@ -316,28 +287,13 @@ export function StoreProvider({ children }) {
       localStorage.removeItem(DEMO_KEY); demoRef.current = false; setDemo(false);
       setToken(next.token); sessionRef.current = next; setSession(next);
       Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
-      dropNurse();
       commit({ db: accountDb(next), draft: emptyDraft() });
       sync.current.connect?.();
     },
     login: () => update((s) => ({ ...s, db: { ...s.db, loggedIn: true } })),
-    // The nurse types the family's PIN. Answers { ok: true } or { error }.
-    async nurseCheckPin({ bookingId, date, step, pin }) {
-      const n = nurseRef.current;
-      if (!n?.token) return { error: 'Please sign in again.' };
-      try {
-        const r = await nurseCheck(sync.current.base, n.token, { bookingId, date, step, pin });
-        if (!r.ok) return { error: r.error };
-        await loadNurse();
-        return { ok: true };
-      } catch (e) {
-        if (e.status === 401) { dropNurse(); return { error: 'Please sign in again.' }; }
-        return { error: e.status ? e.message : 'Could not reach Cradlewell. Check your internet connection and try again.' };
-      }
-    },
   };
 
-  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, demo, nurse: nurse?.data ?? null, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), nowMs: Date.now(), ...actions }}>
+  return html`<${Ctx.Provider} value=${{ db: state.db, draft: state.draft, session, demo, needsAuth, apiBase: sync.current.base, now, fixedClock: fixedClock(), nowMs: Date.now(), ...actions }}>
     ${children}
     ${toastMsg && html`<div class="toast" role="status">${toastMsg}</div>`}
   <//>`;

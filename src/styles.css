@@ -397,13 +397,17 @@ h2.section-title { margin: 0; }
 .vc-day.has i { position: absolute; left: 50%; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
 .vc-day.sel { background: var(--primary); color: #fff; font-weight: 700; }
 .vc-day:not(.sel):not(.has):hover { background: #F1F3F9; }
-.vc-legend { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; color: var(--muted); padding-top: 4px; }
+.vc-day.has.done:not(.sel) { background: var(--ok-bg); color: var(--ok); } /* completed: both PINs confirmed */
+.vc-legend { display: flex; align-items: center; justify-content: center; gap: 16px; font-size: 12.5px; color: var(--muted); padding-top: 4px; }
+.vc-legend span { display: inline-flex; align-items: center; gap: 8px; }
 .vc-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
+.vc-legend .done i { background: var(--ok); }
 .vd-card { gap: 12px; }
 .vd-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
 .vd-status:not(.ic)::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .vd-status.ok { color: var(--ok); }
 .vd-status.warn { color: var(--warn); }
+.vd-status.grey { color: var(--muted); }
 .vd-nurse { display: flex; align-items: center; gap: 12px; border: 0; background: none; padding: 0; font: inherit; font-size: 17px; color: var(--text); text-align: left; }
 .caps { text-transform: uppercase; letter-spacing: 0.04em; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -800,11 +804,8 @@ button.visit { cursor: pointer; }
 .auth-code.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 .auth-linkbtn { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--primary-dark); cursor: pointer; }
 
-/* Check-in / check-out PINs: the family's PIN card (visit.js) and the nurse's Check in box (nurse.js) */
+/* Check-in / check-out PINs: the family's PIN card (visit.js); the nurse enters them in the Cradlewell nurse app */
 .pin-card { display: flex; flex-direction: column; gap: 12px; text-align: center; border: 1.5px solid var(--primary); }
-.pin-card .auth-f { text-align: center; }
 .pin-title { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 16px; }
-.pin-title.ok { color: var(--ok); }
 .pin-digits { display: flex; gap: 10px; justify-content: center; }
 .pin-digits span { width: 54px; height: 62px; border-radius: 14px; display: grid; place-items: center; background: var(--lavender); color: var(--primary-dark); font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.btn.ok-btn { background: var(--ok); border-color: var(--ok); }

@@ -72,6 +72,7 @@ const PAGES = [
   ['/bookings', 'Bookings', 'receipt'],
   ['/payments', 'Payments', 'indian-rupee'],
   ['/families', 'Families', 'house'],
+  ['/nurse-app', 'Nurse app', 'smartphone'],
   ['/messages', 'Messages', 'message-square'],
 ];
 
@@ -103,7 +104,7 @@ function App() {
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const page = PAGES.find(([p]) => p === path) ?? PAGES[0];
-  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/families': Families, '/messages': Messages }[page[0]];
+  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/families': Families, '/nurse-app': NurseApp, '/messages': Messages }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
@@ -916,8 +917,38 @@ function MonthlyRecord({ rows, dateOf, cols, onPick, current }) {
   </section>`;
 }
 
+// The family asked (e.g. on WhatsApp) to move their nursing days: every day from "First day to move" that has not
+// started moves to start on "New date" (Sundays skipped, same number of days). The family app and the nurse app follow.
+function MoveDaysModal({ b, today, onClose }) {
+  const [from, setFrom] = useState(b.start > today ? b.start : today);
+  const [start, setStart] = useState('');
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    let out;
+    const ok = await act(async () => { out = await api(`/admin/bookings/${b.id}/move-days`, { method: 'POST', body: { from, start } }); });
+    setSaving(false);
+    if (!ok) return;
+    const n = out.moves.length;
+    toast(`${n} day${n === 1 ? '' : 's'} moved. The family and ${b.pro} see the new dates now; ${b.pro}'s WhatsApp message is in Messages.`
+      + (out.onLeave.length ? ` ${b.pro} is on leave on ${out.onLeave.map((d) => fmtDate(d, 'short')).join(', ')}: assign a backup on the Overview page.` : ''));
+    onClose();
+  };
+  const footer = html`<button class="btn primary" disabled=${!from || !start || saving} onClick=${save}>${saving ? 'Moving…' : 'Move the days'}</button>`;
+  return html`<${Modal} title=${`Change dates · ${b.customer}`} onClose=${onClose} footer=${footer}>
+    <p class="muted" style="margin-top:0">${b.option ?? b.service} with ${b.pro} · now ${fmtDate(b.start, 'short')} – ${fmtDate(b.end, 'short')}, ${b.sessions} days.
+      Every day from the first day to move that has not started moves, in order, to start on the new date. Sundays are skipped and the number of days stays the same. Days already checked in never move.</p>
+    <div class="fgrid">
+      <label class="f">First day to move<input class="input" type="date" min=${today} value=${from} onInput=${(e) => setFrom(e.target.value)} /></label>
+      <label class="f">New date<input class="input" type="date" min=${today} value=${start} onInput=${(e) => setStart(e.target.value)} /></label>
+    </div>
+    <p class="small muted">To pause care, choose the first missed day and the day care starts again. ${b.pro} must be free on the new days; on a leave day you assign a backup on the Overview page.</p>
+  <//>`;
+}
+
 function Bookings() {
   const state = useData('/admin/bookings');
+  const [moving, setMoving] = useState(null);
   const today = useToday();
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
@@ -950,7 +981,8 @@ function Bookings() {
         <td><div>${b.service}</div><div class="small muted">${b.extendsBookingId ? `Extension of ${b.extendsBookingId}` : b.option ?? ''}${b.shiftType ? ` · ${cap(b.shiftType)}` : ''}</div></td>
         <td>${b.pro}${b.type === 'package' && b.status !== 'cancelled' ? html`<div><button class="btn sm" style="margin-top:4px" onClick=${() => setPkg(b.id)}>Schedule sessions</button></div>` : ''}</td>
         <td class="small">${b.type === 'nursing' ? `${fmtDate(b.start, 'short')} – ${fmtDate(b.end, 'short')}` : b.next ? `Next ${fmtDate(b.next.slice(0, 10), 'short')}, ${fmtTime(b.next.slice(11))}` : b.start ? fmtDate(b.start, 'short') : '—'}
-          ${b.sessions > 1 ? html`<div class="muted">${b.sessions} ${b.type === 'nursing' ? 'days' : 'sessions'}</div>` : ''}</td>
+          ${b.sessions > 1 ? html`<div class="muted">${b.sessions} ${b.type === 'nursing' ? 'days' : 'sessions'}</div>` : ''}
+          ${b.type === 'nursing' && b.status !== 'cancelled' && b.end >= t ? html`<div><button class="btn sm" style="margin-top:4px" onClick=${() => setMoving(b)}>Change dates</button></div>` : ''}</td>
         <td class="num">${b.amount ? rupees(b.amount) : 'Free'}</td>
         <td><${StatusChip} status=${b.paymentStatus} /></td>
         <td><${StatusChip} status=${b.status} /></td>
@@ -962,7 +994,8 @@ function Bookings() {
         cols=${[['Bookings', (l) => l.length], ['Consultations', count((b) => b.type === 'consult')], ['Nursing', count((b) => b.type === 'nursing')],
           ['Packages', count((b) => b.type === 'package')], ['Cancelled', count((b) => b.status === 'cancelled')],
           ['Amount', (l) => rupees(l.filter((b) => b.status !== 'cancelled').reduce((a, b) => a + (b.amount || 0), 0)), true]]} />`}`}
-    ${pkg && html`<${PackageModal} id=${pkg} onClose=${() => setPkg(null)} />`}`;
+    ${pkg && html`<${PackageModal} id=${pkg} onClose=${() => setPkg(null)} />`}
+    ${moving && html`<${MoveDaysModal} b=${moving} today=${t} onClose=${() => setMoving(null)} />`}`;
 }
 
 // Payments
@@ -1043,6 +1076,62 @@ function Payments() {
       onPick=${(m) => setPeriod((x) => ({ ...x, kind: 'month', month: m }))}
       cols=${[['Payments', (l) => l.length], ['Collected', (l) => rupees(sum(l, 'paid')), true], ['Refunded', (l) => rupees(sum(l, 'refunded')), true]]} />`}`;
 }
+
+// The Cradlewell nurse app: who can use it, phones saved for notifications, and today's check-ins and check-outs.
+// A nurse gets in when her mobile number and email match her row in Nurses & experts and her account is approved on the
+// nurse app's own server (approval is given there, not here).
+const NURSE_STATE = { approved: ['Approved', 'ok'], pending: ['Waiting for approval', 'warn'], none: ['Not signed in yet', ''] };
+function NurseApp() {
+  const state = useData('/admin/nurse-app');
+  const [q, setQ] = useState('');
+  const d = state.data;
+  const rows = (d?.nurses ?? []).filter((n) => !q || `${n.id} ${n.name} ${n.phone} ${n.email}`.toLowerCase().includes(q.toLowerCase()));
+  const pg = usePages(rows, q);
+  if (!d) return html`<${Loading} state=${state} />`;
+  const count = (s) => d.nurses.filter((n) => n.state === s).length;
+  const nowMin = toMinutes(d.now.time);
+  const visitState = (v) => v.checkedOutAt ? ['Done', 'ok'] : v.checkedInAt ? ['On shift', 'info']
+    : v.date === d.now.date && toMinutes(v.start) < nowMin ? ['Not checked in', 'bad'] : ['Upcoming', ''];
+  const late = d.visits.filter((v) => visitState(v)[0] === 'Not checked in').length;
+  const name = Object.fromEntries(d.nurses.map((n) => [n.id, n.name]));
+  const hhmm = (dt) => (dt ? fmtTime(dt.slice(11, 16)) : '—');
+  return html`
+    <div class="kpis" style="grid-template-columns:repeat(4,1fr)">
+      <${Kpi} icon="circle-check" label="Approved in the app" value=${count('approved')} sub=${`of ${d.nurses.length} active nurse${d.nurses.length === 1 ? '' : 's'}`} />
+      <${Kpi} icon="clock" label="Waiting for approval" value=${count('pending')} alerting=${count('pending') > 0} sub="Approve on the nurse app's server" />
+      <${Kpi} icon="calendar-days" label="Visits today" value=${d.visits.length} sub=${`${d.visits.filter((v) => v.checkedOutAt).length} done · ${d.visits.filter((v) => v.checkedInAt && !v.checkedOutAt).length} on shift`} />
+      <${Kpi} icon="triangle-alert" label="Not checked in yet" value=${late} alerting=${late > 0} sub="Shift has started, no PIN entered" />
+    </div>
+    <section class="card" style="margin-bottom:20px"><div class="card-h"><h2>Today's visits</h2><span class="muted small" style="margin-left:auto">Check-in and check-out with the family's PIN</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Shift</th><th>Nurse</th><th>Family</th><th>Checked in</th><th>Checked out</th><th>Status</th></tr></thead>
+        <tbody>${d.visits.map((v) => { const [label, tone] = visitState(v); return html`<tr>
+          <td class="small">${v.date === d.now.date ? '' : 'Yesterday · '}${fmtTimeRange(v.start, v.end)}</td>
+          <td><div class="strong">${name[v.nurseId] ?? v.nurseId}</div>${v.backup && html`<span class="chip lav">Backup</span>`}</td>
+          <td class="small">${v.family}</td><td class="small">${hhmm(v.checkedInAt)}</td><td class="small">${hhmm(v.checkedOutAt)}</td>
+          <td><span class=${`chip ${tone}`}>${label}</span></td></tr>`; })}
+        ${d.visits.length === 0 && html`<tr><td colspan="6" class="empty">No nurse visits today.</td></tr>`}</tbody></table></div>
+    </section>
+    <div class="toolbar">
+      <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search nurse name, mobile, email" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
+    </div>
+    <div class="card table-wrap" style="margin-bottom:8px"><table>
+      <thead><tr><th>Nurse</th><th>Mobile</th><th>Email</th><th>Nurse app</th><th>Last opened</th><th class="num">Phones for alerts</th></tr></thead>
+      <tbody>${pg.rows.map((n) => { const [label, tone] = NURSE_STATE[n.state] ?? NURSE_STATE.none; return html`<tr>
+        <td><div class="strong">${n.name}</div><div class="small muted">${n.id}</div></td>
+        <td class="small">${n.phone || html`<span class="chip bad">Missing</span>`}</td><td class="small">${n.email || html`<span class="chip bad">Missing</span>`}</td>
+        <td><span class=${`chip ${tone}`}>${label}</span></td>
+        <td class="small">${n.linkedAt ? `${fmtDate(n.linkedAt.slice(0, 10))} · ${fmtTime(n.linkedAt.slice(11, 16))}` : '—'}</td>
+        <td class="num">${n.phones}</td></tr>`; })}
+      ${rows.length === 0 && html`<tr><td colspan="6" class="empty">No nurses found.</td></tr>`}</tbody></table></div>
+    <${Pager} p=${pg} noun="nurses" />
+    <p class="hint">A nurse sees her visits only when the mobile number and email she uses in the nurse app are the same as here, and her account is approved on the nurse app's server. She stays signed in until that server ends her session.</p>
+    ${d.unmatched.length > 0 && html`<section class="card" style="margin-top:20px"><div class="card-h"><h2>Sign-ins that matched no nurse</h2><span class="muted small" style="margin-left:auto">Last 30 days: fix the mobile number or email in Nurses & experts</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Name in the nurse app</th><th>Mobile</th><th>Email</th><th>Tried</th></tr></thead>
+      <tbody>${d.unmatched.map((u) => html`<tr><td>${u.name || '—'}</td><td class="small">${u.phone}</td><td class="small">${u.email}</td>
+        <td class="small">${fmtDate(u.triedAt.slice(0, 10))} · ${fmtTime(u.triedAt.slice(11, 16))}</td></tr>`)}</tbody></table></div></section>`}`;
+}
+const toMinutes = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
 
 // Family accounts. "Delete permanently" removes the account and everything linked to it from the database.
 function Families() {
