@@ -1,9 +1,9 @@
-// Sign in, Create account and Continue with Google (shown when the app talks to the Cradlewell server
-// and nobody is signed in). Accounts are checked by the server: see server/accounts.mjs.
+// Sign in with the mobile number and an SMS code, or Continue with Google (shown when the app talks to the
+// Cradlewell server and nobody is signed in). Someone new adds their name and email once. See server/accounts.mjs.
 import { html, useState, useEffect, Icon, navigate, match } from '../core.js';
 import { useStore } from '../../store.js';
 import { Logo } from './home.js';
-import { authConfig, signUpStart, signUpVerify, signIn, googleSignIn, passwordStart, passwordVerify, passwordReset } from '../../lib/sync.js';
+import { authConfig, otpStart, otpVerify, otpSignup, googleSignIn } from '../../lib/sync.js';
 
 const NONCE_KEY = 'cradlewell:google-nonce';
 const inPhoneApp = () => typeof window !== 'undefined' && !!window.ReactNativeWebView;
@@ -15,7 +15,6 @@ const GoogleG = () => html`<svg width="20" height="20" viewBox="0 0 48 48" aria-
 const digits = (v) => { const d = String(v).replace(/\D/g, ''); return d.length === 12 && d.startsWith('91') ? d.slice(2) : d; };
 const mobileOk = (v) => /^[6-9]\d{9}$/.test(digits(v));
 export const emailOk = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
-const passwordOk = (v) => v.length >= 8 && /[A-Za-z]/.test(v) && /\d/.test(v);
 
 // Every field must be filled in: the label has a red *, and a problem shows under the field itself.
 const Label = ({ text }) => html`<span>${text}<b class="req" aria-hidden="true"> *</b></span>`;
@@ -25,15 +24,6 @@ export function Field({ label, icon, prefix, hint, error, children }) {
   return html`<label class="auth-f"><${Label} text=${label} />
     <div class=${`auth-in${error ? ' bad' : ''}`}>${prefix ? html`<span class="cc">${prefix}</span>` : html`<${Icon} name=${icon} size=${18} />`}${children}</div>
     ${error ? html`<${FieldErr} msg=${error} />` : hint}</label>`;
-}
-
-function Password({ label, value, onInput, autocomplete, hint, error }) {
-  const [show, setShow] = useState(false);
-  return html`<label class="auth-f"><${Label} text=${label} />
-    <div class=${`auth-in${error ? ' bad' : ''}`}><${Icon} name="lock" size=${18} />
-      <input type=${show ? 'text' : 'password'} value=${value} onInput=${(e) => onInput(e.target.value)} autocomplete=${autocomplete} required aria-invalid=${!!error} />
-      <button type="button" class="eye" aria-label=${show ? 'Hide password' : 'Show password'} onClick=${() => setShow(!show)}><${Icon} name=${show ? 'eye' : 'eye-off'} size=${18} /></button>
-    </div>${error ? html`<${FieldErr} msg=${error} />` : hint}</label>`;
 }
 
 const Terms = () => html`<p class="auth-small">By continuing you agree to our <b>Terms</b> and <b>Privacy Policy</b>.</p>`;
@@ -46,7 +36,7 @@ function GoogleButton() {
   const [on, setOn] = useState(null); // is Google sign-in set up on the server?
   useEffect(() => { authConfig(apiBase).then((c) => setOn(!!c.google)).catch(() => setOn(false)); }, []);
   const start = () => {
-    if (on === false) { toast('Google sign-in is not set up yet. Please use your email or mobile number.'); return; }
+    if (on === false) { toast('Google sign-in is not set up yet. Please use your mobile number.'); return; }
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
     localStorage.setItem(NONCE_KEY, nonce);
     const url = `${apiBase}/api/app/google/start?nonce=${nonce}&from=${inPhoneApp() ? 'app' : 'web'}`;
@@ -58,7 +48,7 @@ function GoogleButton() {
 
 // Which field a server message is about (so it shows under that field).
 const fieldOf = (msg) => (/mobile number already|10-digit mobile/.test(msg) ? 'mobile' : /^This email|valid email/.test(msg) ? 'email'
-  : /^Password needs/.test(msg) ? 'password' : /full name/.test(msg) ? 'name' : null);
+  : /full name/.test(msg) ? 'name' : null);
 
 // fn returns nothing (done), [field, message] or a message for the whole form.
 export function useSubmit(fn) {
@@ -85,81 +75,66 @@ export function useSubmit(fn) {
   };
 }
 
+// Mobile number -> SMS code -> signed in. A new number then adds name and email (and agrees to the terms) once.
 function SignIn() {
   const { apiBase, signedIn } = useStore();
-  const [login, setLogin] = useState('');
-  const [password, setPassword] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [sentTo, setSentTo] = useState(null); // the number the code went to
+  const [signupToken, setSignupToken] = useState(null); // set when the number has no account yet
+  const done = (out) => { signedIn(out); navigate('/home'); };
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
-    if (!login.trim()) return ['login', 'Enter your email or mobile number.'];
-    if (!login.includes('@') && !mobileOk(login)) return ['login', 'Enter a valid email or 10-digit mobile number.'];
-    if (!password) return ['password', 'Enter your password.'];
-    signedIn(await signIn(apiBase, { login: login.trim(), password }));
-    navigate('/home');
+    if (!mobileOk(mobile)) return ['mobile', mobile.trim() ? 'Enter a valid 10-digit mobile number.' : 'Mobile number is required.'];
+    setSentTo((await otpStart(apiBase, { mobile: digits(mobile) })).mobile);
   });
+  if (signupToken) return html`<${NewAccount} mobile=${sentTo} signupToken=${signupToken} onDone=${done} onBack=${() => { setSignupToken(null); setSentTo(null); }} />`;
+  if (sentTo) {
+    return html`<${CodeStep} mobile=${sentTo} title="Enter the code" button="Verify and continue"
+      onVerify=${async (code) => { const out = await otpVerify(apiBase, { mobile: sentTo, code }); if (out.needsProfile) setSignupToken(out.signupToken); else done(out); }}
+      onResend=${() => otpStart(apiBase, { mobile: sentTo })} onBack=${() => setSentTo(null)} backLabel="Change mobile number" />`;
+  }
   return html`<form class="auth" onSubmit=${run} novalidate>
     <${Logo} />
-    <div><h1>Welcome back</h1><p class="sub">Sign in to see your care schedule.</p></div>
-    <${GoogleButton} />
-    <div class="auth-or">or sign in with your email or mobile</div>
+    <div><h1>Welcome to Cradlewell</h1><p class="sub">Sign in or create an account with your mobile number.</p></div>
     <${Err} msg=${general} />
-    <${Field} label="Email or mobile number" icon="user" error=${errFor('login')}><input value=${login} onInput=${(e) => { setLogin(e.target.value); clear('login'); }} autocomplete="username" inputmode="email" required aria-invalid=${!!errFor('login')} /><//>
-    <${Password} label="Password" value=${password} onInput=${(v) => { setPassword(v); clear('password'); }} autocomplete="current-password" error=${errFor('password')} />
-    <a class="auth-link right" href="#/forgot">Forgot password?</a>
-    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
-    <div class="auth-foot">New to Cradlewell? <a href="#/signup">Create an account</a></div>
+    <${Field} label="Mobile number" prefix="+91" error=${errFor('mobile')}><input value=${mobile} onInput=${(e) => { setMobile(e.target.value); clear('mobile'); }} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required aria-invalid=${!!errFor('mobile')} /><//>
+    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending the code…' : 'Send OTP'}</button>
+    <div class="auth-or">or</div>
+    <${GoogleButton} />
     <${Terms} />
   </form>`;
 }
 
-function SignUp() {
-  const { apiBase, signedIn } = useStore();
-  const [f, setF] = useState({ name: '', mobile: '', email: '', password: '', confirm: '', agree: false });
-  const [sentTo, setSentTo] = useState(null); // the email the code went to
-  const details = () => ({ name: f.name.trim(), mobile: digits(f.mobile), email: f.email.trim(), password: f.password });
+// A new number, already confirmed: name and email once, then the account is made.
+function NewAccount({ mobile, signupToken, onDone, onBack }) {
+  const { apiBase } = useStore();
+  const [f, setF] = useState({ name: '', email: '', agree: false });
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
     if (f.name.trim().length < 2) return ['name', f.name.trim() ? 'Enter your full name.' : 'Full name is required.'];
-    if (!mobileOk(f.mobile)) return ['mobile', f.mobile.trim() ? 'Enter a valid 10-digit mobile number.' : 'Mobile number is required.'];
     if (!emailOk(f.email)) return ['email', f.email.trim() ? 'Enter a valid email address.' : 'Email is required.'];
-    if (!passwordOk(f.password)) return ['password', f.password ? 'Password needs at least 8 characters, with a letter and a number.' : 'Password is required.'];
-    if (f.password !== f.confirm) return ['confirm', f.confirm ? 'The two passwords are not the same.' : 'Please type your password again.'];
     if (!f.agree) return ['agree', 'Please agree to the Terms, Privacy Policy and Refund Policy.'];
-    setSentTo((await signUpStart(apiBase, details())).email);
+    onDone(await otpSignup(apiBase, { signupToken, name: f.name.trim(), email: f.email.trim() }));
   });
-  if (sentTo) {
-    return html`<${CodeStep} email=${sentTo} title="Confirm your email" button="Verify and create account"
-      onVerify=${async (code) => { signedIn(await signUpVerify(apiBase, { email: sentTo, code })); navigate('/home'); }}
-      onResend=${() => signUpStart(apiBase, details())} onBack=${() => setSentTo(null)} backLabel="Change details" />`;
-  }
-  const matchHint = html`<${MatchHint} password=${f.password} confirm=${f.confirm} />`;
   const put = (k, v) => { setF({ ...f, [k]: v }); clear(k); };
-  const set = (k) => (e) => put(k, e.target.value);
   const inv = (k) => !!errFor(k);
   return html`<form class="auth" onSubmit=${run} novalidate>
-    <${Logo} />
-    <div><h1>Create your account</h1><p class="sub">Care for you and your baby, from pregnancy to the first year.</p></div>
-    <${GoogleButton} />
-    <div class="auth-or">or sign up with your details</div>
-    <p class="auth-small left">All fields marked <b class="req">*</b> are required.</p>
-    <${Field} label="Full name" icon="user" error=${errFor('name')}><input value=${f.name} onInput=${set('name')} autocomplete="name" required aria-invalid=${inv('name')} /><//>
-    <${Field} label="Mobile number" prefix="+91" error=${errFor('mobile')}><input value=${f.mobile} onInput=${set('mobile')} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required aria-invalid=${inv('mobile')} /><//>
-    <${Field} label="Email" icon="mail" error=${errFor('email')}><input value=${f.email} onInput=${set('email')} type="email" autocomplete="email" required aria-invalid=${inv('email')} /><//>
-    <${Password} label="Password" value=${f.password} onInput=${(v) => put('password', v)} autocomplete="new-password" error=${errFor('password')}
-      hint=${html`<span class="auth-hint">At least 8 characters, with a letter and a number.</span>`} />
-    <${Password} label="Confirm password" value=${f.confirm} onInput=${(v) => put('confirm', v)} autocomplete="new-password" error=${errFor('confirm')} hint=${matchHint} />
+    <button type="button" class="auth-back" aria-label="Back" onClick=${onBack}><${Icon} name="chevron-left" size=${20} /></button>
+    <div><h1>Tell us about you</h1><p class="sub">+91 ${mobile} is confirmed. Add your name and email to create your account.</p></div>
+    <${Field} label="Full name" icon="user" error=${errFor('name')}><input value=${f.name} onInput=${(e) => put('name', e.target.value)} autocomplete="name" required aria-invalid=${inv('name')} /><//>
+    <${Field} label="Email" icon="mail" error=${errFor('email')} hint=${html`<span class="auth-hint">Booking confirmations and meeting links are sent here.</span>`}><input value=${f.email} onInput=${(e) => put('email', e.target.value)} type="email" autocomplete="email" required aria-invalid=${inv('email')} /><//>
     <div class="auth-f"><label class="auth-check"><input type="checkbox" checked=${f.agree} onChange=${(e) => put('agree', e.target.checked)} required aria-invalid=${inv('agree')} />
       <span>I agree to the <b>Terms</b>, <b>Privacy Policy</b> and <b>Refund Policy</b>.<b class="req" aria-hidden="true"> *</b></span></label>
       <${FieldErr} msg=${errFor('agree')} /></div>
     <${Err} msg=${general} />
-    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending a code to your email…' : 'Create account'}</button>
-    <div class="auth-foot">Already have an account? <a href="#/signin">Sign in</a></div>
+    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Please wait…' : 'Continue'}</button>
   </form>`;
 }
 
-// Back from Google. Known people go straight in; someone new adds their mobile number once.
+// Back from Google. Known people go straight in; someone new adds their mobile number once, confirmed by an SMS code.
 function GoogleFinish({ ticket }) {
   const { apiBase, signedIn } = useStore();
   const [who, setWho] = useState(null); // { name, email } when the mobile number is needed
   const [mobile, setMobile] = useState('');
+  const [sentTo, setSentTo] = useState(null); // the number the SMS code went to
   const [failed, setFailed] = useState(ticket === 'failed' ? 'Google sign-in did not work. Please try again.' : '');
   const nonce = localStorage.getItem(NONCE_KEY) ?? '';
   const done = (out) => { localStorage.removeItem(NONCE_KEY); signedIn(out); navigate('/home'); };
@@ -171,7 +146,7 @@ function GoogleFinish({ ticket }) {
   }, []);
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
     if (!mobileOk(mobile)) return ['mobile', mobile.trim() ? 'Enter a valid 10-digit mobile number.' : 'Mobile number is required.'];
-    done(await googleSignIn(apiBase, { ticket, nonce, mobile: digits(mobile) }));
+    setSentTo((await otpStart(apiBase, { mobile: digits(mobile) })).mobile);
   });
   const back = html`<button type="button" class="auth-back" aria-label="Back to sign in" onClick=${() => navigate('/signin')}><${Icon} name="chevron-left" size=${20} /></button>`;
   if (failed) {
@@ -179,6 +154,11 @@ function GoogleFinish({ ticket }) {
       <button class="btn primary block auth-btn" onClick=${() => navigate('/signin')}>Back to sign in</button></div>`;
   }
   if (!who) return html`<div class="auth"><${Logo} /><p class="sub">Signing you in with Google…</p></div>`;
+  if (sentTo) {
+    return html`<${CodeStep} mobile=${sentTo} title="Confirm your mobile number" button="Verify and continue"
+      onVerify=${async (code) => done(await googleSignIn(apiBase, { ticket, nonce, mobile: sentTo, code }))}
+      onResend=${() => otpStart(apiBase, { mobile: sentTo })} onBack=${() => setSentTo(null)} backLabel="Change mobile number" />`;
+  }
   return html`<form class="auth" onSubmit=${run} novalidate>
     ${back}
     <div><h1>One last step</h1><p class="sub">Add your mobile number so your nurse and care team can reach you.</p></div>
@@ -187,92 +167,39 @@ function GoogleFinish({ ticket }) {
     <${Field} label="Mobile number" prefix="+91" error=${errFor('mobile')}><input value=${mobile} onInput=${(e) => { setMobile(e.target.value); clear('mobile'); }} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required aria-invalid=${!!errFor('mobile')} /><//>
     <div class="auth-note"><${Icon} name="shield-check" size=${18} /><span>Your number is only shared with your nurse and care team.</span></div>
     <${Err} msg=${general} />
-    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Signing in…' : 'Continue'}</button>
+    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending the code…' : 'Send OTP'}</button>
     <${Terms} />
   </form>`;
 }
 
-// Forgot password: email -> 6-digit code from the email -> new password (twice) -> signed in.
-function ForgotPassword() {
-  const { apiBase, signedIn, toast } = useStore();
-  const [step, setStep] = useState('email'); // email | code | password
-  const [email, setEmail] = useState('');
-  const [resetToken, setResetToken] = useState('');
-  const [pw, setPw] = useState({ password: '', confirm: '' });
-  const back = (to) => html`<button type="button" class="auth-back" aria-label="Back" onClick=${to}><${Icon} name="chevron-left" size=${20} /></button>`;
-  const sendForm = useSubmit(async () => {
-    if (!emailOk(email)) return ['email', email.trim() ? 'Enter a valid email address.' : 'Email is required.'];
-    setEmail((await passwordStart(apiBase, { email: email.trim() })).email);
-    setStep('code');
-  });
-  const pwForm = useSubmit(async () => {
-    if (!passwordOk(pw.password)) return ['password', pw.password ? 'Password needs at least 8 characters, with a letter and a number.' : 'Password is required.'];
-    if (pw.password !== pw.confirm) return ['confirm', pw.confirm ? 'The two passwords are not the same.' : 'Please type your password again.'];
-    signedIn(await passwordReset(apiBase, { resetToken, password: pw.password }));
-    toast('Your password has been changed.');
-    navigate('/home');
-  });
-
-  if (step === 'code') {
-    return html`<${CodeStep} email=${email} title="Enter the code" button="Verify"
-      onVerify=${async (code) => { setResetToken((await passwordVerify(apiBase, { email, code })).resetToken); setStep('password'); }}
-      onResend=${() => passwordStart(apiBase, { email })} onBack=${() => setStep('email')} backLabel="Change email" />`;
-  }
-  if (step === 'password') {
-    const put = (k) => (v) => { setPw({ ...pw, [k]: v }); pwForm.clear(k); };
-    return html`<form class="auth" onSubmit=${pwForm.run} novalidate>
-      ${back(() => setStep('email'))}
-      <div><h1>Set a new password</h1><p class="sub">For <b>${email}</b>.</p></div>
-      <${Password} label="New password" value=${pw.password} onInput=${put('password')} autocomplete="new-password" error=${pwForm.errFor('password')}
-        hint=${html`<span class="auth-hint">At least 8 characters, with a letter and a number.</span>`} />
-      <${Password} label="Confirm new password" value=${pw.confirm} onInput=${put('confirm')} autocomplete="new-password" error=${pwForm.errFor('confirm')}
-        hint=${html`<${MatchHint} password=${pw.password} confirm=${pw.confirm} />`} />
-      <${Err} msg=${pwForm.general} />
-      <button class="btn primary block auth-btn" disabled=${pwForm.busy}>${pwForm.busy ? 'Saving…' : 'Change password'}</button>
-    </form>`;
-  }
-  return html`<form class="auth" onSubmit=${sendForm.run} novalidate>
-    ${back(() => navigate('/signin'))}
-    <div><h1>Forgot your password?</h1><p class="sub">Enter the email of your Cradlewell account. We will email you a 6-digit code to reset your password.</p></div>
-    <${Field} label="Email" icon="mail" error=${sendForm.errFor('email')}><input value=${email} onInput=${(e) => { setEmail(e.target.value); sendForm.clear('email'); }} type="email" autocomplete="email" required aria-invalid=${!!sendForm.errFor('email')} /><//>
-    <${Err} msg=${sendForm.general} />
-    <button class="btn primary block auth-btn" disabled=${sendForm.busy}>${sendForm.busy ? 'Sending the code…' : 'Send code'}</button>
-    <div class="auth-foot"><a href="#/signin">Back to sign in</a></div>
-  </form>`;
-}
-
-const MatchHint = ({ password, confirm }) => confirm && (confirm === password
-  ? html`<span class="auth-hint ok"><${Icon} name="check" size=${14} />Passwords match</span>`
-  : html`<span class="auth-hint bad">The passwords are not the same</span>`);
-
-// "We emailed a 6-digit code": type it, or ask for a new one after 30 seconds.
-export function CodeStep({ email, title, button, onVerify, onResend, onBack, backLabel }) {
+// "We sent a 6-digit code by SMS": type it, or ask for a new one after 30 seconds.
+export function CodeStep({ mobile, title, button, onVerify, onResend, onBack, backLabel }) {
   const { toast } = useStore();
   const [code, setCode] = useState('');
   const [wait, setWait] = useState(30);
   useEffect(() => { const t = setInterval(() => setWait((w) => (w > 0 ? w - 1 : 0)), 1000); return () => clearInterval(t); }, []);
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
-    if (!/^\d{6}$/.test(code)) return ['code', code ? 'The code has 6 digits.' : 'Enter the 6-digit code from the email.'];
+    if (!/^\d{6}$/.test(code)) return ['code', code ? 'The code has 6 digits.' : 'Enter the 6-digit code from the SMS.'];
     await onVerify(code);
   });
   const resend = useSubmit(async () => { await onResend(); setWait(30); setCode(''); toast('A new code has been sent.'); });
   return html`<form class="auth" onSubmit=${run} novalidate>
     <button type="button" class="auth-back" aria-label="Back" onClick=${onBack}><${Icon} name="chevron-left" size=${20} /></button>
-    <div><h1>${title}</h1><p class="sub">We emailed a 6-digit code to <b>${email}</b>. It expires in 10 minutes.</p></div>
+    <div><h1>${title}</h1><p class="sub">We sent a 6-digit code by SMS to <b>+91 ${mobile}</b>. It expires in 10 minutes.</p></div>
     <label class="auth-f"><${Label} text="Code" />
       <input class=${`auth-code${errFor('code') ? ' bad' : ''}`} value=${code} inputmode="numeric" autocomplete="one-time-code" maxlength="6" required
         aria-invalid=${!!errFor('code')} onInput=${(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); clear('code'); }} />
       <${FieldErr} msg=${errFor('code')} /></label>
     <${Err} msg=${general || resend.general} />
     <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Checking…' : button}</button>
-    <p class="auth-small">Didn't get it? Check your spam folder.
+    <p class="auth-small">Didn't get it? Check the number, or wait a moment.
       ${wait > 0 ? html` You can ask for a new code in <b>0:${String(wait).padStart(2, '0')}</b>.`
         : html` <button type="button" class="auth-linkbtn" disabled=${resend.busy} onClick=${resend.run}>Send a new code</button>`}</p>
     <div class="auth-foot"><button type="button" class="auth-linkbtn" onClick=${onBack}>${backLabel}</button></div>
   </form>`;
 }
 
-const AUTH_ROUTES = [['/signup', SignUp], ['/forgot', ForgotPassword], ['/auth/google/:ticket', GoogleFinish]];
+const AUTH_ROUTES = [['/auth/google/:ticket', GoogleFinish]];
 export function Auth({ path }) {
   for (const [pattern, C] of AUTH_ROUTES) {
     const p = match(pattern, path);

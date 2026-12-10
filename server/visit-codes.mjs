@@ -8,13 +8,13 @@
 // Check-in and check-out times are kept in shift_checks.
 import { createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { db } from './db.mjs'; // also loads .env.local
+import { db, ENV_FILE } from './db.mjs'; // also loads .env.local
 import { addDays, absMin, pinOpensAbs, fmtTime, fromMin } from '../src/lib/dates.js';
 import { PIN_OPENS_BEFORE_MIN } from '../src/config.js';
 
 if (!process.env.VISIT_CODE_SECRET) {
   process.env.VISIT_CODE_SECRET = randomBytes(24).toString('base64url');
-  appendFileSync('.env.local', `\n# Secret behind the nurse check-in / check-out PINs (local only, not committed)\nVISIT_CODE_SECRET=${process.env.VISIT_CODE_SECRET}\n`);
+  appendFileSync(ENV_FILE, `\n# Secret behind the nurse check-in / check-out PINs (local only, not committed)\nVISIT_CODE_SECRET=${process.env.VISIT_CODE_SECRET}\n`);
 }
 
 const STEPS = ['check-in', 'check-out'];

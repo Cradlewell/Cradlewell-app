@@ -4,7 +4,7 @@ import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.j
 import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange } from '../../lib/dates.js';
-import { SUPPORT, DEMO_MODE, RESCHEDULE_CUTOFF_MIN } from '../../config.js';
+import { SUPPORT, DEMO_MODE, RESCHEDULE_CUTOFF_MIN, MAX_RESCHEDULES } from '../../config.js';
 import { Logo } from './home.js';
 
 // Profile pages. Care Journey, Appointment History and Help keep their pages (linked from elsewhere) but have no row.
@@ -330,7 +330,7 @@ function Refunds() {
     intro="How changes, cancellations and refunds work for bookings made in the Cradlewell app."
     sections=${[
       ['1. Online expert sessions',
-        [`Reschedule for free up to ${RESCHEDULE_CUTOFF_MIN / 60} hour before the session starts, from the appointment in My Bookings.`,
+        [`Reschedule for free up to ${RESCHEDULE_CUTOFF_MIN / 60} hour before the session starts, from the appointment in My Bookings. Each session can be rescheduled at most ${MAX_RESCHEDULES} times.`,
          'If the expert cannot attend, we offer you a new time or a full refund for that session.',
          'Missed sessions (no-shows) are not refunded.']],
       ['2. Home nursing',

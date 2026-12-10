@@ -3,7 +3,7 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, SampleTag } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs } from '../../lib/dates.js';
 import { getPerson, getService } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, currentNotifications } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, currentNotifications, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
 import { NurseOwnVisits } from './nurse.js';
@@ -373,6 +373,7 @@ export function AppointmentDetail({ id }) {
   const service = getService(s.serviceId);
   const online = s.mode === 'online' && status === 'confirmed';
   const canMove = canReschedule(s, now);
+  const left = reschedulesLeft(s); // at most 2 reschedules per session; then the button is gone
   const cutoff = fmtTime(fromMin(Math.max(0, toMin(s.start) - RESCHEDULE_CUTOFF_MIN)));
   // View schedule: this booking's sessions with the same expert, shown here (not the whole care plan).
   const withPro = booking ? db.sessions.filter((x) => x.bookingId === booking.id && x.proId === s.proId && x.mode === 'online' && x.status !== 'cancelled')
@@ -400,12 +401,12 @@ export function AppointmentDetail({ id }) {
           ${booking && html`<dt>Option</dt><dd>${booking.optionLabel}</dd>`}
         </dl>
         ${service?.note && html`<div class="alert info small">${service.note}</div>`}
-        ${online && html`<div class="btn-pair">
+        ${online && html`<div class=${left > 0 ? 'btn-pair' : ''}>
           <${JoinButton} session=${s} note=${false} />
-          <button class="btn secondary" disabled=${!canMove} onClick=${() => navigate(`/appointment/${s.id}/reschedule`)}><${Icon} name="calendar" /> Reschedule</button>
+          ${left > 0 && html`<button class="btn secondary" disabled=${!canMove} onClick=${() => navigate(`/appointment/${s.id}/reschedule`)}><${Icon} name="calendar" /> Reschedule</button>`}
         </div>
-        <p class="tiny muted">${canMove
-          ? `You can reschedule until ${cutoff}${s.date === now.date ? ' today' : ` on ${fmtDate(s.date, 'short')}`} (1 hour before the session).`
+        <p class="tiny muted">${left === 0 ? rescheduleClosedText(s) : canMove
+          ? `You can reschedule until ${cutoff}${s.date === now.date ? ' today' : ` on ${fmtDate(s.date, 'short')}`} (1 hour before the session)${left === 1 ? ', one more time only' : ''}.`
           : 'Rescheduling closes 1 hour before the session starts.'} ${'The meeting link is only shown to you and your assigned professional.'}</p>`}
         ${status === 'cancelled' && html`<div class="alert bad small">This appointment was cancelled${payment?.status === 'refunded' ? ' and refunded (demo)' : ''}.</div>`}
       </div>

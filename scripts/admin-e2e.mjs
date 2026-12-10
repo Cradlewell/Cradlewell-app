@@ -217,12 +217,11 @@ await step('new nurse in the customer app', async () => {
   // The app with the server needs a signed-in family: make (or sign into) a test account first.
   await p.evaluate(`(async () => {
     const post = (path, body) => fetch('/api/app/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
-    let s = await post('signin', { login: '9123400001', password: 'testpass1' });
-    if (!s.token) {
-      await post('signup/start', { name: 'Test Family', mobile: '9123400001', email: 'family.e2e@example.net', password: 'testpass1' });
-      const { code } = await fetch('/api/app/test/code?purpose=signup&email=family.e2e@example.net').then((r) => r.json());
-      s = await post('signup/verify', { email: 'family.e2e@example.net', code });
-    }
+    await fetch('/api/app/test/code?mobile=9123400001', { method: 'DELETE' });
+    await post('otp/start', { mobile: '9123400001' });
+    const { code } = await fetch('/api/app/test/code?mobile=9123400001').then((r) => r.json());
+    let s = await post('otp/verify', { mobile: '9123400001', code });
+    if (s.needsProfile) s = await post('otp/signup', { signupToken: s.signupToken, name: 'Test Family', email: 'family.e2e@example.net' });
     localStorage.setItem('cradlewell:session', JSON.stringify(s));
   })()`);
   await p.goto(`${BASE}/#/home`); await sleep(2500);

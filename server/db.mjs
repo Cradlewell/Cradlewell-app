@@ -4,6 +4,7 @@
 // Defaults match the private dev server started by `npm run db` (127.0.0.1:3307, root, no password).
 import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
 import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
@@ -11,7 +12,8 @@ import { buildSeed } from '../src/lib/seed.js';
 import { DEMO_MEET_URL, DEMO_MODE } from '../src/config.js';
 
 // --- settings ---------------------------------------------------------------------------
-const ENV_FILE = '.env.local';
+// The project folder's .env.local, wherever the server is started from (another folder must not make new secrets).
+export const ENV_FILE = fileURLToPath(new URL('../.env.local', import.meta.url));
 if (existsSync(ENV_FILE)) {
   for (const line of readFileSync(ENV_FILE, 'utf8').split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
@@ -68,13 +70,21 @@ const SCHEMA = [
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX (pro_id), FOREIGN KEY (pro_id) REFERENCES professionals(id) ON DELETE CASCADE
   )`,
-  `CREATE TABLE IF NOT EXISTS email_codes (
-    email VARCHAR(120) NOT NULL, purpose VARCHAR(10) NOT NULL COMMENT 'signup or reset',
-    code_hash VARCHAR(64) NOT NULL COMMENT 'HMAC of the 6-digit code; the code itself is never stored',
-    data JSON NULL COMMENT 'sign-up details waiting for the code (password already hashed)',
+  // Invoice numbers: the last one given out (one row, 'INV'), e.g. 73 for INV-000073.
+  `CREATE TABLE IF NOT EXISTS invoice_series (fy CHAR(5) PRIMARY KEY, last_no INT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id VARCHAR(40) NOT NULL PRIMARY KEY COMMENT 'Razorpay order ID',
+    customer_id VARCHAR(20) NOT NULL, pay_key VARCHAR(60) NULL COMMENT 'the app''s key for this purchase',
+    amount INT NOT NULL COMMENT 'paise', draft JSON NOT NULL COMMENT 'exactly what was priced: only this is booked',
+    status VARCHAR(12) NOT NULL DEFAULT 'created' COMMENT 'created, paid or refunded',
+    payment_id VARCHAR(40) NULL, booking_id VARCHAR(30) NULL, created_at BIGINT NOT NULL COMMENT 'milliseconds since 1970',
+    INDEX (customer_id), INDEX (status, created_at)
+  )`,
+  `CREATE TABLE IF NOT EXISTS sms_codes (
+    mobile VARCHAR(10) NOT NULL PRIMARY KEY,
+    code_hash VARCHAR(64) NOT NULL COMMENT 'HMAC of the 6-digit sign-in code; the code itself is never stored',
     tries INT NOT NULL DEFAULT 0, sent_count INT NOT NULL DEFAULT 1,
-    sent_at BIGINT NOT NULL, expires_at BIGINT NOT NULL COMMENT 'milliseconds since 1970',
-    PRIMARY KEY (email, purpose)
+    sent_at BIGINT NOT NULL, expires_at BIGINT NOT NULL COMMENT 'milliseconds since 1970'
   )`,
   `CREATE TABLE IF NOT EXISTS customers (
     id VARCHAR(20) PRIMARY KEY,
@@ -129,6 +139,10 @@ const SCHEMA = [
     id VARCHAR(30) PRIMARY KEY,
     booking_id VARCHAR(30) NOT NULL, customer_id VARCHAR(20) NOT NULL, amount INT NOT NULL,
     method VARCHAR(30) NULL, status VARCHAR(20) NOT NULL, date DATE NOT NULL, invoice_no VARCHAR(30) NULL,
+    gateway VARCHAR(12) NULL COMMENT 'razorpay for a real payment; empty for a simulated (demo) one',
+    gateway_payment_id VARCHAR(40) NULL, gateway_order_id VARCHAR(40) NULL,
+    gateway_ref VARCHAR(40) NULL COMMENT 'bank reference: UPI RRN, bank transaction ID or card authorisation code',
+    time VARCHAR(5) NULL COMMENT 'HH:MM paid',
     INDEX (customer_id), INDEX (date)
   )`,
   `CREATE TABLE IF NOT EXISTS replacement_requests (
@@ -193,12 +207,18 @@ async function open() {
     await p.query("ALTER TABLE professionals ADD COLUMN sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile'");
     await p.query('UPDATE professionals SET sample = 1 WHERE id IN (?)', [[...professionals, ...nurses].map((x) => x.id)]);
   }
-  // An early email_codes table kept times as DATETIME: rebuild it (it only holds codes that expire in 10 minutes).
-  const [[oldCodes]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'email_codes' AND column_name = 'sent_at' AND data_type = 'datetime'`, [config.database]);
-  if (oldCodes.n) {
-    await p.query('DROP TABLE email_codes');
-    await p.query(SCHEMA.find((x) => x.includes('CREATE TABLE IF NOT EXISTS email_codes')));
+  // Older databases: payments made through Razorpay keep its payment and order IDs.
+  const [[hasGateway]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'gateway'`, [config.database]);
+  if (!hasGateway.n) {
+    await p.query("ALTER TABLE payments ADD COLUMN gateway VARCHAR(12) NULL COMMENT 'razorpay for a real payment; empty for a simulated (demo) one', ADD COLUMN gateway_payment_id VARCHAR(40) NULL, ADD COLUMN gateway_order_id VARCHAR(40) NULL");
   }
+  // ...and the bank's reference for it (UPI reference number and the like), shown on the invoice.
+  const [[hasRef]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'gateway_ref'`, [config.database]);
+  if (!hasRef.n) await p.query("ALTER TABLE payments ADD COLUMN gateway_ref VARCHAR(40) NULL COMMENT 'bank reference: UPI RRN, bank transaction ID or card authorisation code'");
+  const [[hasTime]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'time'`, [config.database]);
+  if (!hasTime.n) await p.query("ALTER TABLE payments ADD COLUMN time VARCHAR(5) NULL COMMENT 'HH:MM paid'");
+  // Email codes were for password sign-up and reset, which are gone (sign-in is by SMS code now).
+  await p.query('DROP TABLE IF EXISTS email_codes');
   // Older databases: sign-in columns for customer accounts.
   const [[hasAuth]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'password_hash'`, [config.database]);
   if (!hasAuth.n) {
@@ -407,6 +427,6 @@ export async function insertSession(conn, s) {
 }
 
 export async function insertPayment(conn, x) {
-  await conn.query('INSERT INTO payments (id, booking_id, customer_id, amount, method, status, date, invoice_no) VALUES (?,?,?,?,?,?,?,?)',
-    [x.id, x.bookingId, x.customerId, x.amount, x.method ?? null, x.status, x.date, x.invoiceNo ?? null]);
+  await conn.query('INSERT INTO payments (id, booking_id, customer_id, amount, method, status, date, invoice_no, gateway, gateway_payment_id, gateway_order_id, gateway_ref, time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [x.id, x.bookingId, x.customerId, x.amount, x.method ?? null, x.status, x.date, x.invoiceNo ?? null, x.gateway ?? null, x.razorpayPaymentId ?? null, x.razorpayOrderId ?? null, x.razorpayRef ?? null, x.time ?? null]);
 }

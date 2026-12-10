@@ -55,13 +55,10 @@ async function call(base, path, init, auth = token) {
 // (Google: { needsMobile, name, email } first when the person is new).
 const post = (base, path, body) => call(base, path, { method: 'POST', body: JSON.stringify(body) });
 export const authConfig = (base) => call(base, '/app/auth/config');
-// Sign up and forgot password send a 6-digit code to the email first.
-export const signUpStart = (base, body) => post(base, '/app/signup/start', body);
-export const signUpVerify = (base, body) => post(base, '/app/signup/verify', body);
-export const passwordStart = (base, body) => post(base, '/app/password/start', body);
-export const passwordVerify = (base, body) => post(base, '/app/password/verify', body);
-export const passwordReset = (base, body) => post(base, '/app/password/reset', body);
-export const signIn = (base, body) => post(base, '/app/signin', body);
+// Sign in with the mobile number: an SMS code, then (new numbers only) name and email.
+export const otpStart = (base, body) => post(base, '/app/otp/start', body);
+export const otpVerify = (base, body) => post(base, '/app/otp/verify', body);
+export const otpSignup = (base, body) => post(base, '/app/otp/signup', body);
 export const googleSignIn = (base, body) => post(base, '/app/google', body);
 // Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
 export const nurseMe = (base, customerId) => call(base, `/app/nurse/me?customer=${encodeURIComponent(customerId)}`).then((r) => r.nurse);
@@ -75,6 +72,8 @@ export const calSlots = (base, pro, start, end) => call(base, `/app/cal/slots?${
 export const pushState = (base, db, baseVersion) => call(base, '/app/state', { method: 'PUT', body: JSON.stringify({ db, baseVersion }) });
 // A booking action run by the server (it checks prices, payments and free nurses, then saves).
 export const postAction = (base, body) => call(base, '/app/act', { method: 'POST', body: JSON.stringify(body) });
+// Razorpay, step 1: the server prices the booking and makes an order for Razorpay Checkout (see server/api.mjs).
+export const payOrder = (base, body) => post(base, '/app/pay/order', body);
 
 // Counts this phone or browser once for "App downloads" on the dashboard (sent once per launch).
 // The ID is random and made here the first time; it says nothing about the person.

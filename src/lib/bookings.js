@@ -4,7 +4,7 @@ import { getConsultOption, getNursingPackage, getPerson, getService, packagePric
 import { slotState, onLeave } from './slots.js';
 import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
-import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN, MAX_NURSES_AT_ONCE } from '../config.js';
+import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN, MAX_NURSES_AT_ONCE, MAX_RESCHEDULES } from '../config.js';
 
 // Notifications: only the last 3 days are kept, and a read one goes 1 day after it was read.
 const NOTIF_KEEP_MIN = 3 * 1440;
@@ -61,6 +61,15 @@ const note = (db, n, type, title, body, link, now) => ({
   notifications: [{ id: `N-${n}-${type}`, type, title, body, date: now.date, time: now.time, link, read: false }, ...db.notifications],
 });
 
+// A new booking's payment and its "Payment successful" note. demo: simulated (the offline demo, or a server without
+// Razorpay); the server passes demo: false for a real payment. The server replaces invoiceNo with the next number
+// of its one running series (INV-000073, ...).
+function addPayment(db, n, bookingId, amount, what, { now, method, demo = true }) {
+  const id = `CW-P-${n}`;
+  const next = { ...db, payments: [...db.payments, { id, bookingId, amount, method, status: 'paid', date: now.date, time: now.time, invoiceNo: `CW-INV-${n}`, demo }] };
+  return note(next, n, 'payment', 'Payment successful', `₹${amount.toLocaleString('en-IN')} received for ${what}${demo ? ' (demo payment)' : ''}.`, `/receipt/${id}`, now);
+}
+
 const addToTeam = (db, id) => (db.careTeam.includes(id) ? db : { ...db, careTeam: [...db.careTeam, id] });
 
 // --- At most MAX_NURSES_AT_ONCE nurses for the same days -------------------------------
@@ -116,7 +125,8 @@ export function priceSummary(amount) {
 
 // --- Confirm after (simulated) payment --------------------------------------------------
 
-export function confirmConsultBooking(db, draft, { now, method }) {
+export function confirmConsultBooking(db, draft, pay) {
+  const { now } = pay;
   const option = getConsultOption(draft.serviceId, draft.optionId);
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
@@ -168,19 +178,17 @@ export function confirmConsultBooking(db, draft, { now, method }) {
     validUntil: option.validityDays ? addDays(planned[0].date, option.validityDays) : undefined,
   };
   next = { ...next, bookings: [...next.bookings, booking], sessions: [...next.sessions, ...sessions] };
-  if (paymentId) {
-    next = { ...next, payments: [...next.payments, { id: paymentId, bookingId, amount: option.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }] };
-  }
   next = addToTeam(next, pro.id);
   const first = sessions[0];
   next = note(next, n, 'booking', 'Booking confirmed',
     `${title} with ${pro.name} on ${fmtDate(first.date)} at ${fmtTime(first.start)}${sessions.length > 1 ? ` (+${sessions.length - 1} more sessions)` : ''}.`,
     sessions.length > 1 ? `/care/plan/${bookingId}` : `/appointment/${first.id}`, now);
-  if (paymentId) next = note(next, n, 'payment', 'Payment successful', `₹${option.price.toLocaleString('en-IN')} received for ${title} (demo payment).`, `/receipt/${paymentId}`, now);
+  if (paymentId) next = addPayment(next, n, bookingId, option.price, title, pay);
   return { db: next, booking };
 }
 
-export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
+export function confirmNursingBooking(db, draft, pay) {
+  const { now, nowMs } = pay;
   const datesError = getNursingPackage(draft.nursing?.packageId) ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : 'Choose a care package.';
   if (datesError) return { db: draft.reservationId ? releaseReservation(db, draft.reservationId) : db, error: datesError };
   const req = nursingRequest(db, draft.nursing);
@@ -219,14 +227,13 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
     bookings: [...next.bookings, booking],
     sessions: [...next.sessions, ...sessions],
     nurseShifts: [...next.nurseShifts, ...shifts],
-    payments: [...next.payments, { id: paymentId, bookingId, amount: req.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }],
   };
   next = releaseReservation(next, reservation.id, 'converted');
   next = addToTeam(next, nurse.id);
   next = draft.extendsBookingId
     ? note(next, n, 'booking', 'Care extended', `Newborn nursing with ${nurse.name} now continues ${fmtRange(req.start, req.end)}.`, `/care/plan/${bookingId}`, now)
     : note(next, n, 'booking', 'Booking confirmed', `${req.pkg.name} with ${nurse.name}, ${fmtRange(req.start, req.end)}.`, `/care/plan/${bookingId}`, now);
-  next = note(next, n, 'payment', 'Payment successful', `₹${req.price.toLocaleString('en-IN')} received for ${req.pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
+  next = addPayment(next, n, bookingId, req.price, req.pkg.name, pay);
   const inc = draft.extendsBookingId ? [] : expertIncludes(req.pkg);
   if (inc.length) {
     const list = (xs) => xs.map((i) => i.label.toLowerCase()).join(' and ');
@@ -241,7 +248,8 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
 
 export const COORDINATOR_ID = 'CW-E-001';
 
-export function confirmPackageBooking(db, draft, { now, method }) {
+export function confirmPackageBooking(db, draft, pay) {
+  const { now } = pay;
   // Only a package on sale for the chosen month of pregnancy (not one switched off or meant for another month).
   const pkg = pregnancyPackages(Number(draft.stage?.month)).find((p) => p.id === draft.packageId);
   if (!pkg) return { db, error: 'This package is no longer available.' };
@@ -255,15 +263,11 @@ export function confirmPackageBooking(db, draft, { now, method }) {
     status: 'confirmed', paymentStatus: 'paid', assignmentStatus: 'pending', createdAt: now.date, paymentId,
     validUntil: addDays(now.date, pkg.validityDays ?? 90),
   };
-  next = {
-    ...next,
-    bookings: [...next.bookings, booking],
-    payments: [...next.payments, { id: paymentId, bookingId, amount: pkg.price, method, status: 'paid', date: now.date, invoiceNo: `CW-INV-${n}`, demo: true }],
-  };
+  next = { ...next, bookings: [...next.bookings, booking] };
   const coordinator = getPerson(COORDINATOR_ID);
   const yoga = pkg.includes.some((i) => isYoga(i.serviceId));
   next = note(next, n, 'booking', 'Package booked', `${pkg.name}: choose a date and time for each consultation in My Bookings.${yoga ? ` ${coordinator?.name ?? 'Your care coordinator'} will call you to arrange your yoga classes.` : ''}`, '/bookings', now);
-  next = note(next, n, 'payment', 'Payment successful', `₹${pkg.price.toLocaleString('en-IN')} received for ${pkg.name} (demo payment).`, `/receipt/${paymentId}`, now);
+  next = addPayment(next, n, bookingId, pkg.price, pkg.name, pay);
   return { db: next, booking };
 }
 
@@ -570,10 +574,18 @@ export function requestReplacement(db, planId, { reason, details, when, date }, 
 // Last moment (absolute minutes) the session can be rescheduled: 1 hour before it starts.
 const rescheduleDeadline = (session) => absMin(session.date, session.start) - RESCHEDULE_CUTOFF_MIN;
 
+// Times this session was rescheduled (sessions moved before the count was kept show 1). At most MAX_RESCHEDULES.
+export const reschedulesUsed = (session) => session.rescheduleCount ?? (session.rescheduledFrom ? 1 : 0);
+export const reschedulesLeft = (session) => Math.max(0, MAX_RESCHEDULES - reschedulesUsed(session));
+
 export function canReschedule(session, now) {
   return session.mode === 'online' && !session.group && displayStatus(session, now) === 'confirmed'
-    && absMin(now.date, now.time) < rescheduleDeadline(session);
+    && reschedulesLeft(session) > 0 && absMin(now.date, now.time) < rescheduleDeadline(session);
 }
+// Why a session cannot be rescheduled, for the screens.
+export const rescheduleClosedText = (session) => (reschedulesLeft(session) === 0
+  ? `This session has already been rescheduled ${MAX_RESCHEDULES} times, so it cannot be moved again.`
+  : 'This session can no longer be rescheduled. Changes close 1 hour before the start time.');
 
 // Meeting link of a Cal.com booking: its video link, else its Cal.com booking page (which shows the details).
 const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : `https://app.cal.com/booking/${cal.uid}`);
@@ -584,7 +596,7 @@ const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.locat
 export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s) return { db, error: 'Appointment not found.' };
-  if (!canReschedule(s, now)) return { db, error: 'This session can no longer be rescheduled. Changes close 1 hour before the start time.' };
+  if (!canReschedule(s, now)) return { db, error: rescheduleClosedText(s) };
   if (!validDateTime(date, time)) return { db, error: 'Choose a date and time.' };
   if (absMin(date, time) <= absMin(now.date, now.time)) return { db, error: 'That time has passed. Please choose another time.' };
   const pro = getPerson(s.proId);
@@ -597,7 +609,7 @@ export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
   const booking = db.bookings.find((b) => b.id === s.bookingId);
   if (booking?.validUntil && date > booking.validUntil) return { db, error: `Choose a date on or before ${fmtDate(booking.validUntil)}, when your package ends.` };
   const moved = { ...s, date, start: time, end: cal ? cal.end : fromMin(toMin(time) + duration), ...(cal && { calUid: cal.uid, meetUrl: calMeetUrl(cal) }),
-    rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date };
+    rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date, rescheduleCount: reschedulesUsed(s) + 1 };
   let [next, n] = bump(db);
   next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? moved : x)) };
   next = note(next, n, 'rescheduled', 'Appointment rescheduled',

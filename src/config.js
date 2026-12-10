@@ -16,6 +16,7 @@ export const JOIN_WINDOW_MIN = 10;
 // Nurse visits: the check-in PIN opens 1 hour before the shift starts, the check-out PIN 1 hour before it ends.
 export const PIN_OPENS_BEFORE_MIN = 60;
 export const RESCHEDULE_CUTOFF_MIN = 60; // online sessions can be rescheduled until 1 hour before they start
+export const MAX_RESCHEDULES = 2; // each expert session can be rescheduled at most this many times
 
 // Temporary nurse reservation during checkout.
 export const RESERVATION_MINUTES = 10;
@@ -37,6 +38,25 @@ export const SUPPORT = {
   label: 'Email the Cradlewell care team',
   url: 'mailto:care@example.com?subject=Help%20with%20my%20care',
   hours: 'Mon–Sat, 8:00 AM – 8:00 PM',
+};
+
+// Who issues the invoices. Empty values (cin, phone) are left off the invoice.
+// gstRate: GST in percent, already included in every price (half CGST, half SGST: supply within Karnataka).
+// 0 = no GST: the invoice becomes a "Bill of Supply".
+export const COMPANY = {
+  brand: 'cradlewell',
+  legalName: 'TENDERKIN WELLNESS PRIVATE LIMITED',
+  address: ['Site No. 26, Laskar Hosur', 'Adugodi, Koramangala', 'Bengaluru, Karnataka 560030', 'India'],
+  gstin: '29AALCT8756G1ZL',
+  cin: '',
+  email: 'care@cradlewell.com',
+  phone: '',
+  website: 'https://www.cradlewell.com/',
+  placeOfSupply: 'Karnataka (29)',
+  gstRate: 18,
+  // Invoice numbers: INV-000073, INV-000074, ... one at a time. firstInvoiceNo is used only for the very first one
+  // (the last invoice issued before this app was INV-000072).
+  firstInvoiceNo: 73,
 };
 
 // Demo data is stored under its own key, separate from any live customer data.

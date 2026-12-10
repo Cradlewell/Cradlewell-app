@@ -27,7 +27,6 @@
     "qrcode": "^1.5.4"
   },
   "dependencies": {
-    "mysql2": "^3.26.1",
-    "nodemailer": "^10.6.4"
+    "mysql2": "^3.26.1"
   }
 }

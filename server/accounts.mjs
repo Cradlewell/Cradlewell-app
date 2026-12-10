@@ -1,42 +1,28 @@
-// Customer accounts: sign up with name, mobile, email and password; sign in with email or mobile and password;
-// or Continue with Google (then only the mobile number is asked once).
-// - Passwords are stored as scrypt hashes, never as text.
+// Customer accounts: sign in with the mobile number and a 6-digit code sent by SMS (MSG91); someone new then adds
+// their name and email once. Or Continue with Google (then the mobile number is confirmed with an SMS code once).
+// - No passwords. (Older accounts may still have a password hash: it only keeps their earlier sign-ins valid.)
 // - After signing in the app gets a token (signed with AUTH_SECRET from .env.local, valid 90 days) and sends it
 //   with every call. A customer with an account can only be read or saved with their own token.
 // - Google: set GOOGLE_CLIENT_ID in .env.local (Google Cloud Console > APIs & Services > Credentials > OAuth client
 //   ID, type "Web application", authorised redirect URI: <server address>/api/app/google/callback).
-import { scrypt, randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
-import { promisify } from 'node:util';
-import nodemailer from 'nodemailer';
 import { buildSeed } from '../src/lib/seed.js';
-import { db } from './db.mjs';
+import { db, ENV_FILE } from './db.mjs';
 
 if (!process.env.AUTH_SECRET) {
   process.env.AUTH_SECRET = randomBytes(32).toString('base64url');
-  appendFileSync('.env.local', `\n# Secret behind customer sign-in tokens (local only, not committed)\nAUTH_SECRET=${process.env.AUTH_SECRET}\n`);
+  appendFileSync(ENV_FILE, `\n# Secret behind customer sign-in tokens (local only, not committed)\nAUTH_SECRET=${process.env.AUTH_SECRET}\n`);
 }
 
-const scryptAsync = promisify(scrypt);
 const TOKEN_DAYS = 90;
 const b64 = (x) => Buffer.from(x).toString('base64url');
 const sign = (kind, s) => createHmac('sha256', process.env.AUTH_SECRET).update(`${kind}:${s}`).digest('base64url');
 const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
-// --- passwords ------------------------------------------------------------------------------
-export async function hashPassword(pw) {
-  const salt = randomBytes(16);
-  return `scrypt$${salt.toString('base64url')}$${(await scryptAsync(pw, salt, 64)).toString('base64url')}`;
-}
-export async function checkPassword(pw, stored) {
-  const [kind, salt, hash] = String(stored ?? '').split('$');
-  if (kind !== 'scrypt' || !salt || !hash) return false;
-  return same((await scryptAsync(String(pw), Buffer.from(salt, 'base64url'), 64)).toString('base64url'), hash);
-}
-
 // --- tokens ---------------------------------------------------------------------------------
-// The token is signed together with the end of the password hash: after a password change (or reset)
-// every older token stops working. passwordHash: the account's stored hash (null for Google-only accounts).
+// The token is signed together with the end of the account's old password hash (null for accounts made without a
+// password, which is every new one), so sign-ins from before the switch to SMS codes keep working.
 const pwTail = (passwordHash) => String(passwordHash ?? '').slice(-12);
 export function sessionToken(customerId, passwordHash) {
   const body = `${customerId}.${Date.now() + TOKEN_DAYS * 864e5}`;
@@ -63,7 +49,7 @@ export function nurseClaim(token) {
 }
 export const nurseTokenValid = (claim, key) => same(claim.sig, sign('nurse', `${claim.body}|${String(key ?? '').toLowerCase()}`));
 
-// Short-lived signed notes (Google sign-in, password reset).
+// Short-lived signed notes (Google sign-in, a confirmed mobile number for a new account).
 function note(kind, obj, minutes) {
   const body = b64(JSON.stringify({ ...obj, exp: Date.now() + minutes * 60e3 }));
   return `${body}.${sign(kind, body)}`;
@@ -74,9 +60,9 @@ function readNote(kind, t) {
   const v = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
   return v.exp > Date.now() ? v : null;
 }
-// Allows setting a new password for one account. Stops working once the password has changed.
-export const resetTicket = (customerId, passwordHash) => note('reset', { id: customerId, pw: String(passwordHash ?? '').slice(-12) }, 15);
-export const readResetTicket = (t) => readNote('reset', t);
+// A mobile number just confirmed with an SMS code that has no account yet: lets that person add their name and email.
+export const signupTicket = (mobile) => note('signup', { mobile }, 30);
+export const readSignupTicket = (t) => readNote('signup', t);
 
 // After Google confirms who someone is: a short-lived signed note of it, handed to the app.
 export const googleTicket = (g) => note('google', g, 15);
@@ -100,16 +86,8 @@ export function cleanName(v) {
   if (n.length < 2 || n.length > 80) throw fail('Enter your full name.');
   return n;
 }
-export function checkNewPassword(pw) {
-  const p = String(pw ?? '');
-  if (p.length < 8 || p.length > 200 || !/[A-Za-z]/.test(p) || !/\d/.test(p)) throw fail('Password needs at least 8 characters, with a letter and a number.');
-  return p;
-}
 
-// Too many wrong passwords: wait 15 minutes. Counted per login *and* visitor (5 tries), so someone else
-// cannot lock a family out from their own phone, plus per login overall (30 tries), so guessing from
-// many places is still slow. Old entries are removed, so the list cannot grow without end.
-const misses = new Map();
+// Old entries are removed, so these lists cannot grow without end.
 const prune = (map) => { if (map.size > 5000) { const t = Date.now(); for (const [k, v] of map) if (v.until <= t) map.delete(k); } };
 const count = (map, key, windowMs) => {
   prune(map);
@@ -117,12 +95,9 @@ const count = (map, key, windowMs) => {
   map.set(key, m && m.until > Date.now() ? { n: m.n + 1, until: m.until } : { n: 1, until: Date.now() + windowMs });
 };
 const over = (map, key, max) => { const m = map.get(key); return !!m && m.until > Date.now() && m.n >= max; };
-export const tooManyTries = (key, ip = '') => over(misses, `${key}|${ip}`, 5) || over(misses, key, 30);
-export function missed(key, ip = '') { count(misses, `${key}|${ip}`, 15 * 60e3); count(misses, key, 15 * 60e3); }
-export const clearMisses = (key, ip = '') => { misses.delete(`${key}|${ip}`); misses.delete(key); };
 
-// Requests per visitor (IP address), e.g. at most 10 code emails an hour from one place, so a script
-// cannot use up the email account's daily limit and stop codes reaching real families.
+// Requests per visitor (IP address), e.g. at most 10 SMS codes an hour from one place, so a script cannot
+// run up the SMS bill or use up the account's credit and stop codes reaching real families.
 const hits = new Map();
 export function rateLimit(ip, what, max, windowMs, message = 'Too many tries from this device. Please wait a while and try again.') {
   const key = `${what}|${ip}`;
@@ -163,79 +138,63 @@ export async function verifyGoogleIdToken(idToken, nonce) {
   return { sub: t.sub, email: t.email.toLowerCase(), name: t.name || t.email.split('@')[0] };
 }
 
-// --- email codes (sign up and forgot password) ------------------------------------------------
-// A 6-digit code is emailed from the Gmail account in .env.local (SMTP_USER, SMTP_PASS = Gmail app password).
-// Only an HMAC of the code is stored. A code lasts 10 minutes and allows 5 tries; a new one can be sent
-// after 30 seconds, at most 5 an hour. Test servers (CRADLEWELL_MAIL_TEST=1) do not email: see lastTestCode.
+// --- SMS codes (sign in) ------------------------------------------------------------------------
+// A 6-digit code is sent by SMS through MSG91 (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID in .env.local; the template is
+// the DLT-approved OTP text with ##OTP## where the code goes). Only an HMAC of the code is stored. A code lasts
+// 10 minutes and allows 5 tries; a new one can be sent after 30 seconds, at most 5 an hour per number.
+// Test servers (CRADLEWELL_MAIL_TEST=1) send nothing: see lastTestCode. Before MSG91 is set up, CRADLEWELL_SMS_CONSOLE=1
+// prints the code in the server's own window instead (for trying the app on this computer only).
 const CODE_MIN = 10;
-const codeHash = (email, purpose, code) => sign(`code:${purpose}`, `${email}:${code}`);
+const codeHash = (mobile, code) => sign('sms-code', `${mobile}:${code}`);
 const testCodes = new Map();
-export const lastTestCode = (email, purpose) => testCodes.get(`${purpose}:${email}`) ?? null;
-let mailer = null;
+export const lastTestCode = (mobile) => testCodes.get(mobile) ?? null;
 const tooMany = (message) => Object.assign(new Error(message), { status: 429 });
 
-async function mail(to, subject, code, intro) {
-  if (process.env.CRADLEWELL_MAIL_TEST === '1') return;
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) throw Object.assign(new Error('Email is not set up on the server yet. Please contact the care team.'), { status: 503 });
-  // pool: the Gmail connection stays open between emails, so each code goes out quicker.
-  mailer ??= nodemailer.createTransport({ service: 'gmail', pool: true, maxConnections: 2, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS.replace(/\s/g, '') } });
-  // Kept plain on purpose: spam filters distrust styled banners and codes in the subject from a new sender.
-  const lines = [`Hello,`, intro, code, `This code expires in ${CODE_MIN} minutes.`,
-    `If you did not ask for this code, you can ignore this email. Your account stays safe.`, `Thank you,`, `The Cradlewell care team`];
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${subject}</title></head>
-<body style="margin:0;padding:24px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#252332">
-<p>${lines[0]}</p><p>${lines[1]}</p>
-<p style="font-size:28px;font-weight:bold;letter-spacing:6px;color:#3D57B0;margin:16px 0">${code}</p>
-<p>${lines[3]}</p><p>${lines[4]}</p><p>${lines[5]}<br>${lines[6]}</p>
-</body></html>`;
+async function sms(mobile, code) {
+  if (process.env.CRADLEWELL_MAIL_TEST === '1') { testCodes.set(mobile, code); return; }
+  if (!process.env.MSG91_AUTH_KEY || !process.env.MSG91_TEMPLATE_ID) {
+    if (process.env.CRADLEWELL_SMS_CONSOLE === '1') { console.log(`SMS code for ${mobile.slice(0, 2)}******${mobile.slice(-2)}: ${code}`); return; }
+    throw Object.assign(new Error('SMS is not set up on the server yet. Please contact the care team.'), { status: 503 });
+  }
+  const url = `https://control.msg91.com/api/v5/otp?${new URLSearchParams({ template_id: process.env.MSG91_TEMPLATE_ID, mobile: `91${mobile}`, otp: code, otp_expiry: String(CODE_MIN) })}`;
+  let out;
   try {
-    const info = await mailer.sendMail({
-      from: `"Cradlewell" <${process.env.SMTP_USER}>`, replyTo: process.env.SMTP_USER, to, subject, html, text: lines.join('\n\n'),
-      // An automatic account email (RFC 3834), not a newsletter: no auto-replies to it.
-      headers: { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' },
-    });
-    // Gmail's answer (no address or code is logged): "accepted 1" means Gmail took the email for delivery.
-    console.log(`Code email: accepted ${info.accepted.length}, rejected ${info.rejected.length}, ${String(info.response).slice(0, 60)}`);
-    if (!info.accepted.length) throw new Error('rejected');
+    const r = await fetch(url, { method: 'POST', headers: { authkey: process.env.MSG91_AUTH_KEY, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(15000) });
+    out = await r.json().catch(() => ({}));
+    if (!r.ok || out.type !== 'success') throw new Error(out.message || `HTTP ${r.status}`);
+    console.log(`SMS code handed to MSG91 (request ${String(out.request_id ?? out.message ?? '?').slice(0, 40)})`); // find it in MSG91's logs
   } catch (e) {
-    console.error('Email failed:', e.code ?? e.message);
-    throw Object.assign(new Error('Could not send the email. Please check the address and try again.'), { status: 502 });
+    console.error('SMS failed:', String(e.message).slice(0, 120)); // MSG91's reason; no number or code is logged
+    throw Object.assign(new Error('Could not send the SMS. Please check the number and try again.'), { status: 502 });
   }
 }
 
-// Emails a new code. `data` (sign-up details) is kept until the code is used.
-export async function sendCode(email, purpose, data = null) {
+// Sends a new code to a 10-digit mobile number.
+export async function sendCode(mobile) {
   const now = Date.now();
-  const [[row]] = await db().query('SELECT sent_at, sent_count FROM email_codes WHERE email = ? AND purpose = ?', [email, purpose]);
+  const [[row]] = await db().query('SELECT sent_at, sent_count FROM sms_codes WHERE mobile = ?', [mobile]);
   if (row && now - row.sent_at < 30e3) throw tooMany(`Please wait ${Math.ceil((30e3 - (now - row.sent_at)) / 1000)} seconds before asking for a new code.`);
   const count = row && now - row.sent_at < 3600e3 ? row.sent_count + 1 : 1;
-  if (count > 5) throw tooMany('Too many codes sent to this email. Please try again in an hour.');
+  if (count > 5) throw tooMany('Too many codes sent to this number. Please try again in an hour.');
   const code = String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
-  const [subject, intro] = {
-    signup: ['Confirm your email for Cradlewell', 'Thank you for joining Cradlewell. Please enter this code in the app to confirm your email address:'],
-    reset: ['Reset your Cradlewell password', 'We received a request to reset your Cradlewell password. Please enter this code in the app:'],
-  }[purpose];
-  await mail(email, subject, code, intro);
-  if (process.env.CRADLEWELL_MAIL_TEST === '1') testCodes.set(`${purpose}:${email}`, code);
-  await db().query(`INSERT INTO email_codes (email, purpose, code_hash, data, tries, sent_count, sent_at, expires_at) VALUES (?,?,?,?,0,?,?,?)
-    ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), data = VALUES(data), tries = 0, sent_count = VALUES(sent_count), sent_at = VALUES(sent_at), expires_at = VALUES(expires_at)`,
-  [email, purpose, codeHash(email, purpose, code), data ? JSON.stringify(data) : null, count, now, now + CODE_MIN * 60e3]);
+  await sms(mobile, code);
+  await db().query(`INSERT INTO sms_codes (mobile, code_hash, tries, sent_count, sent_at, expires_at) VALUES (?,?,0,?,?,?)
+    ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), tries = 0, sent_count = VALUES(sent_count), sent_at = VALUES(sent_at), expires_at = VALUES(expires_at)`,
+  [mobile, codeHash(mobile, code), count, now, now + CODE_MIN * 60e3]);
 }
 
-// Checks a code. Right: returns the saved data ({} if none) and the code can't be used again. Wrong: throws.
+// Checks a code. Right: the code can't be used again. Wrong: throws.
 // Each try is counted in one database step before the code is compared, so many guesses sent at the same
 // moment still get only 5 tries, and a right code can be used only once.
-export async function useCode(email, purpose, code) {
+export async function useCode(mobile, code) {
   const bad = (message) => Object.assign(new Error(message), { status: 400 });
-  const [counted] = await db().query('UPDATE email_codes SET tries = tries + 1 WHERE email = ? AND purpose = ? AND tries < 5 AND expires_at >= ?', [email, purpose, Date.now()]);
-  const [[row]] = await db().query('SELECT * FROM email_codes WHERE email = ? AND purpose = ?', [email, purpose]);
+  const [counted] = await db().query('UPDATE sms_codes SET tries = tries + 1 WHERE mobile = ? AND tries < 5 AND expires_at >= ?', [mobile, Date.now()]);
+  const [[row]] = await db().query('SELECT * FROM sms_codes WHERE mobile = ?', [mobile]);
   if (!row || row.expires_at < Date.now()) throw bad('This code has expired. Please ask for a new one.');
   if (!counted.affectedRows) throw bad('Too many wrong codes. Please ask for a new one.');
-  if (!/^\d{6}$/.test(String(code ?? '')) || !same(codeHash(email, purpose, String(code)), row.code_hash)) {
-    throw bad(row.tries >= 5 ? 'Too many wrong codes. Please ask for a new one.' : 'That code is not right. Please check the email and try again.');
+  if (!/^\d{6}$/.test(String(code ?? '')) || !same(codeHash(mobile, String(code)), row.code_hash)) {
+    throw bad(row.tries >= 5 ? 'Too many wrong codes. Please ask for a new one.' : 'That code is not right. Please check the SMS and try again.');
   }
-  const [gone] = await db().query('DELETE FROM email_codes WHERE email = ? AND purpose = ? AND code_hash = ?', [email, purpose, row.code_hash]);
+  const [gone] = await db().query('DELETE FROM sms_codes WHERE mobile = ? AND code_hash = ?', [mobile, row.code_hash]);
   if (!gone.affectedRows) throw bad('This code was already used. Please ask for a new one.');
-  const d = row.data;
-  return (typeof d === 'string' ? JSON.parse(d) : d) ?? {};
 }

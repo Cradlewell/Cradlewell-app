@@ -227,14 +227,14 @@ export function NurseList() {
   // Extending care: the current nurse only (if free), else the other free nurses; or a different nurse.
   // Unavailable nurses are shown only when no one is free, with when they are free next.
   const choice = ext ? draft.nurseChoice ?? 'same' : null;
-  const current = available.find((x) => x.nurse.id === pref);
-  const shown = choice === 'same' ? (current ? [current] : available) : choice === 'different' ? available.filter((x) => x.nurse.id !== pref) : available;
-  // Same nurse asked for but not free: their card (with when they are free next) comes first, then the other free nurses.
-  const prefBusy = choice === 'same' && !current ? unavailable.find((x) => x.nurse.id === pref) : null;
-  const busy = shown.length ? [] : choice ? unavailable.filter((x) => x.nurse.id !== pref) : unavailable;
-  // At most 2 nurses for the same days: a nurse who would be the 3rd cannot be selected.
+  // At most 2 nurses for the same days: when the family is at the limit, only its own nurses are shown (no one else can be picked).
   const full = nurseLimitReached(db, null, req.dates);
-  const blocked = (id) => !!nurseLimitReached(db, id, req.dates);
+  const pickable = full ? available.filter((x) => !nurseLimitReached(db, x.nurse.id, req.dates)) : available;
+  const current = pickable.find((x) => x.nurse.id === pref);
+  const shown = choice === 'same' ? (current ? [current] : pickable) : choice === 'different' ? pickable.filter((x) => x.nurse.id !== pref) : pickable;
+  // Same nurse asked for but not free: their card (with when they are free next) comes first, then the other free nurses.
+  const prefBusy = !full && choice === 'same' && !current ? unavailable.find((x) => x.nurse.id === pref) : null;
+  const busy = full || shown.length ? [] : choice ? unavailable.filter((x) => x.nurse.id !== pref) : unavailable;
 
   const select = (nurse) => {
     const out = reserve(nurse.id);
@@ -271,7 +271,7 @@ export function NurseList() {
       ${full && html`<div class="card small" role="alert" style="background:#FFF6E5;border-color:#F5DAAE"><span class="strong">Nurse limit reached</span><br />${nurseLimitMessage(full)}</div>`}
       ${prefBusy && html`<div class="section-title">Your current nurse</div>${busyCard(prefBusy, true)}`}
       ${shown.length > 0 && html`<div class="section-title" style=${prefBusy ? 'margin-top:8px' : ''}>${choice === 'same' && current ? 'Your nurse is available' : prefBusy ? `Other available nurses (${shown.length})` : `Available nurses (${shown.length})`}</div>`}
-      ${shown.length === 0 && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
+      ${shown.length === 0 && !full && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
       ${shown.map(({ nurse }) => html`<article class="card stack">
         <div class="row top">
           <${Avatar} person=${nurse} size=${64} />
@@ -282,7 +282,7 @@ export function NurseList() {
             <${SampleTag} person=${nurse} />
           </div>
         </div>
-        <button class="btn primary block" disabled=${blocked(nurse.id)} onClick=${() => select(nurse)}>${blocked(nurse.id) ? 'Nurse limit reached' : 'Select Nurse'}</button>
+        <button class="btn primary block" onClick=${() => select(nurse)}>Select Nurse</button>
       </article>`)}
 
       ${busy.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${busy.length})</div>`}

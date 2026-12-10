@@ -1,16 +1,18 @@
 // REST API: /api/app/* for the phone app (sync), /api/admin/* for the dashboard (login required).
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
 import { familyPins, verifyPin, nurseVisits } from './visit-codes.mjs';
+import { razorpayOn, createOrder, fetchPayment, orderPayments, capturePayment, refundPayment, signatureOk, methodLabel, paymentRef } from './razorpay.mjs';
 import {
-  hashPassword, checkPassword, sessionToken, tokenClaim, tokenValid, bearer, googleTicket, readTicket,
-  cleanMobile, cleanEmail, cleanName, checkNewPassword, tooManyTries, missed, clearMisses, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
-  sendCode, useCode, lastTestCode, resetTicket, readResetTicket, nurseToken, nurseClaim, nurseTokenValid,
+  sessionToken, tokenClaim, tokenValid, bearer, googleTicket, readTicket, signupTicket, readSignupTicket,
+  cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
+  sendCode, useCode, lastTestCode, nurseToken, nurseClaim, nurseTokenValid,
 } from './accounts.mjs';
 import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
-import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN } from '../src/config.js';
+import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY } from '../src/config.js';
 import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, shiftEndAbs } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
@@ -19,7 +21,7 @@ import {
   requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry, shiftOption,
 } from '../src/lib/bookings.js';
 import { daySlots } from '../src/lib/slots.js';
-import { sessionMinutes, getNursingPackage } from '../src/lib/catalog.js';
+import { sessionMinutes, getNursingPackage, bookingTitle } from '../src/lib/catalog.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
 const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
@@ -85,7 +87,7 @@ export async function handleApi(req, res, url) {
     }
     // Sign-in forms are small; the app's data is under 1 MB; only admin photo uploads are bigger.
     const p = url.pathname;
-    const maxBody = /^\/api\/app\/(signin|signup|password|google)/.test(p) ? 16e3 : p.startsWith('/api/app/') ? 1e6 : 8e6;
+    const maxBody = /^\/api\/app\/(otp|google)/.test(p) ? 16e3 : p.startsWith('/api/app/') ? 1e6 : 8e6;
     const body = ['POST', 'PUT'].includes(req.method) ? await readJson(req, maxBody) : {};
     const out = await r.handler({ req, res, params, query: url.searchParams, body });
     if (out !== undefined) send(res, 200, out);
@@ -136,8 +138,8 @@ async function nurseOnly(req) {
 
 // Same sign-in as families: is the signed-in account a nurse? Yes when both its email and its mobile number are the
 // ones the care team saved for an active nurse, however she signs in (email, mobile number or Google: it is one account).
-// The email was checked with a code (or by Google) and the family cannot change either, so nobody can become a nurse
-// by typing her mobile number alone (mobile numbers are not checked with a code).
+// The mobile number was confirmed with an SMS code and the family cannot change either, so nobody can become a nurse
+// without her phone.
 // Answers { nurse: { nurseId, name, token } } or { nurse: null }.
 route('GET', '/api/app/nurse/me', async ({ req, query }) => {
   const id = query.get('customer');
@@ -226,7 +228,7 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
     // Expert with a Cal.com calendar: every rule is checked first. Only a booking that would be paid and
     // saved is made on Cal.com, so a refused or failed payment never takes the expert's time.
     const trial = confirmConsultBooking(d, { ...plain, cal: { uid: 'pending', date: plain.date, start: plain.time, end: plain.time } }, { ...ctx, method: m });
-    if (trial.error) return trial;
+    if (trial.error || ctx.trial) return trial;
     const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, plain.date, plain.time, trial.db.sessions.at(-1).title);
     ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
     return confirmConsultBooking(d, { ...plain, cal }, { ...ctx, method: m });
@@ -235,13 +237,58 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
 const ACTIONS = {
   // payKey: made by the app once per purchase. If the answer to the first try was lost and the family taps
   // Pay again, the booking that try made is returned instead of booking (and charging) a second time.
+  // With Razorpay (razorpayOn): a paid booking needs args.razorpay, Razorpay's answer for an order from /pay/order.
+  // Booked only when the payment is checked; if booking then fails, the payment is refunded (ctx.undo).
   async pay(d, args, ctx) {
     const key = typeof args.draft?.payKey === 'string' ? args.draft.payKey.slice(0, 60) : null;
     const done = key && d.bookings.find((b) => b.payKey === key);
     if (done) return { db: d, booking: done };
-    const r = await payOnce(d, args, ctx);
-    if (r.error || !key || !r.booking) return r;
-    return { ...r, booking: { ...r.booking, payKey: key }, db: { ...r.db, bookings: r.db.bookings.map((b) => (b.id === r.booking.id ? { ...b, payKey: key } : b)) } };
+    if (ctx.order?.status === 'paid') { // the same payment sent again (lost answer): its booking
+      const b = d.bookings.find((x) => x.id === ctx.order.booking_id);
+      return b ? { db: d, booking: b } : { error: 'This payment was already used.' };
+    }
+    if (ctx.order && ctx.order.status !== 'created') { // closed by the sweep (see sweepOrders): this late payment goes back too
+      const rz = args.razorpay;
+      const refundedAlready = ctx.order.status === 'refunded' && ctx.order.payment_id === rz.paymentId;
+      if (!refundedAlready && ctx.order.customer_id === ctx.customerId && signatureOk(ctx.order.order_id, rz.paymentId, rz.signature)) {
+        ctx.undo.push(() => refundPayment(String(rz.paymentId), { reason: 'Paid after the order was closed' }).catch((e) => console.error('Refund failed for a late payment:', ctx.order.order_id, e.message)));
+      }
+      return { error: 'This payment came too late to book. It will be refunded. Please book again.' };
+    }
+    let paid = null;
+    if (razorpayOn() && args.razorpay) {
+      paid = await razorpayPaid(args.razorpay, ctx);
+      if (paid.error) return paid;
+      const orderId = ctx.order.order_id; const paymentId = paid.id;
+      ctx.undo.push(async () => { // not booked: the money goes back
+        try {
+          await refundPayment(paymentId, { reason: 'Booking could not be completed' });
+          await db().query("UPDATE payment_orders SET status = 'refunded', payment_id = ? WHERE order_id = ? AND status = 'created'", [paymentId, orderId]);
+        } catch (e) { console.error('Refund failed for an order (refund it in the Razorpay dashboard):', orderId, e.message); }
+      });
+    }
+    const r = await payOnce(d, { ...args, method: paid?.method ?? args.method }, { ...ctx, demo: !paid });
+    if (r.error || !r.booking) return paid && r.error ? { error: `${r.error} Your payment will be refunded.` } : r;
+    if (razorpayOn() && r.booking.amount > 0 && !paid) return { error: 'Please complete the payment first.' };
+    if (paid && Math.round(r.booking.amount * 100) !== Number(ctx.order.amount)) return { error: 'The price has changed. Your payment will be refunded. Please book again.' };
+    let db2 = r.db;
+    if (paid) {
+      db2 = { ...db2, payments: db2.payments.map((x) => (x.id === r.booking.paymentId ? { ...x, gateway: 'razorpay', razorpayPaymentId: paid.id, razorpayOrderId: ctx.order.order_id, razorpayRef: paid.ref } : x)) };
+      await ctx.conn.query("UPDATE payment_orders SET status = 'paid', payment_id = ?, booking_id = ? WHERE order_id = ?", [paid.id, r.booking.id, ctx.order.order_id]);
+    }
+    if (r.booking.paymentId) { // the invoice number comes from the one running series, never from the app
+      const invoiceNo = await nextInvoiceNo(ctx.conn);
+      db2 = { ...db2, payments: db2.payments.map((x) => (x.id === r.booking.paymentId ? { ...x, invoiceNo } : x)) };
+      // What the invoice says, kept with the booking as it was when paid: the family's name, what was booked and the
+      // address given when booking (nurse care: its care address). An issued invoice never changes when the family
+      // edits their profile or addresses later, or the catalogue renames a service.
+      const a = r.booking.address ?? d.addresses?.[0] ?? {};
+      const billingAddress = { name: d.customer?.name ?? '', title: bookingTitle(r.booking) ?? '',
+        line1: a.line1 ?? '', line2: a.line2 ?? '', area: a.area ?? '', city: a.city ?? '', pincode: a.pincode ?? '' };
+      db2 = { ...db2, bookings: db2.bookings.map((x) => (x.id === r.booking.id ? { ...x, billingAddress } : x)) };
+    }
+    if (!key) return { ...r, db: db2 };
+    return { ...r, booking: { ...r.booking, payKey: key }, db: { ...db2, bookings: db2.bookings.map((b) => (b.id === r.booking.id ? { ...b, payKey: key } : b)) } };
   },
   replace: (d, { planId, data = {} }, ctx) => requestReplacement(d, planId, data, ctx.now),
   scheduleSession: (d, input = {}, ctx) => schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true }),
@@ -272,21 +319,13 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   const out = await tx(async (conn) => {
     const [[row]] = await conn.query('SELECT id FROM customers WHERE id = ? FOR UPDATE', [id]);
     if (!row) throw fail(404, 'Account not found. Please sign in again.');
-    // Booking a nurse: lock her first, then read other families' shifts with her again. A locking read sees
-    // what was saved meanwhile, so a booking that just took her (or her rest after a night) is not missed.
-    const nurseId = body.action === 'pay' && body.args?.draft?.kind === 'nursing' ? String(body.args.draft.nurseId ?? '') : '';
-    let others = shared.nurseShifts;
-    if (nurseId) {
-      await conn.query('SELECT id FROM professionals WHERE id = ? FOR UPDATE', [nurseId]);
-      const [fresh] = await conn.query('SELECT nurse_id, date, start, end, shift_type FROM nurse_shifts WHERE nurse_id = ? AND customer_id <> ? AND date >= ? FOR SHARE', [nurseId, id, addDays(clock.date, -1)]);
-      others = [...others.filter((x) => x.nurseId !== nurseId),
-        ...fresh.map((r) => ({ nurseId: r.nurse_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, customerId: 'other', bookingId: 'other' }))];
-    }
-    const mine = await loadCustomer(id, conn);
-    const d = { ...mine, nurseShifts: [...mine.nurseShifts, ...others], nurseLeaves: shared.nurseLeaves,
-      externalExpertSlots: shared.externalExpertSlots, reservations: [], demoClock: clock };
+    // A Razorpay payment books what its order priced, never a draft changed in the app afterwards.
+    const ordered = body.action === 'pay' && body.args?.razorpay?.orderId
+      ? (await conn.query('SELECT * FROM payment_orders WHERE order_id = ? FOR UPDATE', [String(body.args.razorpay.orderId).slice(0, 40)]))[0][0] : null;
+    const draft = ordered ? JSON.parse(typeof ordered.draft === 'string' ? ordered.draft : JSON.stringify(ordered.draft)) : body.args?.draft;
+    const d = await familyData(conn, id, clock, shared, body.action === 'pay' && draft?.kind === 'nursing' ? String(draft.nurseId ?? '') : '');
     calWork.undo.length = 0;
-    const r = await act(d, body.args ?? {}, { now: clock, nowMs: Date.now(), ...calWork });
+    const r = await act(d, { ...(body.args ?? {}), ...(ordered && { draft }) }, { now: clock, nowMs: Date.now(), ...calWork, conn, customerId: id, order: ordered });
     if (r.error) throw fail(409, r.error);
     await saveCustomer(conn, id, r.db);
     return r;
@@ -297,6 +336,95 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   const { db: _ignored, ...result } = out;
   return { result, version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
 }, { admin: false });
+
+// The family's data with what the booking rules need from everyone else (other families' nurse shifts, leaves,
+// experts' Cal.com free times). Booking a nurse (nurseId): she is locked first, then other families' shifts with her
+// are read again. A locking read sees what was saved meanwhile, so a booking that just took her is not missed.
+// Outside a transaction (conn = db(), lock false) nothing is locked: for pricing only.
+async function familyData(conn, id, clock, shared, nurseId, lock = true) {
+  let others = shared.nurseShifts;
+  if (nurseId) {
+    if (lock) await conn.query('SELECT id FROM professionals WHERE id = ? FOR UPDATE', [nurseId]);
+    const [fresh] = await conn.query(`SELECT nurse_id, date, start, end, shift_type FROM nurse_shifts WHERE nurse_id = ? AND customer_id <> ? AND date >= ?${lock ? ' FOR SHARE' : ''}`, [nurseId, id, addDays(clock.date, -1)]);
+    others = [...others.filter((x) => x.nurseId !== nurseId),
+      ...fresh.map((r) => ({ nurseId: r.nurse_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, customerId: 'other', bookingId: 'other' }))];
+  }
+  const mine = await loadCustomer(id, conn);
+  return { ...mine, nurseShifts: [...mine.nurseShifts, ...others], nurseLeaves: shared.nurseLeaves,
+    externalExpertSlots: shared.externalExpertSlots, reservations: [], demoClock: clock };
+}
+
+// ===== Razorpay ==================================================================================
+// Step 1 of a real payment. Body: { customer, draft, clock? }. Every booking rule is checked and the price comes
+// from the catalogue (a trial booking, nothing saved, no Cal.com booking). Answers what Razorpay Checkout needs.
+// Step 2 is the pay action with { razorpay: { orderId, paymentId, signature } } (see ACTIONS.pay).
+route('POST', '/api/app/pay/order', async ({ req, body }) => {
+  const id = String(body.customer ?? '');
+  await ownOnly(req, id);
+  if (!razorpayOn()) throw fail(400, 'Online payment is not set up on the server.');
+  rateLimit(clientIp(req), 'order', 60, 3600e3);
+  const clock = testClock(body.clock);
+  const shared = await sharedFor(id, addDays(clock.date, -1));
+  const draft = body.draft ?? {};
+  const d = await familyData(db(), id, clock, shared, draft.kind === 'nursing' ? String(draft.nurseId ?? '') : '', false);
+  const trial = await payOnce(d, { draft }, { now: clock, nowMs: Date.now(), once: {}, undo: [], trial: true });
+  if (trial.error) throw fail(409, trial.error);
+  const amount = Math.round(Number(trial.booking?.amount ?? 0) * 100);
+  if (!(amount > 0)) return { free: true }; // a free consultation: booked without Razorpay
+  const payKey = typeof draft.payKey === 'string' ? draft.payKey.slice(0, 60) : null;
+  const order = await createOrder(amount, `${id}-${Date.now().toString(36)}`, { customer: id });
+  await db().query('INSERT INTO payment_orders (order_id, customer_id, pay_key, amount, draft, created_at) VALUES (?,?,?,?,?,?)',
+    [order.id, id, payKey, amount, JSON.stringify(draft), Date.now()]);
+  const c = d.customer;
+  return { keyId: process.env.RAZORPAY_KEY_ID, orderId: order.id, amount, currency: 'INR', name: 'Cradlewell', description: trial.booking.optionLabel ?? 'Cradlewell care',
+    prefill: { name: c.name, email: c.email, contact: c.mobile ? `+91${c.mobile}` : '' } };
+}, { admin: false });
+
+// Razorpay's answer, checked: genuine signature, this family's order, Razorpay says paid in full. The money is
+// captured if Razorpay only authorised it. Answers the payment ({ id, method }) or { error }.
+// Invoice numbers: one running series, one up each time: INV-000073, INV-000074, ... (COMPANY.firstInvoiceNo first).
+// The row stays locked until the booking is saved, so two payments never get the same number; a booking that is
+// not saved gives its number back (rolled back), so the series has no gaps.
+async function nextInvoiceNo(conn) {
+  await conn.query("INSERT INTO invoice_series (fy, last_no) VALUES ('INV', LAST_INSERT_ID(?)) ON DUPLICATE KEY UPDATE last_no = LAST_INSERT_ID(last_no + 1)", [COMPANY.firstInvoiceNo]);
+  const [[{ n }]] = await conn.query('SELECT LAST_INSERT_ID() AS n');
+  return `INV-${String(n).padStart(6, '0')}`;
+}
+
+async function razorpayPaid(rz, ctx) {
+  const o = ctx.order;
+  if (!o || o.customer_id !== ctx.customerId) return { error: 'This payment does not belong to this account.' };
+  if (!signatureOk(o.order_id, rz.paymentId, rz.signature)) return { error: 'The payment could not be verified. If money was taken, it will be refunded.' };
+  const p = ctx.once.payment ??= await fetchPayment(String(rz.paymentId));
+  if (p.order_id !== o.order_id || Number(p.amount) !== Number(o.amount) || p.currency !== 'INR') return { error: 'The payment does not match this booking. If money was taken, it will be refunded.' };
+  if (p.status === 'authorized') ctx.once.captured ??= await capturePayment(p.id, Number(o.amount));
+  else if (p.status !== 'captured') return { error: 'The payment did not go through. You have not been charged.' };
+  return { id: p.id, method: methodLabel(p.method), ref: paymentRef(p) };
+}
+
+// Paid but never booked (the app was closed during payment, or its answer was lost): orders left open longer than
+// `age` are closed, and any payment taken for them is refunded. Each order is claimed first (status 'closing') in one
+// database step, which waits for a payment being booked at that moment, so a booked payment is never refunded.
+async function sweepOrders(age = 30 * 60e3) {
+  const [rows] = await db().query("SELECT order_id FROM payment_orders WHERE status = 'created' AND created_at < ? ORDER BY created_at LIMIT 50", [Date.now() - age]);
+  for (const { order_id: id } of rows) {
+    const [claim] = await db().query("UPDATE payment_orders SET status = 'closing' WHERE order_id = ? AND status = 'created'", [id]);
+    if (!claim.affectedRows) continue;
+    try {
+      const taken = (await orderPayments(id)).filter((x) => x.status === 'captured' || x.status === 'authorized');
+      for (const x of taken) {
+        if (x.status === 'authorized') await capturePayment(x.id, Number(x.amount)); // an authorised payment can only be returned once captured
+        await refundPayment(x.id, { reason: 'Booking was not completed' });
+      }
+      await db().query('UPDATE payment_orders SET status = ?, payment_id = ? WHERE order_id = ?', [taken.length ? 'refunded' : 'expired', taken[0]?.id ?? null, id]);
+      if (taken.length) console.log('Refunded a payment whose booking was never completed:', id);
+    } catch (e) {
+      await db().query("UPDATE payment_orders SET status = 'created' WHERE order_id = ? AND status = 'closing'", [id]); // try again next round
+      console.error('Payment sweep:', id, e.message);
+    }
+  }
+}
+if (razorpayOn() && process.env.CRADLEWELL_MAIL_TEST !== '1') setInterval(() => sweepOrders().catch((e) => console.error('Payment sweep:', e.message)), 10 * 60e3).unref();
 
 // Test servers only (CRADLEWELL_MAIL_TEST=1): test set-up replaces a family's whole data (signed in as the care team).
 // The dashboard never needs it, so a live server does not offer it.
@@ -322,7 +450,6 @@ async function ownOnly(req, id) {
 }
 
 const signedIn = (id, name, passwordHash = null) => ({ customerId: id, name, token: sessionToken(id, passwordHash) });
-const slow = () => new Promise((r) => setTimeout(r, 400)); // a wrong password costs a moment
 
 // Is this mobile number or email already used by someone?
 async function taken(conn, { mobile, email }) {
@@ -338,84 +465,51 @@ async function createAccount(conn, who, extra) {
   const [[{ seq }]] = await conn.query('SELECT LAST_INSERT_ID() AS seq');
   const id = `CW-C-${seq}`;
   await saveCustomer(conn, id, newAccountData({ id, seq: Number(seq), ...who }, now().date));
-  await conn.query('UPDATE customers SET password_hash = ?, google_sub = ? WHERE id = ?', [extra.passwordHash ?? null, extra.googleSub ?? null, id]);
+  if (extra.googleSub) await conn.query('UPDATE customers SET google_sub = ? WHERE id = ?', [extra.googleSub, id]);
   return id;
 }
 
-route('GET', '/api/app/auth/config', noDb(async () => ({ google: !!process.env.GOOGLE_CLIENT_ID || process.env.CRADLEWELL_GOOGLE_TEST === '1' })), { admin: false });
+route('GET', '/api/app/auth/config', noDb(async () => ({ google: !!process.env.GOOGLE_CLIENT_ID || process.env.CRADLEWELL_GOOGLE_TEST === '1', razorpay: razorpayOn() })), { admin: false });
 
-// Sign up, step 1. Body: { name, mobile, email, password }. Checks the details and emails a 6-digit code.
-// Answers { sent: true, email }. Nothing is created until the code is confirmed.
-route('POST', '/api/app/signup/start', async ({ req, body }) => {
+// Sign in, step 1. Body: { mobile }. Sends a 6-digit code by SMS. Answers { sent: true, mobile }.
+// The same for a new or a known number (whether a number has an account is not told before the code is right).
+route('POST', '/api/app/otp/start', async ({ req, body }) => {
   rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
-  const who = { name: cleanName(body.name), mobile: cleanMobile(body.mobile), email: cleanEmail(body.email) };
-  const passwordHash = await hashPassword(checkNewPassword(body.password));
-  await taken(db(), who);
-  await sendCode(who.email, 'signup', { ...who, passwordHash });
-  return { sent: true, email: who.email };
+  const mobile = cleanMobile(body.mobile);
+  await sendCode(mobile);
+  return { sent: true, mobile };
 }, { admin: false });
 
-// Sign up, step 2. Body: { email, code }. Right code: the account is made. Answers { customerId, name, token }.
-route('POST', '/api/app/signup/verify', async ({ req, body }) => {
+// Sign in, step 2. Body: { mobile, code }. A known number is signed in: { customerId, name, token }.
+// A new number: { needsProfile: true, signupToken } for step 3 (valid 30 minutes).
+route('POST', '/api/app/otp/verify', async ({ req, body }) => {
   rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
-  const email = cleanEmail(body.email);
-  const d = await useCode(email, 'signup', body.code);
-  if (!d.passwordHash) throw fail(400, 'This code has expired. Please ask for a new one.');
-  const who = { name: d.name, mobile: d.mobile, email: d.email };
-  const id = await tx((conn) => createAccount(conn, who, { passwordHash: d.passwordHash }));
-  return signedIn(id, who.name, d.passwordHash);
+  const mobile = cleanMobile(body.mobile);
+  await useCode(mobile, body.code);
+  const [[row]] = await db().query('SELECT id, name, password_hash FROM customers WHERE mobile = ? LIMIT 1', [mobile]);
+  return row ? signedIn(row.id, row.name, row.password_hash) : { needsProfile: true, signupToken: signupTicket(mobile) };
 }, { admin: false });
 
-// Forgot password, step 1. Body: { email }. Emails a code to an account's email.
-route('POST', '/api/app/password/start', async ({ req, body }) => {
-  rateLimit(clientIp(req), 'code', 10, 3600e3, 'Too many codes asked from this device. Please try again in an hour.');
-  const email = cleanEmail(body.email);
-  const [[row]] = await db().query('SELECT id FROM customers WHERE email = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
-  if (!row) throw fail(404, 'No Cradlewell account uses this email. Check it, or create an account.');
-  await sendCode(email, 'reset');
-  return { sent: true, email };
-}, { admin: false });
-
-// Forgot password, step 2. Body: { email, code }. Answers { resetToken } for step 3 (valid 15 minutes).
-route('POST', '/api/app/password/verify', async ({ req, body }) => {
+// Sign in, step 3 (new number only). Body: { signupToken, name, email }. Makes the account and signs in.
+route('POST', '/api/app/otp/signup', async ({ req, body }) => {
   rateLimit(clientIp(req), 'verify', 30, 15 * 60e3);
-  const email = cleanEmail(body.email);
-  await useCode(email, 'reset', body.code);
-  const [[row]] = await db().query('SELECT id, password_hash FROM customers WHERE email = ? AND (password_hash IS NOT NULL OR google_sub IS NOT NULL) LIMIT 1', [email]);
-  if (!row) throw fail(404, 'No Cradlewell account uses this email.');
-  return { resetToken: resetTicket(row.id, row.password_hash) };
+  const t = readSignupTicket(body.signupToken);
+  if (!t) throw fail(401, 'This sign-in has expired. Please start again.');
+  const who = { name: cleanName(body.name), mobile: t.mobile, email: cleanEmail(body.email) };
+  const id = await tx((conn) => createAccount(conn, who, {}));
+  return signedIn(id, who.name);
 }, { admin: false });
 
-// Forgot password, step 3. Body: { resetToken, password }. Sets the new password and signs in.
-route('POST', '/api/app/password/reset', async ({ body }) => {
-  const t = readResetTicket(body.resetToken);
-  const [[row]] = t ? await db().query('SELECT id, name, mobile, email, password_hash FROM customers WHERE id = ?', [t.id]) : [[null]];
-  if (!row || String(row.password_hash ?? '').slice(-12) !== t.pw) throw fail(401, 'This reset has expired. Please start again.');
-  const passwordHash = await hashPassword(checkNewPassword(body.password));
-  await db().query('UPDATE customers SET password_hash = ? WHERE id = ?', [passwordHash, row.id]);
-  clearMisses(String(row.email ?? '').toLowerCase()); clearMisses(row.mobile ?? '');
-  return signedIn(row.id, row.name, passwordHash); // older sign-ins (e.g. a lost phone) stop working
-}, { admin: false });
-
-// Test servers only (CRADLEWELL_MAIL_TEST=1): the last code "emailed", so tests can type it.
+// Test servers only (CRADLEWELL_MAIL_TEST=1): the last code "sent" to a number, so tests can type it.
 if (process.env.CRADLEWELL_MAIL_TEST === '1') {
-  route('GET', '/api/app/test/code', noDb(async ({ query }) => ({ code: lastTestCode(query.get('email'), query.get('purpose')) })), { admin: false });
+  route('GET', '/api/app/test/code', noDb(async ({ query }) => ({ code: lastTestCode(query.get('mobile')) })), { admin: false });
+  // Forgets a number's code and its send count, so a test can sign the same number in again without waiting.
+  route('DELETE', '/api/app/test/code', async ({ query }) => { await db().query('DELETE FROM sms_codes WHERE mobile = ?', [cleanMobile(query.get('mobile'))]); return { ok: true }; }, { admin: false });
+  // Runs the payment sweep now, for orders older than ageMs (the live server runs it every 10 minutes).
+  route('POST', '/api/app/test/sweep-payments', async ({ body }) => { await sweepOrders(Number(body.ageMs ?? 0)); return { ok: true }; }, { admin: false });
+  // Moves a number's last send 31 seconds back, so a test can ask again without waiting (the hourly count stays).
+  route('POST', '/api/app/test/age-code', async ({ body }) => { await db().query('UPDATE sms_codes SET sent_at = sent_at - 31000 WHERE mobile = ?', [cleanMobile(body.mobile)]); return { ok: true }; }, { admin: false });
 }
-
-// Body: { login: email or mobile number, password }. Answers { customerId, name, token }.
-route('POST', '/api/app/signin', async ({ req, body }) => {
-  const login = String(body.login ?? '').trim().toLowerCase();
-  if (!login || !body.password) throw fail(400, 'Enter your email or mobile number and your password.');
-  if (login.length > 120 || String(body.password).length > 200) throw fail(400, 'Wrong email, mobile number or password.');
-  const ip = clientIp(req);
-  rateLimit(ip, 'signin', 30, 15 * 60e3);
-  const key = login.includes('@') ? login : login.replace(/\D/g, '').slice(-10);
-  if (tooManyTries(key, ip)) throw fail(429, 'Too many wrong tries. Please wait 15 minutes, or reset your password.');
-  const [[row]] = await db().query(`SELECT id, name, password_hash FROM customers WHERE password_hash IS NOT NULL AND ${login.includes('@') ? 'email = ?' : 'mobile = ?'} LIMIT 1`, [key]);
-  if (!row || !(await checkPassword(body.password, row.password_hash))) { missed(key, ip); await slow(); throw fail(401, 'Wrong email, mobile number or password.'); }
-  clearMisses(key, ip);
-  return signedIn(row.id, row.name, row.password_hash);
-}, { admin: false });
 
 // --- Continue with Google ---
 // The app opens /api/app/google/start?nonce=<random>&from=web|app. Google sends the person back to /callback.
@@ -497,8 +591,10 @@ route('GET', '/api/app/geocode', async ({ req, query }) => {
 }, { admin: false });
 
 
-// Body: { ticket, nonce, mobile? }. A known Google account (or the same email) signs in straight away.
-// Someone new: answers { needsMobile, name, email } first; sent again with their mobile, the account is made.
+// Body: { ticket, nonce, mobile?, code? }. A known Google account (or the same email on an older password account)
+// signs in straight away. Someone new: answers { needsMobile, name, email } first; the app then sends an SMS code to
+// their number (/otp/start) and calls again with { mobile, code }. If that number already has an account, Google is
+// added to it; otherwise a new account is made. (The number is confirmed first, so nobody can take someone else's.)
 route('POST', '/api/app/google', async ({ req, body }) => {
   rateLimit(clientIp(req), 'google', 30, 15 * 60e3);
   const g = readTicket(body.ticket);
@@ -509,7 +605,15 @@ route('POST', '/api/app/google', async ({ req, body }) => {
     return signedIn(known.id, known.name, known.password_hash);
   }
   if (!body.mobile) return { needsMobile: true, name: g.name, email: g.email };
-  const who = { name: cleanName(g.name), mobile: cleanMobile(body.mobile), email: g.email };
+  const mobile = cleanMobile(body.mobile);
+  await useCode(mobile, body.code);
+  const [[byMobile]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE mobile = ? LIMIT 1', [mobile]);
+  if (byMobile) {
+    if (byMobile.google_sub) throw fail(409, 'This mobile number is already linked to another Google account. Please sign in with your mobile number.');
+    await db().query('UPDATE customers SET google_sub = ? WHERE id = ?', [g.sub, byMobile.id]);
+    return signedIn(byMobile.id, byMobile.name, byMobile.password_hash);
+  }
+  const who = { name: cleanName(g.name), mobile, email: g.email };
   const id = await tx((conn) => createAccount(conn, who, { googleSub: g.sub }));
   return signedIn(id, who.name);
 }, { admin: false });
@@ -960,7 +1064,7 @@ route('GET', '/api/admin/bookings', async () => {
 // Family accounts, for the Families page: who they are, what they booked, and whether they asked to be deleted.
 route('GET', '/api/admin/customers', async () => {
   const t = now();
-  const [rows] = await db().query(`SELECT c.id, c.name, c.mobile, c.email, c.area, c.password_hash IS NOT NULL OR c.google_sub IS NOT NULL AS signedUp,
+  const [rows] = await db().query(`SELECT c.id, c.name, c.mobile, c.email, c.area, (c.password_hash IS NOT NULL OR c.google_sub IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(c.state, '$.persona')) = 'account') AS signedUp,
       (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id) AS bookings,
       (SELECT COUNT(*) FROM nurse_shifts s WHERE s.customer_id = c.id AND s.date >= ?) AS visitsLeft,
       (SELECT COUNT(*) FROM sessions s WHERE s.customer_id = c.id AND s.status = 'confirmed' AND s.date >= ?) AS sessionsLeft,
@@ -1189,8 +1293,10 @@ route('DELETE', '/api/admin/leaves/:id', async ({ params }) => {
 });
 
 // Deletes a photo uploaded from the dashboard (never the app's own photos in assets/).
+// Photos live in the project folder (served from there), wherever the server is started from.
+const fromRoot = (rel) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
 const removeUpload = async (photo) => {
-  if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(photo ?? '')) await unlink(photo).catch(() => {});
+  if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(photo ?? '')) await unlink(fromRoot(photo)).catch(() => {});
 };
 
 // Profile photo: JPEG/PNG/WebP sent as a data URL, saved under assets/uploads.
@@ -1201,9 +1307,9 @@ route('POST', '/api/admin/upload', noDb(async ({ body }) => {
   if (buf.length > 5 * 1024 * 1024) throw fail(400, 'Photo must be under 5 MB.');
   const magic = { jpeg: [0xff, 0xd8], png: [0x89, 0x50], webp: [0x52, 0x49] }[m[1]];
   if (buf[0] !== magic[0] || buf[1] !== magic[1]) throw fail(400, 'That file is not a valid image.');
-  await mkdir('assets/uploads', { recursive: true });
+  await mkdir(fromRoot('assets/uploads'), { recursive: true });
   const path = `assets/uploads/pro-${randomBytes(6).toString('hex')}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
-  await writeFile(path, buf);
+  await writeFile(fromRoot(path), buf);
   return { path };
 }));
 

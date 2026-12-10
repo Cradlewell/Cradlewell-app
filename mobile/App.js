@@ -50,6 +50,9 @@ export default function App() {
   const onShouldStart = (req) => {
     const url = req.url;
     if (url.startsWith(BASE_URL) || url.startsWith('about:') || url.startsWith('data:')) return true;
+    // Razorpay Checkout: its own pages and frames (and the bank's card check inside them) stay in the app.
+    // UPI links (upi://, a payment app) are not web pages and open that app below.
+    if (/^https:\/\/([\w-]+\.)*razorpay\.com\//.test(url) || (req.isTopFrame === false && url.startsWith('https://'))) return true;
     Linking.openURL(url).catch(() => {});
     return false;
   };

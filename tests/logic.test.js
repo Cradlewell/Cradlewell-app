@@ -10,6 +10,7 @@ import {
 } from '../src/lib/bookings.js';
 import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
+import { amountInWords, invoiceHtml, gstSplit } from '../src/lib/invoice.js';
 
 const NOW = { date: '2026-12-03', time: '15:52' };
 const T0 = 1_800_000_000_000;
@@ -252,6 +253,22 @@ describe('rescheduling', () => {
     expect([moved.date, moved.start]).toEqual([slot.date, slot.time]);
     expect(moved.rescheduledFrom).toEqual({ date: '2026-12-07', start: '15:00', end: '15:45' });
     expect(out.db.notifications[0].type).toBe('rescheduled');
+  });
+  it('a session can be rescheduled at most 2 times', () => {
+    let d = db;
+    const s = d.sessions.find((x) => x.id === 'CW-S-1008');
+    for (const day of ['2026-12-08', '2026-12-10']) {
+      const slot = nextAvailableSlot(getPerson(s.proId), 45, expertCtx(d, NOW), day);
+      const out = rescheduleSession(d, s.id, slot.date, slot.time, NOW);
+      expect(out.error).toBe(undefined);
+      d = out.db;
+    }
+    const twice = d.sessions.find((x) => x.id === s.id);
+    expect(twice.rescheduleCount).toBe(2);
+    expect(twice.rescheduledFrom).toEqual({ date: '2026-12-07', start: '15:00', end: '15:45' });
+    expect(canReschedule(twice, NOW)).toBe(false);
+    const slot = nextAvailableSlot(getPerson(s.proId), 45, expertCtx(d, NOW), '2026-12-12');
+    expect(rescheduleSession(d, s.id, slot.date, slot.time, NOW).error).toContain('already been rescheduled 2 times');
   });
   it('refuses a late change or an unavailable time', () => {
     expect(rescheduleSession(db, 'CW-S-1001', '2026-12-10', '10:00', NOW).error).toContain('1 hour');
@@ -535,5 +552,28 @@ describe('nurse visit PINs', () => {
     const night = { date: '2026-12-03', start: '20:00', end: '08:00' };
     expect(pinOpensAbs(night, 'check-in', 60)).toBe(absMin('2026-12-03', '19:00'));
     expect(pinOpensAbs(night, 'check-out', 60)).toBe(absMin('2026-12-04', '07:00'));
+  });
+});
+
+describe('invoice', () => {
+  it('writes the amount in words the Indian way (lakh, crore, paise)', () => {
+    expect(amountInWords(10)).toBe('Ten Rupees Only');
+    expect(amountInWords(1)).toBe('One Rupee Only');
+    expect(amountInWords(12700)).toBe('Twelve Thousand Seven Hundred Rupees Only');
+    expect(amountInWords(125000.5)).toBe('One Lakh Twenty Five Thousand Rupees and Fifty Paise Only');
+    expect(amountInWords(1234567890)).toBe('One Hundred Twenty Three Crore Forty Five Lakh Sixty Seven Thousand Eight Hundred Ninety Rupees Only');
+  });
+  it('splits the GST out of the price: equal CGST and SGST, adding up to the amount paid', () => {
+    expect(gstSplit(10)).toEqual({ taxable: 8.48, cgst: 0.76, sgst: 0.76 });
+    expect(gstSplit(12700)).toEqual({ taxable: 10762.72, cgst: 968.64, sgst: 968.64 });
+    for (const t of [1, 10, 99, 500, 12700, 134000]) { const g = gstSplit(t); expect(Math.round((g.taxable + g.cgst + g.sgst) * 100)).toBe(t * 100); }
+    expect(gstSplit(10, 0)).toEqual({ taxable: 10, cgst: 0, sgst: 0 });
+  });
+  it('shows Razorpay IDs and the UPI reference, not our payment ID, and escapes what people typed', () => {
+    const p = { id: 'CW-P-1', invoiceNo: 'INV-000073', amount: 10, status: 'paid', date: '2026-12-10', time: '13:42', method: 'UPI', razorpayPaymentId: 'pay_X', razorpayOrderId: 'order_Y', razorpayRef: '123456789012' };
+    const out = invoiceHtml({ p, title: 'Lactation', customer: { name: '<b>x</b>', mobile: '9000000001' } });
+    for (const t of ['Billed to', 'Billed from', 'Subtotal', 'Tax Invoice', 'INV-000073', 'Karnataka (29)', '29AALCT8756G1ZL', 'Koramangala', 'pay_X', 'order_Y', 'UPI · 123456789012', 'Ten Rupees Only', '₹10.00', '₹8.48', 'CGST @ 9%', 'SGST @ 9%', '₹0.76', '1:42 PM', '+91 9000000001', '&lt;b&gt;x&lt;/b&gt;']) expect(out.includes(t)).toBe(true);
+    for (const t of ['CW-P-1', 'Booking ID', 'SAC', 'refund', 'Taxable value']) expect(out.includes(t)).toBe(false);
+    expect(out.includes('<b>x</b>')).toBe(false);
   });
 });

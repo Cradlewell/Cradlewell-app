@@ -6,7 +6,8 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST, toMin, fromMin } from './lib/dates.js';
-import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, nurseMe, nurseVisits, nurseCheck } from './lib/sync.js';
+import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, nurseMe, nurseVisits, nurseCheck, authConfig, payOrder } from './lib/sync.js';
+import { openCheckout } from './lib/razorpay.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
   requestReplacement, swapYoga, scheduleYogaClasses, readNotifications,
@@ -243,7 +244,8 @@ export function StoreProvider({ children }) {
       if (!s.draft.reservationId) return;
       commit({ ...s, db: releaseReservation(s.db, s.draft.reservationId), draft: { ...s.draft, reservationId: null } });
     },
-    // Simulated payment. No money or card details are ever collected in demo mode.
+    // With the server and Razorpay set up there: a real payment through Razorpay Checkout, then the booking (the
+    // server checks the payment first). Otherwise a simulated payment: no money or card details are collected.
     // A Cal.com expert is booked on the server inside this payment, never before it.
     async pay(method, outcome = 'success') {
       const s = ref.current;
@@ -257,7 +259,20 @@ export function StoreProvider({ children }) {
         // Kept with the draft, so tapping Pay again after a lost answer is recognised by the server (no second booking).
         const payKey = s.draft.payKey || `K-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
         if (!s.draft.payKey) commit({ ...ref.current, draft: { ...ref.current.draft, payKey } });
-        const out = await onServer('pay', { draft: { ...s.draft, payKey }, method });
+        const draft = { ...s.draft, payKey };
+        let razorpay = null;
+        if ((await authConfig(sync.current.base).catch(() => ({}))).razorpay) {
+          try {
+            if (sync.current.on) await save(); // the server prices what it has: the latest address and details first
+            const order = await payOrder(sync.current.base, { customer: ref.current.db.customer.id, draft, ...(fixedClock() && { clock: nowRef(ref.current) }) });
+            if (!order.free) razorpay = await openCheckout(order);
+          } catch (e) {
+            if (e.dismissed) return { error: e.message }; // closed Razorpay: nothing taken, the nurse is still held
+            if (e.status === 401) { forget(); return { error: 'Please sign in again.' }; }
+            return { error: e.status || e.message.startsWith('Could not open') ? e.message : 'Could not reach Cradlewell. Check your internet connection and try again.' };
+          }
+        }
+        const out = await onServer('pay', { draft, method, ...(razorpay && { razorpay }) });
         if (out.error) {
           // Not booked (e.g. another family paid for this nurse first): the hold here goes too.
           if (isNursing) commit({ ...ref.current, db: dropHold(ref.current.db), draft: { ...ref.current.draft, reservationId: null } });

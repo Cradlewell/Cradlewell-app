@@ -5,7 +5,7 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, yogaToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, yogaToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { useCalSlots, calDayStatus } from '../cal.js';
@@ -330,7 +330,7 @@ export function Reschedule({ id }) {
         <div class="small"><span class="muted">Currently:</span> <strong>${fmtDate(s.date, 'long')} · ${fmtTimeRange(s.start, s.end)}</strong></div>
       </div>
       ${!allowed
-        ? html`<div class="alert bad small" role="alert"><${Icon} name="clock" size=${18} /><span>This session can no longer be rescheduled. Changes close 1 hour before the start time.</span></div>`
+        ? html`<div class="alert bad small" role="alert"><${Icon} name="clock" size=${18} /><span>${rescheduleClosedText(s)}</span></div>`
         : html`
           <div class="section-title">Choose a new date</div>
           <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }}

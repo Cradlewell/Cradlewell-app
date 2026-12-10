@@ -433,11 +433,11 @@ await step('payments', async () => {
     document.body.appendChild = (el) => { const r = ac(el); if (el.tagName === 'IFRAME') el.contentWindow.print = () => { window.__printed = el.contentDocument.body.innerText; }; return r; }`);
   await p.click('Print / save as PDF'); await sleep(400);
   const printed = (await p.evaluate('window.__printed')) ?? '';
-  check('    Print / save as PDF prints the receipt only', printed.includes('Payment receipt') && printed.includes('Invoice no.') && printed.includes('₹10,000') && !printed.includes('My Bookings'), printed.slice(0, 200));
+  check('    Print / save as PDF prints the invoice only', /tax invoice/i.test(printed) && printed.includes('29AALCT8756G1ZL') && printed.includes('CGST @ 9%') && printed.includes('Ten Thousand Rupees Only') && printed.includes('₹10,000') && !printed.includes('My Bookings'), printed.slice(0, 200));
   // Phone (Expo Go): the receipt is handed to the app, which opens the phone's print screen.
   await p.evaluate('window.__msg = null; window.ReactNativeWebView = { postMessage: (m) => { window.__msg = JSON.parse(m); } }');
   await p.click('Print / save as PDF'); await sleep(200);
-  check('    On the phone the receipt goes to the native print screen', await p.evaluate('!!window.__msg && window.__msg.type === "print" && window.__msg.html.includes("Invoice no.")'));
+  check('    On the phone the receipt goes to the native print screen', await p.evaluate('!!window.__msg && window.__msg.type === "print" && window.__msg.html.includes("Tax Invoice")'));
   await p.evaluate('delete window.ReactNativeWebView');
 });
 
@@ -728,11 +728,11 @@ await step('pregnancy combination package', async () => {
   await p.click('Month 5', 'button.mchip'); await sleep(150);
   await p.click('Month 5 Pregnancy Care', '.pkg-card'); await sleep(250);
   const rv = await t();
-  check('    Package review: what is included, price and how scheduling works', (await p.evaluate('location.hash')) === '#/book/review' && rv.includes('Month 5 Pregnancy Care')
-    && rv.includes('8 × Prenatal Yoga') && rv.includes('1-to-1 Mental Wellness Consultation') && rv.includes('10 online sessions') && rv.includes('choose a date and time for each consultation') && rv.includes('Pay ₹11,700'), rv.slice(0, 400));
+  check('    Package review: what is included, price and how scheduling works (no care coordinator, no online sessions count)', (await p.evaluate('location.hash')) === '#/book/review' && rv.includes('Month 5 Package')
+    && /Prenatal Yoga\s*8 sessions/.test(rv) && /Mental Wellness Consultation\s*1 session/.test(rv) && /30 days\s*Package validity/.test(rv) && !rv.includes('online sessions') && !rv.includes('care coordinator') && rv.includes('choose a date and time for each consultation') && rv.includes('Pay ₹11,700'), rv.slice(0, 400));
   await p.click('Pay ₹11,700'); await sleep(1300);
   const cf = await t();
-  check('    Paid: confirmation says the coordinator will schedule the sessions', /#\/book\/confirmed\//.test(await p.evaluate('location.hash')) && cf.includes('Booking Confirmed!') && cf.includes('10 online sessions'), cf.slice(0, 300));
+  check('    Paid: confirmation, no coordinator, no online sessions count', /#\/book\/confirmed\//.test(await p.evaluate('location.hash')) && cf.includes('Booking Confirmed!') && !cf.includes('online sessions') && !cf.includes('care coordinator'), cf.slice(0, 300));
   await p.click('View My Bookings'); await sleep(250);
   const mb = await p.evaluate('document.querySelector(".pkg-booking")?.innerText ?? ""');
   check('    My Bookings shows the package: 0 of 10 scheduled, each service listed', mb.includes('Month 5 Pregnancy Care') && mb.includes('0 of 10 sessions scheduled') && mb.includes('10 to schedule') && mb.includes('Mental Wellness'), mb);

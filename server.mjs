@@ -3,11 +3,12 @@
 // Without MySQL running the app still works on its own (offline demo data).
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { extname, join, normalize, resolve, relative, sep } from 'node:path';
+import { extname, join, normalize, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { handleApi, startAutoCover } from './server/api.mjs';
 import { connect, config } from './server/db.mjs';
 
-const root = resolve('.');
+const root = fileURLToPath(new URL('.', import.meta.url)); // the project folder, wherever the server is started from
 const port = Number(process.env.PORT) || 5173;
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',

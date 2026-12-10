@@ -30,14 +30,20 @@ async function call(path, { method = 'GET', body, token, ip, cookie, headers = {
 }
 const tag = Date.now().toString().slice(-6);
 let mobileN = 0;
-// A new family account (sign up with the test code). Answers { customerId, token }.
+// A mobile number confirmed with the test SMS code: { signupToken } for a new number, a sign-in for a known one.
+async function confirmMobile(mobile) {
+  const start = await call('/api/app/otp/start', { method: 'POST', body: { mobile } });
+  if (start.status !== 200) throw new Error(`otp ${mobile}: ${JSON.stringify(start.data)}`);
+  const { data: { code } } = await call(`/api/app/test/code?mobile=${mobile}`);
+  return (await call('/api/app/otp/verify', { method: 'POST', body: { mobile, code } })).data;
+}
+// A new family account (mobile number + test code, then name and email). Answers { customerId, token, email, mobile }.
 async function newFamily(name, email = `${name.toLowerCase().replace(/\W/g, '')}.${tag}@example.net`) {
   mobileN += 1;
   const mobile = `9${tag}${String(mobileN).padStart(3, '0')}`.slice(0, 10);
-  const start = await call('/api/app/signup/start', { method: 'POST', body: { name, mobile, email, password: 'testpass1' } });
-  if (start.status !== 200) throw new Error(`signup ${name}: ${JSON.stringify(start.data)}`);
-  const { data: { code } } = await call(`/api/app/test/code?purpose=signup&email=${encodeURIComponent(email)}`);
-  const s = await call('/api/app/signup/verify', { method: 'POST', body: { email, code } });
+  const { signupToken } = await confirmMobile(mobile);
+  const s = await call('/api/app/otp/signup', { method: 'POST', body: { signupToken, name, email } });
+  if (s.status !== 200) throw new Error(`signup ${name}: ${JSON.stringify(s.data)}`);
   return { ...s.data, email, mobile };
 }
 const stateOf = (f) => call(`/api/app/state?customer=${f.customerId}`, { token: f.token }).then((r) => r.data.customer);
@@ -231,34 +237,39 @@ await step('Google sign-in in the phone app (#4)', async () => {
   check('    The ticket works only with the nonce the app kept', wrongNonce.status === 401 && rightNonce.status === 200, `${wrongNonce.status} ${rightNonce.status}`);
 });
 
-await step('email codes (#8)', async () => {
-  const email = `codes.${tag}@example.net`;
-  await call('/api/app/signup/start', { method: 'POST', body: { name: 'Code Test', mobile: `8${tag}777`.slice(0, 10), email, password: 'testpass1' } });
-  const { data: { code } } = await call(`/api/app/test/code?purpose=signup&email=${encodeURIComponent(email)}`);
+await step('SMS codes (#8)', async () => {
+  const mobile = `8${tag}777`.slice(0, 10);
+  await call('/api/app/otp/start', { method: 'POST', body: { mobile } });
+  const { data: { code } } = await call(`/api/app/test/code?mobile=${mobile}`);
   const wrong = String((Number(code) + 1) % 1e6).padStart(6, '0');
-  const guesses = await Promise.all(Array.from({ length: 25 }, (_, i) => call('/api/app/signup/verify', { method: 'POST', ip: `10.1.0.${i}`, body: { email, code: wrong } })));
-  const right = await call('/api/app/signup/verify', { method: 'POST', body: { email, code } });
+  const guesses = await Promise.all(Array.from({ length: 25 }, (_, i) => call('/api/app/otp/verify', { method: 'POST', ip: `10.1.0.${i}`, body: { mobile, code: wrong } })));
+  const right = await call('/api/app/otp/verify', { method: 'POST', body: { mobile, code } });
   check('10 25 guesses at the same moment still use up only 5 tries (the right code is then refused)', guesses.every((g) => g.status === 400) && right.status === 400 && /Too many wrong codes/.test(right.data.error), JSON.stringify(right.data));
-  const email2 = `codes2.${tag}@example.net`;
-  await call('/api/app/signup/start', { method: 'POST', body: { name: 'Code Twice', mobile: `8${tag}778`.slice(0, 10), email: email2, password: 'testpass1' } });
-  const { data: { code: code2 } } = await call(`/api/app/test/code?purpose=signup&email=${encodeURIComponent(email2)}`);
-  const twice = await Promise.all([1, 2].map(() => call('/api/app/signup/verify', { method: 'POST', body: { email: email2, code: code2 } })));
+  const mobile2 = `8${tag}778`.slice(0, 10);
+  await call('/api/app/otp/start', { method: 'POST', body: { mobile: mobile2 } });
+  const { data: { code: code2 } } = await call(`/api/app/test/code?mobile=${mobile2}`);
+  const twice = await Promise.all([1, 2].map(() => call('/api/app/otp/verify', { method: 'POST', body: { mobile: mobile2, code: code2 } })));
   check('    A right code works once, even when sent twice at the same moment', twice.filter((r) => r.status === 200).length === 1, twice.map((r) => r.status).join(' '));
+  const mobile3 = `8${tag}779`.slice(0, 10);
+  const sends = [];
+  for (let i = 0; i < 6; i++) {
+    sends.push((await call('/api/app/otp/start', { method: 'POST', body: { mobile: mobile3 } })).status);
+    await call('/api/app/test/age-code', { method: 'POST', body: { mobile: mobile3 } }); // skips the 30-second gap
+  }
+  check('    At most 5 codes an hour to one number', sends.slice(0, 5).every((x) => x === 200) && sends[5] === 429, sends.join(' '));
 });
 
 await step('limits per visitor (#15)', async () => {
   const ip = `10.2.${tag.slice(-2)}.1`;
   let last;
-  for (let i = 0; i < 11; i++) last = await call('/api/app/signup/start', { method: 'POST', ip, body: { name: 'Spam Test', mobile: `7${tag}${String(i).padStart(3, '0')}`.slice(0, 10), email: `spam${i}.${tag}@example.net`, password: 'testpass1' } });
-  check('11 At most 10 code emails an hour from one visitor', last.status === 429, last.status);
-  const login = A.email;
-  for (let i = 0; i < 6; i++) await call('/api/app/signin', { method: 'POST', ip: '10.3.0.66', body: { login, password: 'wrongpass1' } });
-  const attacker = await call('/api/app/signin', { method: 'POST', ip: '10.3.0.66', body: { login, password: 'testpass1' } });
-  const owner = await call('/api/app/signin', { method: 'POST', ip: '10.3.0.77', body: { login, password: 'testpass1' } });
-  check('    Wrong passwords from one place lock that place only, not the family', attacker.status === 429 && owner.status === 200, `${attacker.status} ${owner.status}`);
-  const huge = await call('/api/app/signin', { method: 'POST', body: { login: 'x'.repeat(500), password: 'a' } });
-  const big = await call('/api/app/signin', { method: 'POST', body: { login: 'y'.repeat(20000), password: 'a' } });
-  check('    Very long logins and big sign-in bodies are refused', huge.status === 400 && big.status === 413, `${huge.status} ${big.status}`);
+  for (let i = 0; i < 11; i++) last = await call('/api/app/otp/start', { method: 'POST', ip, body: { mobile: `7${tag}${String(i).padStart(3, '0')}`.slice(0, 10) } });
+  check('11 At most 10 SMS codes an hour from one visitor', last.status === 429, last.status);
+  const huge = await call('/api/app/otp/start', { method: 'POST', body: { mobile: '9'.repeat(500) } });
+  const big = await call('/api/app/otp/start', { method: 'POST', body: { mobile: '9'.repeat(20000) } });
+  const intl = await call('/api/app/otp/start', { method: 'POST', body: { mobile: '+44 7700 900123' } });
+  check('    Long numbers, big bodies and non-Indian numbers are refused (no SMS is sent)', huge.status === 400 && big.status === 413 && intl.status === 400, `${huge.status} ${big.status} ${intl.status}`);
+  const gone = await Promise.all(['/api/app/signin', '/api/app/signup/start', '/api/app/password/start'].map((r) => call(r, { method: 'POST', body: { login: A.mobile, password: 'testpass1', email: A.email } })));
+  check('    Password sign-in, sign-up and reset no longer exist', gone.every((r) => r.status === 404), gone.map((r) => r.status).join(' '));
 });
 
 await step('admin: changes that would strand booked families (#12, #14)', async () => {
@@ -428,15 +439,12 @@ await step('expert booking: sessions checked on the server (audit 4)', () => wit
   check('    Two sessions at the same time are refused', twice.status === 409, JSON.stringify(twice.data));
 }));
 
-await step('password reset ends older sign-ins (audit 6)', async () => {
+await step('sign-up token (audit 6)', async () => {
   const D = await newFamily('Delta Family');
-  await call('/api/app/password/start', { method: 'POST', body: { email: D.email } });
-  const { data: { code } } = await call(`/api/app/test/code?purpose=reset&email=${encodeURIComponent(D.email)}`);
-  const v = await call('/api/app/password/verify', { method: 'POST', body: { email: D.email, code } });
-  const r = await call('/api/app/password/reset', { method: 'POST', body: { resetToken: v.data.resetToken, password: 'newpass22' } });
-  const oldT = await call(`/api/app/state?customer=${D.customerId}`, { token: D.token });
-  const newT = await call(`/api/app/state?customer=${D.customerId}`, { token: r.data.token });
-  check('24 After a password reset the old token is refused, the new one works', oldT.status === 401 && newT.status === 200, `${oldT.status} ${newT.status}`);
+  const again = await confirmMobile(D.mobile);
+  check('24 A number with an account signs in with the code (same account, no sign-up step)', again.customerId === D.customerId && !!again.token && !again.signupToken, JSON.stringify(again).slice(0, 120));
+  const forged = await call('/api/app/otp/signup', { method: 'POST', body: { signupToken: `${Buffer.from(JSON.stringify({ mobile: '9000000001', exp: Date.now() + 1e6 })).toString('base64url')}.bad`, name: 'Forged', email: `forged.${tag}@example.net` } });
+  check('    A made-up sign-up token is refused', forged.status === 401, forged.status);
 });
 
 await step('phones reload only for their own changes (audit 8)', async () => {
@@ -451,12 +459,10 @@ await step('phones reload only for their own changes (audit 8)', async () => {
 });
 
 await step('one account per mobile number (audit 9)', async () => {
-  const mobile = `8${tag}777`.slice(0, 10);
-  const emails = [`one.${tag}@example.net`, `two.${tag}@example.net`];
-  for (const email of emails) await call('/api/app/signup/start', { method: 'POST', body: { name: 'Same Mobile', mobile, email, password: 'testpass1' } });
-  const codes = await Promise.all(emails.map((e) => call(`/api/app/test/code?purpose=signup&email=${encodeURIComponent(e)}`).then((r) => r.data.code)));
-  const made = await Promise.all(emails.map((email, i) => call('/api/app/signup/verify', { method: 'POST', body: { email, code: codes[i] } })));
-  check('26 Two sign-ups with the same mobile at the same moment: only one account', made.map((m) => m.status).sort().join(' ') === '200 409', made.map((m) => `${m.status} ${m.data.error ?? ''}`).join(' | '));
+  const mobile = `8${tag}776`.slice(0, 10);
+  const { signupToken } = await confirmMobile(mobile);
+  const made = await Promise.all([`one.${tag}@example.net`, `two.${tag}@example.net`].map((email) => call('/api/app/otp/signup', { method: 'POST', body: { signupToken, name: 'Same Mobile', email } })));
+  check('26 One sign-up token used twice at the same moment: only one account', made.map((m) => m.status).sort().join(' ') === '200 409', made.map((m) => `${m.status} ${m.data.error ?? ''}`).join(' | '));
 });
 
 await step('replacement request closed twice (audit 10)', async () => {
