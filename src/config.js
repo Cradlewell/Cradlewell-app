@@ -20,6 +20,9 @@ export const RESCHEDULE_CUTOFF_MIN = 60; // online sessions can be rescheduled u
 // Temporary nurse reservation during checkout.
 export const RESERVATION_MINUTES = 10;
 
+// A family can have at most this many different nurses booked for the same days (e.g. a day nurse and a night nurse).
+export const MAX_NURSES_AT_ONCE = 2;
+
 // Minimum rest between two shifts of the same nurse (hours).
 export const NURSE_REST_HOURS = 8;
 

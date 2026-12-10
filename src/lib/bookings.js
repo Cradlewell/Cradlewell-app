@@ -4,7 +4,7 @@ import { getConsultOption, getNursingPackage, getPerson, getService, packagePric
 import { slotState, onLeave } from './slots.js';
 import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
-import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN } from '../config.js';
+import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN, MAX_NURSES_AT_ONCE } from '../config.js';
 
 // Notifications: only the last 3 days are kept, and a read one goes 1 day after it was read.
 const NOTIF_KEEP_MIN = 3 * 1440;
@@ -63,9 +63,25 @@ const note = (db, n, type, title, body, link, now) => ({
 
 const addToTeam = (db, id) => (db.careTeam.includes(id) ? db : { ...db, careTeam: [...db.careTeam, id] });
 
+// --- At most MAX_NURSES_AT_ONCE nurses for the same days -------------------------------
+// The other nurses this family has booked on any of `dates` (cancelled bookings do not count; a package that has
+// ended has no days left among them). Answers their names when one more nurse is not allowed, else null.
+// nurseId: the nurse being chosen; she does not count against herself (the same nurse again, e.g. extending care).
+export function nurseLimitReached(db, nurseId, dates) {
+  const want = new Set(dates);
+  const others = new Set(db.bookings
+    .filter((b) => b.type === 'nursing' && b.status !== 'cancelled' && b.proId !== nurseId && (b.dates ?? []).some((d) => want.has(d)))
+    .map((b) => b.proId));
+  return others.size >= MAX_NURSES_AT_ONCE ? [...others].map((id) => getPerson(id)?.name ?? 'a nurse') : null;
+}
+export const nurseLimitMessage = (names) =>
+  `You already have ${MAX_NURSES_AT_ONCE} nurses booked for these dates (${names.join(' and ')}). You can book another nurse for days after one of these care packages ends.`;
+
 // --- Temporary nurse reservation during checkout -------------------------------------
 
 export function reserveNurse(db, nurseId, req, nowMs) {
+  const full = nurseLimitReached(db, nurseId, req.dates);
+  if (full) return { db, error: nurseLimitMessage(full) };
   // One reservation per customer checkout: release any earlier one first.
   let next = {
     ...db,
@@ -169,6 +185,8 @@ export function confirmNursingBooking(db, draft, { now, nowMs, method }) {
   if (datesError) return { db: draft.reservationId ? releaseReservation(db, draft.reservationId) : db, error: datesError };
   const req = nursingRequest(db, draft.nursing);
   const nurse = getPerson(draft.nurseId);
+  const full = nurseLimitReached(db, draft.nurseId, req.dates);
+  if (full) return { db: draft.reservationId ? releaseReservation(db, draft.reservationId) : db, error: nurseLimitMessage(full) };
   const reservation = db.reservations.find((r) => r.id === draft.reservationId);
   if (!reservation || reservation.status !== 'active' || reservation.expiresAt <= nowMs) {
     return { db: draft.reservationId ? releaseReservation(db, draft.reservationId, 'expired') : db, error: 'Your reservation expired. Please select the nurse again.' };

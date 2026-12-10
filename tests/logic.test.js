@@ -6,7 +6,7 @@ import { eligibleServices, isEnquiryOnly, nurses, getNursingPackage, getPerson, 
 import { serviceDates, searchNurses, validateRange, earliestStart, nextAvailableStart, dateConflict } from '../src/lib/nursing.js';
 import {
   nursingRequest, nurseCtx, reserveNurse, confirmNursingBooking, confirmConsultBooking, expertCtx, displayStatus, releaseReservation, canReschedule, rescheduleSession,
-  nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver, currentNotifications, readNotifications,
+  nurseLimitReached, nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver, currentNotifications, readNotifications,
 } from '../src/lib/bookings.js';
 import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
@@ -120,6 +120,37 @@ describe('nurse availability (spec section 26)', () => {
     // Overlapping booking is prevented
     const again = reserveNurse(db, 'CW-N-001', nursingRequest(db, { ...nursing, start: '2026-12-08', end: '2026-12-10' }), T0);
     expect(again.error).toMatch(/no longer available/);
+  });
+  it('a family can book at most 2 nurses for the same days', () => {
+    let db = buildSeed();
+    const day = { packageId: 'trial-3', start: '2026-12-07', end: '2026-12-09', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
+    const book = (nursing, nurseId) => {
+      const res = reserveNurse(db, nurseId, nursingRequest(db, nursing), T0);
+      if (res.error) return res;
+      const out = confirmNursingBooking(res.db, { nursing, nurseId, reservationId: res.reservation.id }, { now: NOW, nowMs: T0 + 1000, method: 'UPI' });
+      if (!out.error) db = out.db;
+      return out;
+    };
+    const free = (nursing, not = []) => searchNurses(nurses, nursingRequest(db, nursing), nurseCtx(db, T0), getNursingPackage('trial-3')).available
+      .map((x) => x.nurse.id).find((id) => !not.includes(id));
+    const a = free(day);
+    expect(book(day, a).error).toBeUndefined();
+    const b = free(day, [a]);
+    expect(book(day, b).error).toBeUndefined();
+    // A 3rd nurse for any of those days is refused, both when selecting her and at payment.
+    const c = free(day, [a, b]);
+    expect(nurseLimitReached(db, c, nursingRequest(db, day).dates)).toHaveLength(2);
+    expect(reserveNurse(db, c, nursingRequest(db, day), T0).error).toMatch(/already have 2 nurses/);
+    const held = reserveNurse(buildSeed(), c, nursingRequest(db, day), T0);
+    expect(confirmNursingBooking({ ...db, reservations: held.db.reservations }, { nursing: day, nurseId: c, reservationId: held.reservation.id },
+      { now: NOW, nowMs: T0 + 1000, method: 'UPI' }).error).toMatch(/already have 2 nurses/);
+    // One of the two again (same nurse) does not count against herself; after both packages end, a 3rd nurse is fine.
+    expect(nurseLimitReached(db, a, nursingRequest(db, day).dates)).toBe(null);
+    const later = { ...day, start: '2026-12-10', end: '2026-12-12' };
+    expect(nurseLimitReached(db, c, nursingRequest(db, later).dates)).toBe(null);
+    // A cancelled booking does not count.
+    const cancelled = { ...db, bookings: db.bookings.map((x) => (x.proId === b && x.type === 'nursing' ? { ...x, status: 'cancelled' } : x)) };
+    expect(nurseLimitReached(cancelled, c, nursingRequest(db, day).dates)).toBe(null);
   });
   it('expired or released reservations free the nurse', () => {
     let db = buildSeed();
