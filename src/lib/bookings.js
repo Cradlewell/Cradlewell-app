@@ -2,19 +2,17 @@
 // In production these run server-side (Supabase) with verified payment webhooks.
 import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, PACKAGE_SERVICE_ID, sessionMinutes, expertIncludes, yogaSwapOptions, expertsForService } from './catalog.js';
 import { slotState, onLeave } from './slots.js';
-import { checkNurse, serviceDates, validateRange, earliestStart } from './nursing.js';
+import { checkNurse, serviceDates, validateRange, earliestStart, MAX_RANGE_DAYS } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
 import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN, MAX_NURSES_AT_ONCE, MAX_RESCHEDULES } from '../config.js';
 
-// Notifications: only the last 3 days are kept, and a read one goes 1 day after it was read.
+// Notifications: only unread ones from the last 3 days are shown; one disappears as soon as it is read (opened, or
+// Mark all read). Read ones are kept, hidden, until they are 3 days old, so the server does not send the same one again.
 const NOTIF_KEEP_MIN = 3 * 1440;
-const NOTIF_READ_KEEP_MIN = 1440;
-export const currentNotifications = (list, now) => {
-  const at = absMin(now.date, now.time);
-  return (list ?? []).filter((n) => at - absMin(n.date, n.time) < NOTIF_KEEP_MIN && !(n.read && n.readAt != null && at - n.readAt >= NOTIF_READ_KEEP_MIN));
-};
+const recent = (list, now) => (list ?? []).filter((n) => absMin(now.date, now.time) - absMin(n.date, n.time) < NOTIF_KEEP_MIN);
+export const currentNotifications = (list, now) => recent(list, now).filter((n) => !n.read);
 // Marks notifications read (all when ids is null), noting when, and drops the ones that are past their time.
-export const readNotifications = (list, ids, now) => currentNotifications(list, now)
+export const readNotifications = (list, ids, now) => recent(list, now)
   .map((n) => (!n.read && (ids === null || ids.includes(n.id)) ? { ...n, read: true, readAt: absMin(now.date, now.time) } : n));
 
 export const expertCtx = (db, now) => ({ now, sessions: db.sessions, external: db.externalExpertSlots });
@@ -40,7 +38,7 @@ export function nursingRequest(db, nursing) {
   const shift = shiftOption(nursing.shiftType, nursing.shiftId);
   const address = db.addresses.find((a) => a.id === nursing.addressId) ?? db.addresses[0];
   const dates = [];
-  for (let d = nursing.start; d && d <= nursing.end; d = addDays(d, 1)) if (!pkg.weeklyOff.includes(dow(d))) dates.push(d);
+  for (let d = nursing.start, i = 0; d && d <= nursing.end && i < MAX_RANGE_DAYS; d = addDays(d, 1), i++) if (!pkg.weeklyOff.includes(dow(d))) dates.push(d);
   return {
     pkg, price: packagePrice(pkg, nursing.shiftType), start: nursing.start, end: nursing.end, dates,
     shiftType: nursing.shiftType, shiftStart: shift.start, shiftEnd: shift.end,
@@ -91,17 +89,16 @@ export const nurseLimitMessage = (names) =>
 export function reserveNurse(db, nurseId, req, nowMs) {
   const full = nurseLimitReached(db, nurseId, req.dates);
   if (full) return { db, error: nurseLimitMessage(full) };
-  // One reservation per customer checkout: release any earlier one first.
-  let next = {
-    ...db,
-    reservations: db.reservations.map((r) => (r.status === 'active' && r.customerId === db.customer.id ? { ...r, status: 'released' } : r)),
-  };
+  // One reservation per customer checkout: this customer's earlier holds (active, ended or released) are dropped.
+  let next = { ...db, reservations: db.reservations.filter((r) => r.customerId !== db.customer.id) };
   const nurse = getPerson(nurseId);
   const result = checkNurse(nurse, req, nurseCtx(next, nowMs));
   if (!result.available) return { db, error: `${nurse.name} is no longer available for these dates.` };
   const [db2, n] = bump(next);
   const reservation = {
-    id: `CW-R-${n}`, nurseId, customerId: db.customer.id, dates: req.dates, start: req.shiftStart, end: req.shiftEnd,
+    // The time makes the id unique even if the counter is reset by a refresh from the server (an old hold
+    // with the same id would otherwise be found first, and the new hold would look ended).
+    id: `CW-R-${n}-${nowMs.toString(36)}`, nurseId, customerId: db.customer.id, dates: req.dates, start: req.shiftStart, end: req.shiftEnd,
     status: 'active', expiresAt: nowMs + RESERVATION_MINUTES * 60000,
   };
   return { db: { ...db2, reservations: [...db2.reservations, reservation] }, reservation };
@@ -551,6 +548,7 @@ export function requestReplacement(db, planId, { reason, details, when, date }, 
   if (!plan) return { db, error: 'Booking not found.' };
   if (pendingReplacement(db, planId)) return { db, error: 'Your earlier replacement request is still being arranged. Our care team will call you.' };
   if (!reason || typeof reason !== 'string') return { db, error: 'Choose a reason for the replacement.' };
+  if (reason === 'Other reason' && !String(details ?? '').trim()) return { db, error: 'Tell us the reason for the replacement.' };
   if (!['asap', 'date'].includes(when)) return { db, error: 'Choose when you need the new nurse.' };
   const care = careSummary(db, plan, now);
   if (!care.current) return { db, error: 'Booking not found.' };

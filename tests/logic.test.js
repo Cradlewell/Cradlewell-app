@@ -10,6 +10,9 @@ import {
 } from '../src/lib/bookings.js';
 import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
+import packageData from '../src/data/packages.js';
+// Prices are read from the catalogue (src/data/packages.js), so changing a price never breaks these tests.
+const pregnancyPrice = (id) => packageData.pregnancy.find((p) => p.id === id).price;
 import { amountInWords, invoiceHtml, gstSplit } from '../src/lib/invoice.js';
 
 const NOW = { date: '2026-12-03', time: '15:52' };
@@ -117,7 +120,7 @@ describe('nurse availability (spec section 26)', () => {
     expect(dateConflict(getPerson('CW-N-001'), '2026-12-08', req, nurseCtx(db, T0))).toBe('Booked');
     expect(db.careTeam).toContain('CW-N-001');
     expect(db.sessions.filter((s) => s.proId === 'CW-N-001')).toHaveLength(3);
-    expect(db.payments.at(-1).amount).toBe(10000);
+    expect(db.payments.at(-1).amount).toBe(packagePrice(getNursingPackage('trial-3'), 'day'));
     // Overlapping booking is prevented
     const again = reserveNurse(db, 'CW-N-001', nursingRequest(db, { ...nursing, start: '2026-12-08', end: '2026-12-10' }), T0);
     expect(again.error).toMatch(/no longer available/);
@@ -161,6 +164,18 @@ describe('nurse availability (spec section 26)', () => {
     db = releaseReservation(res.db, res.reservation.id);
     expect(ids(search(db, '2026-12-07', '2026-12-09').available)).toContain('Priya');
   });
+  it('choosing the nurse again after the hold ended gives a new active hold, even if a refresh reset the counter', () => {
+    const db = buildSeed();
+    const req = nursingRequest(db, { packageId: 'trial-3', start: '2026-12-07', end: '2026-12-09', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' });
+    const first = reserveNurse(db, 'CW-N-001', req, T0);
+    const later = T0 + 11 * 60000; // the first hold has ended
+    const again = reserveNurse({ ...first.db, counter: db.counter }, 'CW-N-001', req, later);
+    expect(again.reservation.id === first.reservation.id).toBe(false);
+    const held = again.db.reservations.find((r) => r.id === again.reservation.id); // as the payment screen looks it up
+    expect(held.status).toBe('active');
+    expect(held.expiresAt > later).toBe(true);
+    expect(again.db.reservations.filter((r) => r.customerId === db.customer.id).length).toBe(1);
+  });
   it('night shifts crossing midnight respect rest periods', () => {
     let db = buildSeed();
     db.nurseShifts.push({ nurseId: 'CW-N-001', date: '2026-12-07', start: '21:00', end: '06:00', shiftType: 'night', customerId: 'other' });
@@ -203,7 +218,7 @@ describe('consultations', () => {
     expect(plan.sessions.map((s) => s.date)).toEqual(['2026-12-04', '2026-12-11', '2026-12-18']);
     const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', sessions: plan.sessions }, { now: NOW, method: 'UPI' });
     expect(out.db.sessions.filter((s) => s.bookingId === out.booking.id)).toHaveLength(3);
-    expect(out.db.payments.at(-1).amount).toBe(2100);
+    expect(out.db.payments.at(-1).amount).toBe(getConsultOption('lactation', 'lac-3').price);
   });
   it('a pack of sessions must fit its validity, whatever order the dates come in', () => {
     const late = [{ date: '2027-06-07', start: '09:00' }, { date: '2027-03-01', start: '09:00' }, { date: '2026-12-07', start: '09:00' }];
@@ -301,8 +316,8 @@ describe('nursing care: extend and replace', () => {
     expect(extensionStart({ ...base, bookings: [plan] }, plan, NOW)).toBe('2026-12-10');
   });
   it('night extensions use night prices', () => {
-    expect(packagePrice(getNursingPackage('ext-1m'), 'day')).toBe(50000);
-    expect(packagePrice(getNursingPackage('ext-1m'), 'night')).toBe(75000);
+    expect(packagePrice(getNursingPackage('ext-1m'), 'day')).toBe(getNursingPackage('ext-1m').price);
+    expect(packagePrice(getNursingPackage('ext-1m'), 'night')).toBe(getNursingPackage('ext-1m').nightPrice);
     expect(nursingPackagesList().some((p) => p.extension)).toBe(false);
   });
   it('replacement request needs a reason and is recorded discreetly', () => {
@@ -372,22 +387,22 @@ describe('notifications', () => {
     { id: 'c', date: '2026-11-30', time: '15:00', read: false }, // older than 3 days
   ];
   it('shows only the last 3 days', () => expect(currentNotifications(list, NOW).map((n) => n.id)).toEqual(['a', 'b']));
-  it('a read notification goes one day after it was read', () => {
+  it('a notification goes as soon as it is read; Mark all read clears the list', () => {
     const read = readNotifications(list, ['a'], NOW);
-    expect(read.find((n) => n.id === 'a').read).toBe(true);
-    expect(currentNotifications(read, { date: '2026-12-04', time: '15:51' }).map((n) => n.id)).toEqual(['a']);
-    expect(currentNotifications(read, { date: '2026-12-04', time: '15:52' }).map((n) => n.id)).toEqual([]);
+    expect(read.find((n) => n.id === 'a').read).toBe(true); // kept, hidden, so it is not sent again
+    expect(currentNotifications(read, NOW).map((n) => n.id)).toEqual(['b']);
+    expect(currentNotifications(readNotifications(list, null, NOW), NOW)).toEqual([]);
   });
 });
 
 describe('pregnancy combination packages', () => {
   it('lists packages by month: on sale now and later', async () => {
     const { pregnancyPackages, laterPregnancyPackages, includeText: includeTextOf } = await import('../src/lib/catalog.js');
-    // One package per month, 3 to 9; month 7 is 10,400.
+    // One package per month, 3 to 9.
     expect([3, 4, 5, 6, 7, 8, 9].map((m) => pregnancyPackages(m).map((p) => p.id).join())).toEqual(['preg-m3', 'preg-m4', 'preg-m5', 'preg-m6', 'preg-m7', 'preg-m8', 'preg-m9']);
-    expect(pregnancyPackages(7)[0].price).toBe(11900);
+    expect(pregnancyPackages(7)[0].price).toBe(pregnancyPrice('preg-m7'));
     expect(pregnancyPackages(7)[0].includes.map(includeTextOf).join()).toBe('8 × Prenatal Yoga with labour preparation,1-to-1 Nutrition Consultation,1-to-1 Mental Wellness Consultation');
-    expect(pregnancyPackages(6)[0].price).toBe(12200);
+    expect(pregnancyPackages(6)[0].price).toBe(pregnancyPrice('preg-m6'));
     expect(pregnancyPackages(3)[0].label).toBe('Month 3–4');
     expect(laterPregnancyPackages(5)[0].id).toBe('preg-m6');
     const { includeText } = await import('../src/lib/catalog.js');
@@ -399,7 +414,7 @@ describe('pregnancy combination packages', () => {
     const db = buildSeed('new');
     const bought = confirmPackageBooking(db, { packageId: 'preg-m5', stage: { type: 'pregnancy', month: 5 } }, { now: NOW, method: 'UPI' });
     expect(bought.booking.type).toBe('package');
-    expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === 11700)).toBe(true);
+    expect(bought.db.payments.some((p) => p.bookingId === bought.booking.id && p.amount === pregnancyPrice('preg-m5'))).toBe(true);
     expect(packageProgress(bought.db, bought.booking).left).toBe(10);
     const id = bought.booking.id;
     const one = schedulePackageSession(bought.db, { bookingId: id, serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-08', start: '10:00' }, NOW);
@@ -452,7 +467,7 @@ describe('pregnancy combination packages', () => {
     // Nurse packages: 3, 15, 30 and 45 days; night care costs more.
     expect(nursingPackagesList(false).map((p) => p.serviceDays).join(',')).toBe('3,15,30,45');
     expect(nursingPackagesList(true).map((p) => p.serviceDays).join(',')).toBe('15,30,45');
-    expect(packagePrice(getNursingPackage('care-30'), 'night') > packagePrice(getNursingPackage('care-30'), 'day')).toBe(true);
+    expect(packagePrice(getNursingPackage('care-30'), 'night')).toBe(getNursingPackage('care-30').nightPrice);
   });
 
   it('yoga classes can be swapped once, before the first class, for one option', async () => {
@@ -575,5 +590,35 @@ describe('invoice', () => {
     for (const t of ['Billed to', 'Billed from', 'Subtotal', 'Tax Invoice', 'INV-000073', 'Karnataka (29)', '29AALCT8756G1ZL', 'Koramangala', 'pay_X', 'order_Y', 'UPI · 123456789012', 'Ten Rupees Only', '₹10.00', '₹8.48', 'CGST @ 9%', 'SGST @ 9%', '₹0.76', '1:42 PM', '+91 9000000001', '&lt;b&gt;x&lt;/b&gt;']) expect(out.includes(t)).toBe(true);
     for (const t of ['CW-P-1', 'Booking ID', 'SAC', 'refund', 'Taxable value']) expect(out.includes(t)).toBe(false);
     expect(out.includes('<b>x</b>')).toBe(false);
+  });
+});
+
+describe('address from a map position', async () => {
+  const { placeParts, googleParts } = await import('../src/lib/place.js');
+  it('Google: building, street with landmark, area, city and pincode; plus codes skipped', () => {
+    const c = (long_name, ...types) => ({ long_name, types });
+    const out = googleParts([
+      { types: ['plus_code'], address_components: [c('WJ7F+2Q', 'plus_code')], formatted_address: 'WJ7F+2Q' },
+      { types: ['premise'], formatted_address: 'Mythri Apartments, 17th A Main Rd, ...', address_components: [
+        c('Mythri Apartments', 'premise'), c('17th A Main Road', 'route'), c('Maistripalaya', 'sublocality_level_2', 'sublocality'),
+        c('Koramangala', 'sublocality_level_1', 'sublocality'), c('Bengaluru', 'locality'), c('560034', 'postal_code')] },
+    ]);
+    expect(out.building).toBe('Mythri Apartments');
+    expect(out.street).toBe('17th A Main Road, Maistripalaya');
+    expect(out.area).toBe('Koramangala');
+    expect(out.city).toBe('Bengaluru');
+    expect(out.pincode).toBe('560034');
+  });
+  it('OpenStreetMap: house number and place name as the building, road and landmark as the street', () => {
+    const out = placeParts({ name: 'Mythri Apartments', display_name: 'x', address: { house_number: '12', road: '17th A Main Road', neighbourhood: 'Maistripalaya', suburb: 'Koramangala', city: 'Bengaluru', postcode: '560034' } });
+    expect(out).toEqual({ building: '12, Mythri Apartments', street: '17th A Main Road, Maistripalaya', area: 'Koramangala', city: 'Bengaluru', pincode: '560034', text: 'x' });
+  });
+  it('a far-future end date from the app is refused quickly, never walked day by day for ever', () => {
+    const db = buildSeed();
+    const n = { packageId: 'trial-3', start: '2026-12-07', end: '9999-12-31', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
+    const t = Date.now();
+    expect(validateRange(getNursingPackage('trial-3'), n.start, n.end, NOW.date)).toContain('covers exactly');
+    expect(nursingRequest(db, n).dates.length <= 400).toBe(true);
+    expect(Date.now() - t < 1000).toBe(true);
   });
 });

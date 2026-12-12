@@ -36,7 +36,7 @@ export function tokenClaim(token) {
 export const tokenValid = (claim, passwordHash) => same(claim.sig, sign('session', `${claim.body}|${pwTail(passwordHash)}`));
 export const bearer = (req) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
 
-// Nurse sign-in (same app; given by /api/app/nurse/me to an account whose email and mobile are a nurse's): signed together
+// Nurse sign-in (given to the nurse app by /api/app/nurse/link when her email and mobile are a nurse's): signed together
 // with the nurse's email and phone (see nurseKey in api.mjs), so changing either in the dashboard ends older sign-ins.
 // A nurse token never passes as a family's token (other ID pattern).
 export const nurseToken = (nurseId, key) => {

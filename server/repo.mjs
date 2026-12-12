@@ -173,8 +173,8 @@ export async function sharedFor(customerId, from) {
   const [busy] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ? AND date >= ?`, [customerId, from]);
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
-    // The team without their private phone and email, and leave without its reason (e.g. "Medical").
-    pros: pros.map(({ phone, email, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
+    // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").
+    pros: pros.map(({ phone, email, staffId: _s, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
     nurseShifts: shifts,
     nurseLeaves: (await loadLeaves()).map(({ nurseId, from, to }) => ({ nurseId, from, to, reason: 'Away' })),
     externalExpertSlots: busy.map((r) => ({ proId: r.pro_id, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) })),

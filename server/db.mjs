@@ -126,6 +126,33 @@ const SCHEMA = [
     checked_out_at DATETIME NULL, checked_out_by VARCHAR(20) NULL,
     PRIMARY KEY (booking_id, date)
   )`,
+  // Live nurse tracking (src/lib/tracking.js): her starting point (saved once) and her latest position while a visit's
+  // tracking is on. One row per nurse; the latest position only, no trail. Times: milliseconds since 1970.
+  `CREATE TABLE IF NOT EXISTS nurse_locations (
+    nurse_id VARCHAR(20) PRIMARY KEY,
+    start_lat DECIMAL(9,6) NULL, start_lng DECIMAL(9,6) NULL, start_ms BIGINT NULL,
+    lat DECIMAL(9,6) NULL, lng DECIMAL(9,6) NULL, accuracy INT NULL, at_ms BIGINT NULL
+  )`,
+  // Chat between a family and a nurse who visits them (server/api.mjs). sender: 'family' | 'nurse'; read_ms: when the other side read it.
+  `CREATE TABLE IF NOT EXISTS chat_messages (
+    id INT AUTO_INCREMENT PRIMARY KEY, customer_id VARCHAR(20) NOT NULL, nurse_id VARCHAR(20) NOT NULL, sender VARCHAR(6) NOT NULL,
+    body VARCHAR(1000) NOT NULL, at_ms BIGINT NOT NULL, read_ms BIGINT NULL, INDEX chat_pair (customer_id, nurse_id, id)
+  )`,
+  // A file sent in a chat (photo, PDF or Word file, up to 10 MB); its message's body is the file name. The nurse app's
+  // server writes the same table (and deletes chat messages and files 48 hours after they were sent).
+  `CREATE TABLE IF NOT EXISTS chat_files (
+    message_id INT PRIMARY KEY, name VARCHAR(160) NOT NULL, type VARCHAR(120) NOT NULL, size INT NOT NULL, data MEDIUMBLOB NOT NULL
+  )`,
+  // The nurse reached the family's home (within 100 m, from her live position): tracking for that visit ends here.
+  // Nurses check in on the nurse app's own server, so this is how the Cradlewell server knows she has arrived.
+  `CREATE TABLE IF NOT EXISTS nurse_arrivals (
+    booking_id VARCHAR(30) NOT NULL, date DATE NOT NULL, arrived_at DATETIME NOT NULL,
+    PRIMARY KEY (booking_id, date)
+  )`,
+  // The nurse app's Expo push tokens (one row per phone), for chat alerts (server/api.mjs).
+  `CREATE TABLE IF NOT EXISTS nurse_devices (
+    token VARCHAR(250) PRIMARY KEY, nurse_id VARCHAR(20) NOT NULL, updated_at DATETIME NOT NULL, INDEX (nurse_id)
+  )`,
   // Phones and browsers that opened the app (one row each), for "App downloads" on the dashboard.
   // The app makes up a random ID the first time it opens; no personal data. Store download counts can replace this later.
   `CREATE TABLE IF NOT EXISTS app_installs (
@@ -217,6 +244,16 @@ async function open() {
   if (!hasRef.n) await p.query("ALTER TABLE payments ADD COLUMN gateway_ref VARCHAR(40) NULL COMMENT 'bank reference: UPI RRN, bank transaction ID or card authorisation code'");
   const [[hasTime]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'time'`, [config.database]);
   if (!hasTime.n) await p.query("ALTER TABLE payments ADD COLUMN time VARCHAR(5) NULL COMMENT 'HH:MM paid'");
+  // A nurse's own ID typed by the care team (e.g. a staff number), shown in the dashboard. The system ID (CW-N-…) stays
+  // the link for bookings, shifts and chat.
+  const [[hasStaff]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'staff_id'`, [config.database]);
+  if (!hasStaff.n) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse ID typed by the care team'");
+  // Chat messages that were edited (edited_ms) or deleted by the family (deleted_ms; the text becomes "This message was
+  // deleted."), and the one pinned message of a chat (pinned_ms). The nurse app's server adds edited_ms and pinned_ms too.
+  for (const c of ['edited_ms', 'pinned_ms', 'deleted_ms']) {
+    const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'chat_messages' AND column_name = ?`, [config.database, c]);
+    if (!has.n) await p.query(`ALTER TABLE chat_messages ADD COLUMN ${c} BIGINT NULL`);
+  }
   // Email codes were for password sign-up and reset, which are gone (sign-in is by SMS code now).
   await p.query('DROP TABLE IF EXISTS email_codes');
   // Older databases: sign-in columns for customer accounts.
@@ -318,7 +355,7 @@ export function proToRow(p, i = 0) {
     mode: nurse ? null : (p.mode || 'Online (Google Meet)'),
     services: nurse ? null : J(p.services), work_days: nurse ? null : J(p.schedule?.workDays), slots: nurse ? null : J(p.schedule?.slots),
     skills: nurse ? J(p.skills ?? ['newborn-nursing']) : null, shift_types: nurse ? J(p.shiftTypes) : null,
-    weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null,
+    weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null, staff_id: nurse ? (p.staffId || null) : null,
     sort_order: p.sortOrder ?? i,
     sample: p.sample ? 1 : 0,
   };
@@ -332,7 +369,7 @@ export function rowToPro(r, leaves = []) {
     verified: !!r.verified, active: !!r.active, calUrl: r.cal_url || '', sortOrder: r.sort_order, sample: !!r.sample,
   };
   if (r.kind === 'nurse') {
-    return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off };
+    return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };
   }
   return {
     ...base, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots },

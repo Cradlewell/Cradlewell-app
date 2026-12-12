@@ -1,15 +1,19 @@
-// Visit Details: one home nursing visit (one shift). Opened from Home > Nurse visits and from the
-// nursing package card in My Bookings. Visit status follows the clock: before the start the nurse is expected,
-// during the shift it is in progress, after the end it is completed. With the server, today's visit also shows the
-// check-in PIN (then the check-out PIN) that the family gives the nurse; she types it in her Visit Details (nurse.js).
-import { html, Icon } from '../core.js';
+// Visit Details: one home nursing visit (one shift). Opened from Home > Nurse visits and from the nursing package card
+// in My Bookings. The top follows the visit: confirmed, the nurse on the way (live map, arrival time, from 1 hour before
+// the shift), with you after check-in, completed. Call (her own number) and chat with the nurse need the server.
+// The check-in / check-out PINs are on Home (Nurse visits).
+import { html, Icon, navigate, useState, useEffect } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty } from '../components.js';
 import { getPerson } from '../../lib/catalog.js';
 import { careSummary } from '../../lib/bookings.js';
-import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays, absMin } from '../../lib/dates.js';
+import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin } from '../../lib/dates.js';
 import { NURSING_INCLUDES } from '../../config.js';
-import { visitInfo } from './home.js';
+import { canTrack, useTrip, TripMap } from './track.js';
+import { telLink } from './chat.js';
+import { chatContact } from '../../lib/sync.js';
+import { TRACK_BEFORE_MIN } from '../../lib/tracking.js';
+import { backupFor } from '../../lib/cover.js';
 
 const isNight = (s) => toMin(s.end) <= toMin(s.start);
 const endDate = (s) => (isNight(s) ? addDays(s.date, 1) : s.date);
@@ -43,8 +47,15 @@ const visitTitle = (s, now) => {
 };
 
 export function VisitDetails({ id }) {
-  const { db, now } = useStore();
+  const { db, now, apiBase, toast } = useStore();
   const s = db.sessions.find((x) => x.id === id && x.mode === 'home');
+  const trackable = !!s && canTrack(db, s, now);
+  const { info } = useTrip(s, trackable);
+  const [contact, setContact] = useState(null); // { phone, unread } from the server: the nurse's own number
+  useEffect(() => {
+    if (!s?.proId || apiBase == null || s.status === 'cancelled') return;
+    chatContact(apiBase, { customer: db.customer.id, nurse: s.proId }).then(setContact, () => {});
+  }, [s?.proId, apiBase]);
   const top = html`<${TopBar} title="Visit Details" back="/home" />`;
   if (!s) return html`<div>${top}<div class="page"><${Empty} title="Visit not found." /></div></div>`;
 
@@ -52,92 +63,76 @@ export function VisitDetails({ id }) {
   const plan = db.bookings.find((b) => b.id === planId);
   const sum = plan ? careSummary(db, plan, now) : null;
   const nurse = getPerson(s.proId);
-  const usual = s.coverFor && getPerson(s.coverFor);
+  const name = nurse?.name ?? 'Your nurse';
   const night = isNight(s);
   const phase = visitPhase(s, now);
   const when = visitWhen(s, now);
   const lower = when.charAt(0).toLowerCase() + when.slice(1);
   const shiftNo = sum ? sum.dates.indexOf(s.date) + 1 : 0;
   const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
-  const chip = { upcoming: ['ok', 'Confirmed'], live: ['lav', 'In progress'], done: ['grey', 'Completed'], cancelled: ['bad', 'Cancelled'] }[phase];
-  const relDay = (d) => (d === now.date ? 'today' : d === addDays(now.date, 1) ? 'tomorrow' : fmtDate(d, 'short'));
-  const address = plan?.address;
-  const { pin } = visitInfo(db, s, now);
+  const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
+  const checkedIn = info?.checkedInAt ?? v?.checkedInAt?.slice(11, 16) ?? null;
+  const arrived = info?.arrivedAt ?? v?.arrivedAt?.slice(11, 16) ?? null; // reached the home (from her live position)
 
-  // Visit status steps: done (tick), current (filled dot), todo (grey dot), warn.
-  const steps = [
-    onLeave
-      ? ['warn', 'Arranging a backup nurse', `${nurse?.name ?? 'Your nurse'} is away this day. We'll confirm a backup nurse soon.`]
-      : ['done', 'Nurse assigned', usual ? `${nurse?.name} · covering for ${usual.name}` : nurse?.name],
-    ['done', 'Shift confirmed', phase === 'upcoming' ? `Ready for ${lower === 'today' || lower === 'tonight' ? `${lower}'s` : 'your'} visit` : 'Confirmed'],
-    phase === 'upcoming' ? ['current', 'Nurse arrives', `Expected at ${fmtTime(s.start)}`]
-      : ['done', 'Shift started', phase === 'live' ? `With you since ${fmtTime(s.start)}` : `Started at ${fmtTime(s.start)}`],
-    phase === 'done' ? ['done', 'Shift completed', `Completed at ${fmtTime(s.end)}`]
-      : [phase === 'live' ? 'current' : 'todo', 'Shift completed', `${phase === 'live' ? 'Ends' : 'Scheduled for'} ${relDay(endDate(s))}, ${fmtTime(s.end)}`],
-  ];
+  // The top of the screen: a status line, a big title and one line under it.
+  const trip = info?.open ? info.trip ?? {} : null;
+  const mins = trip?.sec != null ? Math.max(1, Math.round(trip.sec / 60)) : null;
+  const eta = mins ? fmtTime(fromMin((toMin(now.time) + mins) % 1440)) : null;
+  const away = trip?.leftM != null ? `${(trip.leftM / 1000).toFixed(1)} km away` : null;
+  let head;
+  if (phase === 'cancelled') head = ['bad', 'Cancelled', visitTitle(s, now), fmtTimeRange(s.start, s.end)];
+  else if (onLeave) head = ['warn', 'Arranging a backup nurse', visitTitle(s, now), `${name} is away this day. We'll confirm a backup nurse soon.`];
+  else if (v?.checkedOutAt || phase === 'done') head = ['grey', 'Completed', 'Visit completed', fmtTimeRange(s.start, s.end)];
+  else if (checkedIn) head = ['ok', 'Visit in progress', `${name} is with you`, `Checked in at ${fmtTime(checkedIn)} · until ${fmtTime(s.end)}`];
+  else if (arrived) head = ['ok', 'Nurse has reached', 'At your door', `${name} reached your home at ${fmtTime(arrived)}`];
+  else if (trip && trip.status === 'reached') head = ['ok', 'Nurse has reached', 'At your door', `${name} has reached your home`];
+  else if (trip && trip.status === 'arriving') head = ['ok', 'Nurse is arriving', mins > 1 ? `Arriving in ${mins} min` : 'Arriving now', [eta && `Expected arrival · ${eta}`, away].filter(Boolean).join(' · ')];
+  else if (trip && trip.status === 'on_the_way') {
+    head = trip.offRoute ? ['warn', 'Nurse is on the way', 'Took a different road', 'Finding a new route…']
+      : ['ok', 'Nurse is on the way', mins ? `Arriving in ${mins} min` : `${name} is on the way`, [eta && `Expected arrival · ${eta}`, away].filter(Boolean).join(' · ')];
+  } else if (phase === 'live') head = ['ok', 'Visit in progress', 'Visit in progress', `Until ${fmtTime(s.end)}`];
+  else head = ['ok', 'Confirmed', visitTitle(s, now), `Expected arrival · ${fmtTime(s.start)}`];
+  const opensAt = fmtTime(fromMin((toMin(s.start) - TRACK_BEFORE_MIN + 1440) % 1440));
+
+  const tel = telLink(contact?.phone);
+  const canChat = apiBase != null && !!contact;
+  const rows = [
+    ['Date', `${when === 'Today' || when === 'Tonight' ? 'Today' : when === 'Tomorrow' || when === 'Tomorrow night' ? 'Tomorrow' : fmtDate(s.date, 'weekdayShort')}, ${fmtDate(s.date, 'short')}`],
+    ['Shift', `${night ? 'Night' : 'Day'} care · ${shiftHours(s)} hours`],
+    ['Timing', fmtTimeRange(s.start, s.end)],
+    shiftNo > 0 && ['Visit', `${shiftNo} of ${sum.dates.length}`],
+  ].filter(Boolean);
 
   return html`<div>
     ${top}
     <div class="page">
-      <section class="visit-hero">
-        <div class="row between">
-          <span class="visit-when" style="font-size:14px"><${Icon} name=${night ? 'moon' : 'sun'} size=${18} stroke=${2} />${visitTitle(s, now)}</span>
-          <span class=${`chip ${chip[0]}`}>${chip[1]}</span>
-        </div>
-        <div class="visit-time">${fmtTimeRange(s.start, s.end)}</div>
-        <div class="divider"></div>
-        <div class="row between small">
-          <span class="row" style="gap:8px"><${Icon} name="clock" size=${16} />${shiftHours(s)}-hour ${night ? 'night' : 'day'} shift</span>
-          ${shiftNo > 0 && html`<span style="color:var(--primary)">Shift ${shiftNo} of ${sum.dates.length}</span>`}
-        </div>
+      <section class="vd-head" aria-live="polite">
+        <span class=${`vd-status ${head[0]}`}><span class="vd-dot"></span>${head[1]}</span>
+        <h2 class="vd-title">${head[2]}</h2>
+        ${head[3] && html`<p class="vd-sub">${head[3]}</p>`}
+        ${trip?.rerouted && html`<p class="small route-new">Route updated · new arrival time ${mins} min</p>`}
+        ${!trip && !checkedIn && !arrived && phase === 'upcoming' && !onLeave && html`<p class="tiny muted">Live tracking starts at ${opensAt}.</p>`}
       </section>
 
-      ${pin && html`<section class="card pin-card">
-        <span class="strong pin-title">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span>
-        ${pin.pin ? html`<div class="pin-digits" aria-label=${pin.pin.split('').join(' ')}>${pin.pin.split('').map((d) => html`<span aria-hidden="true">${d}</span>`)}</div>
-          <span class="small muted">${pin.step === 'check-in' ? 'Tell this PIN to your nurse when she arrives. Share it only in person.' : 'Tell this PIN to your nurse when the shift ends. It is different from the check-in PIN.'}</span>`
-        : html`<span class="small muted">The PIN appears here at ${pin.at}, 1 hour before the shift ${pin.step === 'check-in' ? 'starts' : 'ends'}.</span>`}
-      </section>`}
+      ${trip && html`<div class="vd-map"><${TripMap} info=${info} name=${name} /></div>`}
+
+      <section class="card vd-nurse">
+        <${Avatar} person=${nurse} size=${56} />
+        <div class="grow" style="display:flex;flex-direction:column;gap:2px;min-width:0">
+          <span class="strong" style="font-size:17px">${name}</span>
+          <span class=${`vd-role ${backupFor(db, s) ? 'backup' : ''}`}>${backupFor(db, s) ? 'Backup nurse' : 'Primary nurse'}</span>
+        </div>
+        ${phase !== 'cancelled' && (tel ? html`<a class="vd-round" href=${tel} aria-label=${`Call ${name}`}><${Icon} name="phone" size=${20} /></a>`
+          : html`<button class="vd-round" aria-label=${`Call ${name}`} onClick=${() => toast(apiBase == null ? 'Calling works when you are online.' : `${name}'s phone number isn't added yet. Please use chat for now.`)}><${Icon} name="phone" size=${20} /></button>`)}
+        ${canChat && html`<button class="vd-round" aria-label=${`Chat with ${name}${contact.unread ? `, ${contact.unread} new` : ''}`} onClick=${() => navigate(`/chat/${encodeURIComponent(s.proId)}`)}>
+          <${Icon} name="message-circle" size=${20} />${contact.unread > 0 && html`<span class="vd-badge">${contact.unread}</span>`}</button>`}
+      </section>
 
       <section class="stack-sm">
-        <h2 class="section-title">Your nurse ${lower === 'tonight' || lower === 'today' ? lower : 'for this visit'}</h2>
-        <div class="card stack">
-          <div class="row" style="gap:14px">
-            <${Avatar} person=${nurse} size=${76} />
-            <div class="grow" style="display:flex;flex-direction:column;gap:2px">
-              <span class="strong" style="font-size:17px">${nurse?.name ?? 'Nurse'}</span>
-              ${nurse?.qualification && html`<span class="small">${nurse.qualification}</span>`}
-              ${nurse?.experience && html`<span class="tiny" style="color:var(--primary)">${nurse.experience} years experience</span>`}
-              <span class="small muted">${usual ? `Backup nurse · covering for ${usual.name}` : 'Primary assigned nurse'}</span>
-            </div>
-          </div>
-        </div>
+        <h2 class="section-title">Shift details</h2>
+        <div class="card vd-rows">
+          ${rows.map(([k, val]) => html`<div class="vd-row"><span class="muted">${k}</span><span class="strong">${val}</span></div>`)}        </div>
       </section>
-
-      ${phase === 'cancelled'
-        ? html`<div class="alert bad small">This visit was cancelled.</div>`
-        : html`<section class="stack-sm">
-          <h2 class="section-title">Visit status</h2>
-          <ol class="card timeline">
-            ${steps.map(([state, title, sub]) => html`<li class=${state}>
-              <span class="dot">${state === 'done' && html`<${Icon} name="check" size=${13} stroke=${3} />`}${state === 'warn' && html`<${Icon} name="triangle-alert" size=${13} stroke=${2.5} />`}</span>
-              <div><div class="strong">${title}</div>${sub && html`<div class="small muted">${sub}</div>`}</div>
-            </li>`)}
-          </ol>
-          <p class="tiny muted">Status follows the shift times.</p>
-        </section>`}
-
-      ${address && html`<section class="stack-sm">
-        <h2 class="section-title">Care location</h2>
-        <div class="card row" style="gap:14px">
-          <span class="loc-ic"><${Icon} name="map-pin" size=${22} /></span>
-          <div class="grow">
-            <div class="strong">${address.label ?? 'Home'}</div>
-            <div class="small muted">${[address.line1, address.area, address.city].filter(Boolean).join(', ')}</div>
-            <div class="tiny" style="color:var(--primary)">Saved care address</div>
-          </div>
-        </div>
-      </section>`}
 
       <details class="card included">
         <summary><span class="strong">What's included in ${lower === 'tonight' ? "tonight's care" : 'this visit'}?</span><${Icon} name="chevron-right" size=${18} /></summary>

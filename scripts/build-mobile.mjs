@@ -12,7 +12,8 @@ const bundle = await rollup({
   input: 'src/main.js',
   onwarn: (w) => { if (w.code !== 'CIRCULAR_DEPENDENCY') console.warn(w.message); },
 });
-let js = (await bundle.generate({ format: 'iife' })).output[0].code;
+// One file: the map library, loaded on demand in the browser, is packed in too.
+let js = (await bundle.generate({ format: 'iife', inlineDynamicImports: true })).output[0].code;
 
 // 2. Photos -> data URIs (same file per person on every screen)
 let photos = 0;

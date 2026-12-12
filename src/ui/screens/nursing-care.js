@@ -2,14 +2,13 @@
 // with View plan and Extend care (choose length → select nurse → payment). Replace nurse is on the plan page.
 import { html, useState, Icon, navigate, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, Steps, Progress } from '../components.js';
+import { Avatar, TopBar, Empty, Progress } from '../components.js';
 import { getPerson, getNursingPackage, extensionPackages, packagePrice } from '../../lib/catalog.js';
 import { careSummary, extensionStart, pendingReplacement } from '../../lib/bookings.js';
 import { serviceDates, validateRange } from '../../lib/nursing.js';
-import { fmtDate, fmtTimeRange, fmtDateRuns, toMin, addDays } from '../../lib/dates.js';
+import { fmtDate, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
 
-export const EXTEND_STEPS = ['Extend care', 'Select nurse', 'Payment'];
 const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
 
 function NurseSummary({ nurse, label }) {
@@ -33,13 +32,6 @@ export function NursingCareCard({ plan }) {
   const total = s.dates.length;
   const done = total - s.remaining;
   const night = toMin(plan.shiftEnd) <= toMin(plan.shiftStart);
-  // Days a backup nurse comes instead (arranged by the care team when the nurse is away).
-  const ids = s.group.map((b) => b.id);
-  const backups = db.nurseShifts.filter((x) => ids.includes(x.bookingId) && x.coverReason === 'absence' && x.date >= now.date);
-  const backupNote = [...new Set(backups.map((x) => x.nurseId))].map((id) => {
-    const mine = backups.filter((x) => x.nurseId === id);
-    return `${getPerson(id)?.name ?? 'A backup nurse'} on ${fmtDateRuns(mine.map((x) => x.date))}`;
-  }).join('; ');
   const chip = !active ? html`<span class="chip grey">Completed</span>`
     : s.started ? html`<span class="chip ok">Active</span>` : null;
   return html`<article class="card stack care-card-n">
@@ -60,7 +52,6 @@ export function NursingCareCard({ plan }) {
       <div class="row between"><span class="small">${done} of ${total} shifts completed</span><span class="small strong" style="color:var(--primary)">${s.remaining} left</span></div>
       <${Progress} value=${done} total=${total} />
     </div>`}
-    ${backups.length > 0 && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>Backup nurse: ${backupNote}, while ${getPerson(backups[0].originalNurseId)?.name ?? 'your nurse'} is away.</span></div>`}
     ${pending && html`<div class="alert info small"><${Icon} name="shield-check" size=${18} /><span>Replacement requested. Our care team will contact you shortly.</span></div>`}
     ${active
       ? html`<div class="btn-pair">
@@ -103,8 +94,6 @@ export function ExtendCare({ id }) {
   return html`<div>
     <${TopBar} title="Extend care" back="/bookings" />
     <div class="page">
-      <${Steps} steps=${EXTEND_STEPS} current=${0} />
-      <div><h2 class="page-title">Extend your care</h2><p class="muted">Continue receiving the care you trust.</p></div>
       <div class="card stack">
         <${NurseSummary} nurse=${nurse} label="Your current nurse" />
         <div class="divider"></div>
@@ -117,9 +106,9 @@ export function ExtendCare({ id }) {
 
       <h3 class="section-title">Who would you like to continue with?</h3>
       <div class="stack-sm" role="radiogroup" aria-label="Nurse">
-        ${[['same', `Continue with ${nurse.name}`, 'Your current nurse, if free on your new dates.'], ['different', 'A different nurse', 'Choose from other nurses free on your new dates.']].map(([v, title, sub]) => html`<button
+        ${[['same', `Continue with ${nurse.name}`], ['different', 'A different nurse']].map(([v, title]) => html`<button
           class=${`opt ${who === v ? 'selected' : ''}`} role="radio" aria-checked=${who === v} onClick=${() => setWho(v)}>
-          <span class="radio"></span><span class="grow"><span class="strong">${title}</span><br/><span class="small muted">${sub}</span></span>
+          <span class="radio"></span><span class="grow"><span class="strong">${title}</span></span>
         </button>`)}
       </div>
 
@@ -161,6 +150,7 @@ export function ReplaceNurse({ id }) {
   if (!plan) return html`<div><${TopBar} title="Replace nurse" back="/bookings" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
   const s = careSummary(db, plan, now);
   const nurse = getPerson(s.current.proId);
+  const other = reason === 'Other reason'; // then the details box is required
 
   if (done) {
     return html`<div>
@@ -204,8 +194,8 @@ export function ReplaceNurse({ id }) {
           <span class="radio"></span>${r}</button>`)}
       </div>
 
-      <div class="field"><label for="rep-details">Additional details (optional)</label>
-        <textarea id="rep-details" class="input" rows="3" placeholder="Tell us how we can improve your care." value=${details} onInput=${(e) => setDetails(e.target.value)}></textarea></div>
+      <div class="field"><label for="rep-details">${other ? 'Tell us the reason' : 'Additional details (optional)'}</label>
+        <textarea id="rep-details" class="input" rows="3" required=${other} aria-required=${other} placeholder=${other ? 'Please tell us why you want a different nurse.' : 'Tell us how we can improve your care.'} value=${details} onInput=${(e) => { setDetails(e.target.value); setError(null); }}></textarea></div>
 
       <h3 class="section-title">When do you need a replacement?</h3>
       <div class="stack-sm" role="radiogroup" aria-label="When">
@@ -220,7 +210,7 @@ export function ReplaceNurse({ id }) {
         <div><div class="strong small">Your request is handled discreetly.</div><div class="small muted">Our care team will review your concerns and arrange a suitable replacement.</div></div>
       </div>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <button class="btn dark block" disabled=${!reason || (when === 'date' && !date) || busy} onClick=${submit}>Submit request</button>
+      <button class="btn dark block" disabled=${!reason || (other && !details.trim()) || (when === 'date' && !date) || busy} onClick=${submit}>Submit request</button>
     </div>
   </div>`;
 }

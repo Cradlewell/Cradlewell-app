@@ -3,8 +3,8 @@ import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
 import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
-import { fmtDate, fmtTime, fmtTimeRange } from '../../lib/dates.js';
-import { SUPPORT, DEMO_MODE, RESCHEDULE_CUTOFF_MIN, MAX_RESCHEDULES } from '../../config.js';
+import { fmtDate, fmtTimeRange } from '../../lib/dates.js';
+import { SUPPORT, RESCHEDULE_CUTOFF_MIN, MAX_RESCHEDULES } from '../../config.js';
 import { Logo } from './home.js';
 
 // Profile pages. Care Journey, Appointment History and Help keep their pages (linked from elsewhere) but have no row.
@@ -36,22 +36,8 @@ const Row = ({ id }) => {
 };
 
 export function Profile() {
-  const { db, now, fixedClock, logout, resetDemo, loadDemo, deleteDemo, setClock, shiftClock, toast, session, demo } = useStore();
+  const { db, logout } = useStore();
   const c = db.customer;
-  // Offline demo: replaces the data on this phone. Signed in: sample bookings on this phone only (see store.js).
-  const load = async () => {
-    if (!confirm(session ? 'Show sample bookings on this phone? Your account and its bookings are not changed.' : 'Replace your data with sample bookings?')) return;
-    const out = session ? await loadDemo() : resetDemo('existing');
-    if (out?.error) { toast(out.error); return; }
-    toast('Demo loaded.');
-    navigate('/home');
-  };
-  const remove = () => {
-    if (!confirm(session ? 'Delete the demo and go back to your own bookings?' : 'Remove all sessions and bookings?')) return;
-    if (session) deleteDemo(); else resetDemo('new');
-    toast('Demo deleted.');
-    navigate('/home');
-  };
   return html`<div class="page profile" style="padding-top:20px">
     <div class="row profile-head">
       <${Avatar} name=${c.name} size=${64} />
@@ -76,20 +62,6 @@ export function Profile() {
       <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">${SUPPORT.hours}</span></span>
       <a class="btn dark sm" href=${SUPPORT.url}>Contact us</a>
     </div>
-
-    ${DEMO_MODE && html`<div class="card stack" style="border-style:dashed">
-      <div class="row"><${Icon} name="flask-conical" /><span class="section-title">Demo tools</span></div>
-      ${session && html`<p class="small muted">${demo ? 'Demo is on: you are seeing sample bookings on this phone only. Bookings made now are not saved to your account.' : 'Load demo shows sample bookings on this phone only. Your account and its bookings are not changed.'}</p>`}
-      ${!session && html`<p class="small muted">${fixedClock ? 'Fixed test clock' : 'Current date and time'} (IST): <strong>${fmtDate(now.date, 'long')}, ${fmtTime(now.time)}</strong>. The Join button opens 10 minutes before a session.</p>`}
-      ${!session && fixedClock && html`<div class="pill-list" style="gap:8px">
-        ${['09:00', '15:45', '15:52', '16:20', '17:55', '19:00'].map((t) => html`<button class=${`btn sm ${now.time === t ? 'primary' : 'soft'}`} onClick=${() => setClock(t)}>${fmtTime(t)}</button>`)}
-      </div>
-      <div class="btn-row"><button class="btn sm soft" onClick=${() => shiftClock(-10)}>− 10 min</button><button class="btn sm soft" onClick=${() => shiftClock(10)}>+ 10 min</button></div>`}
-      <div class="divider"></div>
-      <button class="btn soft block" onClick=${load}><${Icon} name="calendar-plus" /> Load demo</button>
-      <button class="btn secondary block" disabled=${!!session && !demo} onClick=${remove}><${Icon} name="trash-2" /> Delete demo</button>
-      <p class="tiny muted">Demo data is stored on this device only, separately from live customer data.</p>
-    </div>`}
 
     <footer class="profile-foot">
       <span class="brand">cradlewell</span>
@@ -196,14 +168,25 @@ function Payments() {
 }
 
 function Addresses() {
-  const { db, setDb } = useStore();
+  const { db, setDb, now, toast } = useStore();
   const [f, setF] = useState(null);
+  // An address the nurse still comes to (a nursing booking with visits from today on) stays: Extend care uses it.
+  const inUse = (a) => db.bookings.some((b) => b.address?.id === a.id && b.status !== 'cancelled'
+    && db.sessions.some((s) => s.bookingId === b.id && s.status !== 'cancelled' && s.date >= now.date));
+  const remove = (a) => {
+    if (!confirm(`Delete the address "${a.label}"?`)) return;
+    setDb((d) => ({ ...d, addresses: d.addresses.filter((x) => x.id !== a.id) }));
+    toast('Address deleted.');
+  };
   const add = (e) => { e.preventDefault(); setDb((d) => ({ ...d, addresses: [...d.addresses, { id: `A-${Date.now()}`, city: 'Bengaluru', ...f }] })); setF(null); };
   return html`<div class="stack">
     <div class="list">${db.addresses.map((a) => html`<div class="list-row">
       <span class="ic"><${Icon} name="map-pin" size=${18} /></span>
-      <span class="grow"><span class="strong">${a.label}</span><br/><span class="small muted">${a.line1}, ${a.line2 ? `${a.line2}, ` : ''}${a.area}, ${a.city} ${a.pincode}</span></span>
+      <span class="grow"><span class="strong">${a.label}</span><br/><span class="small muted">${a.line1}, ${a.line2 ? `${a.line2}, ` : ''}${a.area}, ${a.city} ${a.pincode}</span>
+        ${inUse(a) && html`<br/><span class="tiny muted">In use for your nursing care</span>`}</span>
+      ${!inUse(a) && html`<button class="icon-btn danger" aria-label=${`Delete ${a.label}`} onClick=${() => remove(a)}><${Icon} name="trash-2" size=${18} /></button>`}
     </div>`)}</div>
+    ${!db.addresses.length && html`<p class="small muted">No saved addresses.</p>`}
     ${f
       ? html`<form class="card stack" onSubmit=${add}>
           <${LocateButton} setForm=${setF} />

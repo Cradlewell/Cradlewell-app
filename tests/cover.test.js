@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import { expect } from './expect.js';
 import { buildSeed } from './fixtures.js';
-import { coverNeeds, coverCandidates, autoPlan, assignCover, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
+import { coverNeeds, coverCandidates, autoPlan, assignCover, backupFor, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { nurses, getPerson } from '../src/lib/catalog.js';
 
 const NOW = { date: '2026-12-03', time: '15:52' };
@@ -81,6 +81,31 @@ describe('backup nurse', () => {
     expect(next.notifications[0].link).toBe('/care/plan/B-1');
   });
 
+  it('only someone standing in for the family\'s own nurse is a backup', () => {
+    const day = (db) => db.sessions.find((x) => x.date === '2026-12-08');
+    // Priya R. away on 8 Dec: Reshma S. is a backup.
+    const away = assignCover(family(), { bookingIds: ['B-1'], dates: ['2026-12-08'], fromNurseId: 'CW-N-001', toNurseId: 'CW-N-004', reason: 'absence' }, NOW).db;
+    expect(backupFor(away, day(away))).toBe('CW-N-001');
+    // Priya R. back on that day: she is their nurse again, no backup saved or shown.
+    const back = assignCover(away, { bookingIds: ['B-1'], dates: ['2026-12-08'], fromNurseId: 'CW-N-004', toNurseId: 'CW-N-001', reason: 'absence' }, NOW).db;
+    const shiftBack = back.nurseShifts.find((x) => x.bookingId === 'B-1' && x.date === '2026-12-08');
+    expect([shiftBack.nurseId, shiftBack.originalNurseId ?? null, day(back).coverFor ?? null, backupFor(back, day(back))]).toEqual(['CW-N-001', null, null, null]);
+    // Replaced by Asha V., who is away on 8 Dec, so Priya R. comes that day: still not a backup (her first nurse).
+    const repl = assignCover(family(), { bookingIds: ['B-1'], dates: ['2026-12-08', '2026-12-09'], fromNurseId: 'CW-N-001', toNurseId: 'CW-N-005', reason: 'replacement' }, NOW).db;
+    expect(backupFor(repl, repl.sessions.find((x) => x.date === '2026-12-09'))).toBe(null);
+    // Asha V. replaces from 9 Dec but also comes as a backup on 8 Dec: a backup on 8 Dec, even though she is the booking's nurse now.
+    const both = assignCover(repl, { bookingIds: ['B-1'], dates: ['2026-12-08'], fromNurseId: 'CW-N-005', toNurseId: 'CW-N-001', reason: 'absence' }, NOW).db;
+    const asBackup = assignCover(family(), { bookingIds: ['B-1'], dates: ['2026-12-09'], fromNurseId: 'CW-N-001', toNurseId: 'CW-N-005', reason: 'replacement' }, NOW).db;
+    const backup8 = assignCover(asBackup, { bookingIds: ['B-1'], dates: ['2026-12-08'], fromNurseId: 'CW-N-001', toNurseId: 'CW-N-005', reason: 'absence' }, NOW).db;
+    expect([backup8.bookings.find((b) => b.id === 'B-1').proId, backupFor(backup8, day(backup8))]).toEqual(['CW-N-005', 'CW-N-001']);
+    const cover = both;
+    expect([day(cover).proId, backupFor(cover, day(cover))]).toEqual(['CW-N-001', null]);
+    // Saved before this rule (her own nurse marked as covering): shown as their nurse.
+    const old = { ...cover, sessions: cover.sessions.map((x) => (x.date === '2026-12-08' ? { ...x, coverFor: 'CW-N-005' } : x)),
+      nurseShifts: cover.nurseShifts.map((x) => (x.bookingId === 'B-1' && x.date === '2026-12-08' ? { ...x, originalNurseId: 'CW-N-001', coverReason: 'absence' } : x)) };
+    expect(backupFor(old, day(old))).toBe(null);
+  });
+
   it('a replacement makes the new nurse the assigned nurse', () => {
     const { db: next } = assignCover(family(), { bookingIds: ['B-1'], dates: ['2026-12-08', '2026-12-09'], fromNurseId: 'CW-N-001', toNurseId: 'CW-N-005', reason: 'replacement' }, NOW);
     expect(next.bookings[0].proId).toBe('CW-N-005');
@@ -116,5 +141,11 @@ describe('backup nurse', () => {
     expect(nurse.body.includes('We could not find a backup nurse for the Meghna Das family on 4 December, day shift')).toBe(true);
     expect(team.to.id).toBe('care-team');
     expect(team.body.includes("No nurse is free to cover Suma P.'s shift for the Meghna Das family (Indiranagar)")).toBe(true);
+  });
+  it('one rule says who is a backup: cover for an absence only, not a replacement or the first nurse coming back', () => {
+    expect(coveringFor({ nurseId: 'CW-N-006', originalNurseId: 'CW-N-001', coverReason: 'absence' })).toBe('CW-N-001');
+    expect(coveringFor({ nurseId: 'CW-N-006', originalNurseId: 'CW-N-001', coverReason: 'replacement' })).toBe(null);
+    expect(coveringFor({ nurseId: 'CW-N-001', originalNurseId: 'CW-N-001', coverReason: 'absence' })).toBe(null);
+    expect(coveringFor({ nurseId: 'CW-N-001' })).toBe(null);
   });
 });

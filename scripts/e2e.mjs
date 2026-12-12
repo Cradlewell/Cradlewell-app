@@ -11,7 +11,6 @@ const step = async (name, fn) => { try { await fn(); } catch (e) { results.push(
 const t = () => p.text();
 // Text of the service tiles only (Book Care also lists every expert with their services).
 const pkgNames = () => p.evaluate('[...document.querySelectorAll(".pkg-card:not(.later) .strong")].map((x) => x.innerText)');
-const tiles = () => p.evaluate('[...document.querySelectorAll(".tile, .pkg-head")].map((x) => x.innerText).join(" | ")');
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const store = (expr) => p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("cradlewell:demo:v4")); return ${expr}; })()`);
@@ -28,12 +27,14 @@ await p.hash('/book'); await p.hash('/book/experts/lactation'); await p.hash('/p
 const backOnce = async () => { await p.evaluate('document.querySelector(".topbar .icon-btn").click()'); await sleep(250); return p.evaluate('location.hash'); };
 check('    Back goes one page back each time', (await backOnce()) === '#/book/experts/lactation' && (await backOnce()) === '#/book');
 check('    Phone Back button uses the same steps', (await p.evaluate('window.cradlewellBack()')) && (await sleep(250), await p.evaluate('location.hash')) === '#/home' && (await p.evaluate('window.cradlewellBack()')) === false);
+// Sample data on this phone (offline demo), as Profile's old "Load demo" / "Delete demo" did.
+const setSeed = async (persona) => { await p.evaluate(`import('/src/lib/seed.js').then((m) => localStorage.setItem('cradlewell:demo:v4', JSON.stringify({ db: m.buildSeed('${persona}') })))`); await sleep(200); await p.reload(); await p.evaluate('window.confirm = () => true'); };
 await p.goto(`${BASE}#/home`);
 check('00 Fresh start: new Home design', (await t()).includes('A little care makes a big difference.'));
 await p.hash('/bookings');
 check('    Fresh start has no sessions in My Bookings', (await t()).includes('Your care journey starts here.') && !(await t()).includes('Meera S.'));
 await p.evaluate('window.confirm = () => true');
-await p.hash('/profile'); await p.click('Load demo'); await sleep(300);
+await setSeed('existing');
 await p.hash('/home');
 
 await step('home', async () => {
@@ -231,7 +232,7 @@ await step('nursing booking', async () => {
   check('11 7–9 Dec: every nurse is available (no sample bookings or leave)', ALL_NURSES.every((n) => avail.includes(n)), avail.slice(0, 300));
   check('12 Nobody listed as unavailable', unav === '' || !ALL_NURSES.some((n) => unav.includes(n)), unav.slice(0, 200));
   await shot('11-nurse-availability');
-  await p.click('Select Nurse');
+  await p.click('Select nurse');
   const r = await t();
   check('    Review shows hold + address, no "Your details" card', r.includes('Priya R.') && r.includes('held for you') && r.includes('Care address') && !r.includes('Your details') && r.includes('Payment summary'));
   await shot('19-review-nursing');
@@ -444,7 +445,7 @@ await step('payments', async () => {
 await step('failed payment', async () => {
   await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial');
   await p.setInput('#start', '2026-12-21'); await findNurses();
-  await p.click('Select Nurse');
+  await p.click('Select nurse');
   check('    Hold created (amber on calendar)', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 1);
   await p.click('Test: simulate a failed payment'); await sleep(1300);
   check('    Failed payment message', (await t()).includes('hold has been released'));
@@ -469,7 +470,7 @@ await step('nursing in my bookings', async () => {
   const extHash = (await p.evaluate('location.hash')).slice(1);
   const e = await t();
   check('    Asks: continue with the same nurse or a different one', e.includes('Who would you like to continue with?') && e.includes('Continue with Priya R.') && e.includes('A different nurse'));
-  check('36 Extend care: step 1 with current nurse and 4 options', e.includes('Extend your care') && e.toLowerCase().includes('your current nurse') && ['3 additional days', '1 week', '2 weeks', '1 month'].every((x) => e.includes(x)) && e.includes('₹50,000'));
+  check('36 Extend care: current nurse and 4 options', e.toLowerCase().includes('your current nurse') && ['3 additional days', '1 week', '2 weeks', '1 month'].every((x) => e.includes(x)) && e.includes('₹50,000'));
   check('    Starts on the next service day after care ends', (await p.evaluate('document.getElementById("ext-start").value')) === '2026-12-10');
   await p.click('3 additional days', 'button.ext-opt');
   const e2 = await t();
@@ -477,7 +478,7 @@ await step('nursing in my bookings', async () => {
   await shot('36-extend');
   await p.click('Check nurse availability');
   const nl = await t();
-  check('37 Step 2: same nurse chosen and free, so only she is shown', nl.includes('Select nurse') && nl.includes('Current nurse') && nl.includes('Your nurse is available') && (await p.evaluate('document.querySelectorAll(".page article.card").length')) === 1 && split(nl)[0].includes('Priya R.'), nl.slice(0, 300));
+  check('37 Step 2: same nurse chosen and free, so only she is shown', nl.includes('Select nurse') && !nl.includes('Current nurse') && nl.includes('Your nurse is available') && (await p.evaluate('document.querySelectorAll(".page article.card").length')) === 1 && split(nl)[0].includes('Priya R.'), nl.slice(0, 300));
   check('    Extension summary card: 3 lines (plan, dates, times), no Change option', (await p.evaluate('document.querySelectorAll(".stage-card > span").length')) === 3 && !(await p.evaluate('!!document.querySelector(".stage-card button")')));
   await shot('37-extend-nurse');
   await p.hash(extHash); await sleep(200);
@@ -492,13 +493,13 @@ await step('nursing in my bookings', async () => {
   await p.hash(extHash); await sleep(200);
   await p.click('Continue with Priya R.', '.opt'); await p.click('Check nurse availability'); await sleep(200);
   const nl3 = await t();
-  check('    Same nurse not free: her card with Current nurse and when she is available, then other available nurses', nl3.includes('Your current nurse') && nl3.indexOf('Priya R.') < nl3.indexOf('Other available nurses') && nl3.includes('Available from Monday, 14 December') && !nl3.includes('Not available') && !nl3.includes('14–16') && nl3.includes('Lakshmi K.') && (await p.evaluate('!!document.querySelector(".busy-nurse .avatar img")')), nl3.slice(0, 500));
+  check('    Same nurse not free: her card and when she is available, then other available nurses', nl3.includes('Your current nurse') && nl3.indexOf('Priya R.') < nl3.indexOf('Other available nurses') && nl3.includes('Available from Monday, 14 December') && !nl3.includes('Not available') && !nl3.includes('14–16') && nl3.includes('Lakshmi K.') && (await p.evaluate('!!document.querySelector(".busy-nurse .avatar img")')), nl3.slice(0, 500));
   await shot('37c-extend-nurse-busy');
   await p.evaluate(`(() => { const s = JSON.parse(localStorage.getItem("${KX}")); s.db.nurseLeaves = s.db.nurseLeaves.filter((l) => !l.e2e); localStorage.setItem("${KX}", JSON.stringify(s)); })()`);
   await p.reload(); await sleep(300);
   await p.hash(extHash); await sleep(200);
   await p.click('Continue with Priya R.', '.opt'); await p.click('Check nurse availability'); await sleep(200);
-  await p.click('Select Nurse');
+  await p.click('Select nurse');
   const rv = await t();
   check('    Step 3: payment for the extension', rv.includes('Review & pay') && rv.includes('₹10,000') && (await p.evaluate('document.querySelectorAll(".steps .done").length')) === 3);
   await p.click('Pay'); await sleep(1500);
@@ -604,7 +605,7 @@ await step('notifications', async () => {
 await step('reset + new customer', async () => {
   await p.evaluate('window.confirm = () => true');
   await p.hash('/profile'); await shot('21-profile');
-  await p.click('Delete demo'); await sleep(300);
+  await setSeed('new');
   await p.hash('/home'); const x = await t();
   check('25 New customer: same Home, no experts or sessions until one is booked', x.includes('Priya') && !x.includes('Expert sessions') && x.includes('A little care makes a big difference.') && !x.includes('Your care experts') && !x.includes('Meet your care experts'));
   await p.hash('/experts'); await sleep(200);
@@ -674,7 +675,7 @@ await step('reset + new customer', async () => {
   await shot('34-free-review');
   await p.click('Confirm free consultation'); await sleep(1500);
   check('    Free consultation confirmed', (await t()).includes('Booking Confirmed!'));
-  await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Load demo'); await sleep(300);
+  await setSeed('existing');
   await p.hash('/bookings');
   check('30 Sample bookings restore demo data', (await t()).includes('Meera') && !(await t()).includes('3-Day Trial'));
 });

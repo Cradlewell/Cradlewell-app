@@ -6,6 +6,7 @@ import { useState } from '../core.js';
 import { fmtDate, fmtTimeRange, fmtRange, dow } from '../../lib/dates.js';
 import { AppointmentList } from './bookings.js';
 import { visitPhase } from './visit.js';
+import { backupFor } from '../../lib/cover.js';
 import { displayStatus, careSummary, pendingReplacement, includedItems, bookedBySelf, itemName, nextSwapSession, waitingOn, yogaSwapState, yogaToPlan, yogaDates, yogaTeacher, isYogaDay, YOGA_CLASS } from '../../lib/bookings.js';
 
 // Care plan page (opened from My Bookings, Home and notifications). The old My Care tab is gone:
@@ -107,12 +108,12 @@ export function PlanSchedule({ id }) {
   const first = visits.find((v) => ['upcoming', 'live'].includes(visitPhase(v, now))) ?? visits[0];
   return html`<div>
     <${TopBar} title="Nursing schedule" back=${`/care/plan/${id}`} />
-    <div class="page"><${VisitCalendar} visits=${visits} plan=${{ start: s.start, end: s.end }} now=${now} initial=${first?.date ?? s.start} /></div>
+    <div class="page"><${VisitCalendar} db=${db} visits=${visits} plan=${{ start: s.start, end: s.end }} now=${now} initial=${first?.date ?? s.start} /></div>
   </div>`;
 }
 
 const WD = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-function VisitCalendar({ visits, plan, now, initial }) {
+function VisitCalendar({ db, visits, plan, now, initial }) {
   const [sel, setSel] = useState(initial);
   const [ym, setYm] = useState(initial.slice(0, 7));
   const [y, m] = ym.split('-').map(Number);
@@ -141,7 +142,7 @@ function VisitCalendar({ visits, plan, now, initial }) {
       <div class="vc-legend"><i></i>Scheduled nurse visit</div>
     </section>
     <h2 class="section-title">${fmtDate(sel, 'long')}</h2>
-    ${visit ? html`<${VisitDayCard} visit=${visit} index=${visits.filter((v) => v.status !== 'cancelled').indexOf(visit) + 1} total=${visits.filter((v) => v.status !== 'cancelled').length} now=${now} />`
+    ${visit ? html`<${VisitDayCard} db=${db} visit=${visit} index=${visits.filter((v) => v.status !== 'cancelled').indexOf(visit) + 1} total=${visits.filter((v) => v.status !== 'cancelled').length} now=${now} />`
       : html`<div class="card vd-card">
           <div class="strong">No nurse visit</div>
           <div class="small muted">${sel >= plan.start && sel <= plan.end && dow(sel) === 0 ? 'Scheduled weekly off' : 'No visit is scheduled on this day.'}</div>
@@ -150,10 +151,10 @@ function VisitCalendar({ visits, plan, now, initial }) {
 }
 
 // One day's visit: status (confirmed, in progress, completed, or a nurse change), nurse and time.
-function VisitDayCard({ visit, index, total, now }) {
+function VisitDayCard({ db, visit, index, total, now }) {
   const nurse = getPerson(visit.proId);
   const phase = visitPhase(visit, now);
-  const usual = visit.coverFor && getPerson(visit.coverFor);
+  const usual = backupFor(db, visit) && getPerson(visit.coverFor);
   const status = phase === 'done' ? ['ok', 'Completed', 'circle-check'] : phase === 'live' ? ['ok', 'In progress'] : usual ? ['warn', 'Nurse change'] : ['ok', 'Confirmed'];
   return html`<div class="card vd-card">
     <div class="row between">
@@ -362,8 +363,6 @@ export function YogaSwap({ id }) {
 function PlanActions({ db, plan, now }) {
   const rootId = plan.extendsBookingId ?? plan.id;
   const root = db.bookings.find((b) => b.id === rootId) ?? plan;
-  const ids = db.bookings.filter((b) => b.id === rootId || b.extendsBookingId === rootId).map((b) => b.id);
-  const payments = db.payments.filter((p) => ids.includes(p.bookingId) && p.status === 'paid');
   const active = careSummary(db, root, now).remaining > 0;
   const pending = pendingReplacement(db, rootId);
   const row = (icon, title, sub, onClick, disabled) => html`<button class="list-row" disabled=${disabled} onClick=${onClick}>
@@ -374,7 +373,6 @@ function PlanActions({ db, plan, now }) {
   return html`<section class="stack-sm plan-actions">
     <div class="section-title">Manage care</div>
     <div class="list">
-      ${payments.map((p) => row('file-text', payments.length > 1 ? `Invoice ${p.invoiceNo}` : 'Invoice', `${fmtDate(p.date, 'full')} · ₹${p.amount.toLocaleString('en-IN')}`, () => navigate(`/receipt/${p.id}`)))}
       ${active && row('calendar-plus', 'Extend care', 'Add more days with the same nurse', () => navigate(`/bookings/extend/${rootId}`))}
       ${active && row('heart-handshake', pending ? 'Replacement requested' : 'Replace nurse', pending ? 'Our care team will contact you shortly.' : 'Ask for a different nurse. Handled discreetly.', () => navigate(`/bookings/replace/${rootId}`), !!pending)}
     </div>

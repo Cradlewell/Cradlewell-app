@@ -61,9 +61,8 @@ export const otpVerify = (base, body) => post(base, '/app/otp/verify', body);
 export const otpSignup = (base, body) => post(base, '/app/otp/signup', body);
 export const googleSignIn = (base, body) => post(base, '/app/google', body);
 // Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
-export const nurseMe = (base, customerId) => call(base, `/app/nurse/me?customer=${encodeURIComponent(customerId)}`).then((r) => r.nurse);
-export const nurseVisits = (base, auth) => call(base, '/app/nurse/visits', undefined, auth);
-export const nurseCheck = (base, auth, body) => call(base, '/app/nurse/check', { method: 'POST', body: JSON.stringify(body) }, auth);
+// Live nurse tracking (src/lib/tracking.js): the nurse's phone sends its position; the family's map reads it.
+export const trackNurse = (base, q) => call(base, `/app/track?${new URLSearchParams(q)}`);
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
 export const fetchVersion = (base, customerId) => call(base, `/version?customer=${encodeURIComponent(customerId)}`).then((r) => r.version);
@@ -90,3 +89,13 @@ export function registerInstall(base, customerId) {
   const platform = typeof window !== 'undefined' && window.ReactNativeWebView ? (/iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'ios' : 'android') : 'web';
   call(base, '/app/install', { method: 'POST', body: JSON.stringify({ installId, platform, customerId }) }).catch(() => {});
 }
+
+// Chat between a family and a nurse who visits them (server/api.mjs). Family: the session token; nurse: her nurse token.
+export const chatContact = (base, q) => call(base, `/app/chat/contact?${new URLSearchParams(q)}`);
+export const chatRead = (base, q) => call(base, `/app/chat?${new URLSearchParams(q)}`);
+export const chatSend = (base, body) => call(base, '/app/chat', { method: 'POST', body: JSON.stringify(body) });
+// Chat: send a file ({ name, data: base64 }), edit or delete the family's own message, pin or unpin any message.
+export const chatFile = (base, body) => call(base, '/app/chat/file', { method: 'POST', body: JSON.stringify(body) });
+export const chatEdit = (base, body) => call(base, '/app/chat/edit', { method: 'POST', body: JSON.stringify(body) });
+export const chatDelete = (base, body) => call(base, '/app/chat/delete', { method: 'POST', body: JSON.stringify(body) });
+export const chatPin = (base, body) => call(base, '/app/chat/pin', { method: 'POST', body: JSON.stringify(body) });

@@ -6,8 +6,9 @@ import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
 import { PlanDetail, PlanSchedule, PlanExperts, YogaSwap, YogaChoice, YogaSchedule } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { VisitDetails } from './ui/screens/visit.js';
-import { NurseVisitDetails } from './ui/screens/nurse.js';
-import { BookStart, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
+import { TrackNurse } from './ui/screens/track.js';
+import { FamilyChat } from './ui/screens/chat.js';
+import { BookStart, BookChoice, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
 import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
 import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/checkout.js';
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
@@ -35,12 +36,14 @@ const ROUTES = [
   ['/yoga/:id', YogaChoice, 'bookings'],
   ['/care/plan/:id', PlanDetail, 'bookings'],
   ['/visit/:id', VisitDetails, null], // one home nursing visit (shift)
-  ['/nurse-visit/:bookingId/:date', NurseVisitDetails, null], // a nurse's own visit, with Check in / Check out
+  ['/track/:id', TrackNurse, null], // where the nurse is, from 1 hour before the visit until she checks out
+  ['/chat/:nurseId', FamilyChat, null], // the family and a nurse who visits them
   ['/pro/:id/visit', ProProfile, null], // from a booking, visit or reschedule: the profile only, no booking buttons
   ['/pro/:id', ProProfile, null],
-  ['/book-expert', BookExpert, 'experts'],
+  ['/book-expert', BookExpert, 'book'], // from Book Care > Expert Consultation
   ['/book', BookStart, 'book'],
   ['/book/services', BookStart, 'book'], // old link, same single page
+  ['/book/care/:choice', BookChoice, 'book'], // Pregnancy Care / Nurse + Experts / Nurse Only
   ['/book/service/:id', ServiceRouter, 'book'],
   ['/book/experts/:serviceId', ExpertList, 'book'],
   ['/book/options', ConsultOptions, 'book'],
@@ -60,9 +63,8 @@ const ROUTES = [
 
 const TABS = [
   ['home', '/home', 'house', 'Home'],
-  ['bookings', '/bookings', 'calendar-clock', 'My Bookings'],
-  ['book', '/book', 'calendar-plus', 'Book Care'],
-  ['experts', '/book-expert', 'stethoscope', 'Book Expert'],
+  ['bookings', '/bookings', 'calendar-check', 'My Bookings'],
+  ['book', '/book', 'hand-heart', 'Book Care'],
   ['profile', '/profile', 'user', 'Profile'],
 ];
 

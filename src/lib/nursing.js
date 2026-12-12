@@ -15,9 +15,13 @@ export function serviceDates(start, count, weeklyOff = [0]) {
   return out;
 }
 
+// The longest date range ever walked day by day. Dates come from the app: an end date such as 9999-12-31 must not
+// loop for ever (after 9999 the next date, "10000-01-01", sorts before it).
+export const MAX_RANGE_DAYS = 400;
+
 export function countServiceDays(start, end, weeklyOff = [0]) {
   let n = 0;
-  for (let d = start; d <= end; d = addDays(d, 1)) if (!weeklyOff.includes(dow(d))) n++;
+  for (let d = start, i = 0; d <= end && i < MAX_RANGE_DAYS; d = addDays(d, 1), i++) if (!weeklyOff.includes(dow(d))) n++;
   return n;
 }
 

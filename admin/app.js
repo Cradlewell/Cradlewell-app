@@ -72,7 +72,7 @@ const PAGES = [
   ['/bookings', 'Bookings', 'receipt'],
   ['/payments', 'Payments', 'indian-rupee'],
   ['/families', 'Families', 'house'],
-  ['/messages', 'Messages', 'message-square'],
+  ['/missed-pins', 'Missed PINs', 'key-round'],
 ];
 
 function useHash() {
@@ -98,16 +98,16 @@ function App() {
   useEffect(() => { bus.toast = setMsg; }, []);
   useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(null), 3600); return () => clearTimeout(t); }, [msg]);
 
-  const outbox = useData(auth ? '/admin/messages' : null);
+  const missed = useData(auth ? '/admin/missed-pins' : null);
   serverToday = useData(auth ? '/admin/me' : null).data?.now?.date; // pages re-render with App, so they see a new date
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const page = PAGES.find(([p]) => p === path) ?? PAGES[0];
-  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/families': Families, '/messages': Messages }[page[0]];
+  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': ExpertCalendar, '/expert-bookings': ExpertBookings, '/team': Team, '/bookings': Bookings, '/payments': Payments, '/families': Families, '/missed-pins': MissedPins }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
-      ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/messages' && outbox.data?.toSend + outbox.data?.alerts > 0 && html`<span class="count" aria-label=${`${outbox.data.toSend + outbox.data.alerts} need attention`}>${outbox.data.toSend + outbox.data.alerts}</span>`}</a>`)}
+      ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/missed-pins' && missed.data?.list?.length > 0 && html`<span class="count" aria-label=${`${missed.data.list.length} visits with missed PINs`}>${missed.data.list.length}</span>`}</a>`)}
       <div class="side-foot">
         <button class="nav" style="border:0;background:none;width:100%" onClick=${() => api('/admin/logout', { method: 'POST' }).finally(() => setAuth(false))}><${Icon} name="log-out" />Sign out</button>
       </div>
@@ -199,6 +199,7 @@ function Checkins({ list }) {
       <div><div class="strong">${c.nurse} · ${c.customer}</div><div class="small muted">${c.area}</div></div>
       <div class="small">${c.status === 'late' ? html`<span class="late">${late(c.lateMin)}</span>${c.nursePhone && html` · <a class="link" href=${`tel:${c.nursePhone}`}>Call nurse</a>`} · <a class="link" href="#/nurses">Find backup</a>`
         : c.status === 'cover' ? html`Nurse is away · <a class="link" href="#/nurses">Find backup</a>`
+        : c.blockedBy ? html`<span class="late">Not shown to the family: the visit on ${fmtDate(c.blockedBy, 'short')} is not finished · <a class="link" href="#/missed-pins">Missed PINs</a></span>`
         : c.status === 'in' ? `In at ${fmtTime(c.inAt)} · check-out PIN opens ${fmtTime(c.pinOpens)}`
         : c.status === 'out' ? `In ${fmtTime(c.inAt)} · out ${fmtTime(c.outAt)}`
         : `Check-in PIN opens ${fmtTime(c.pinOpens)}`}</div>
@@ -246,7 +247,7 @@ function Actions({ actions: a }) {
       const { results } = await api('/admin/cover/auto', { method: 'POST' });
       const done = results.filter((r) => r.to).length;
       const missing = results.filter((r) => !r.to);
-      toast(missing.length ? `Assigned ${done}. No nurse free for ${missing.map((m) => fmtDateRuns(m.dates)).join(', ')}.` : `Backup nurses assigned (${done}). Family told in the app; WhatsApp messages for the nurses are ready in Messages.`);
+      toast(missing.length ? `Assigned ${done}. No nurse free for ${missing.map((m) => fmtDateRuns(m.dates)).join(', ')}.` : `Backup nurses assigned (${done}). Family told in the app.`);
       refreshAll();
     } catch (e) { toast(e.message); } finally { setBusy(false); }
   };
@@ -372,7 +373,7 @@ function CoverItem({ item: c }) {
   const best = c.candidates[0]?.freeDates.length ? c.candidates[0] : null;
   const assign = async (x) => {
     if (await act(() => api('/admin/cover', { method: 'POST', body: { bookingId: c.bookingId, nurseId: c.nurseId, dates: x.freeDates, toNurseId: x.id } }),
-      `${x.name} assigned for ${fmtDateRuns(x.freeDates)}. Family told in the app; WhatsApp messages for the nurses are ready in Messages.`)) setAll(false);
+      `${x.name} assigned for ${fmtDateRuns(x.freeDates)}. Family told in the app.`)) setAll(false);
   };
   return html`<div class="act">
     <div class="strong">${c.nurseName} ${c.kind === 'absence' ? 'absent' : 'on leave'} · ${fmtDateRuns(c.dates)}</div>
@@ -495,7 +496,7 @@ function DayPanel({ cell: { nurse, date, c }, onClose }) {
     try {
       const out = await api(`/admin/pros/${nurse.id}/leave`, { method: 'POST', body: { from: date, to, reason: reason || 'Absent', kind: 'absence' } });
       refreshAll();
-      if (out.cover.length) setCover(out.cover); else { toast(`${nurse.name} marked absent. No bookings affected. A WhatsApp message for ${nurse.name} is ready in Messages.`); onClose(); }
+      if (out.cover.length) setCover(out.cover); else { toast(`${nurse.name} marked absent. No bookings affected.`); onClose(); }
     } catch (e) { toast(e.message); } finally { setBusy(false); }
   };
   const remove = async () => {
@@ -640,7 +641,7 @@ function Team() {
   const state = useData('/admin/pros');
   const d = state.data;
   const rows = (d?.pros ?? []).filter((p) => (tab === 'nurse') === (p.role === 'nurse'))
-    .filter((p) => !q || `${p.name} ${p.designation} ${p.id}`.toLowerCase().includes(q.toLowerCase()));
+    .filter((p) => !q || `${p.name} ${p.designation} ${p.id} ${p.staffId ?? ''}`.toLowerCase().includes(q.toLowerCase()));
   const svc = (id) => d.services.find((s) => s.id === id)?.short ?? id;
   return html`
     <div class="toolbar">
@@ -655,7 +656,7 @@ function Team() {
       <thead><tr><th>Name</th><th>ID</th><th>${tab === 'nurse' ? 'Shifts' : 'Services'}</th><th>${tab === 'nurse' ? 'Weekly off' : 'Working days'}</th><th>Experience</th><th>Calendar</th><th>Status</th></tr></thead>
       <tbody>${rows.map((p) => html`<tr class="click" onClick=${() => setEdit(p)} tabindex="0" onKeyDown=${(e) => e.key === 'Enter' && setEdit(p)}>
         <td><div class="row"><${Avatar} person=${p} size=${36} /><div><div class="strong">${p.name}</div><div class="small muted">${p.designation}</div></div></div></td>
-        <td class="muted small">${p.id}</td>
+        <td class="small">${p.staffId ? html`<div class="strong">${p.staffId}</div><div class="muted">${p.id}</div>` : html`<span class="muted">${p.id}</span>`}</td>
         <td>${p.role === 'nurse' ? p.shiftTypes.map(cap).join(', ') : p.services.map(svc).join(', ')}</td>
         <td class="small">${p.role === 'nurse' ? p.weeklyOff.map((x) => DAYS[x]).join(' ') || 'None' : p.schedule.workDays.map((x) => DAYS[x]).join(' ')}</td>
         <td class="num">${p.experience} yrs</td>
@@ -677,7 +678,7 @@ function ProForm({ pro, leaves, onClose }) {
     languages: (pro.languages ?? ['English']).join(', '), specialisations: (pro.specialisations ?? []).join(', '),
     education: (pro.education ?? []).join(', '), certifications: (pro.certifications ?? []).join(', '), about: pro.about ?? '',
     verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '',
-    shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0],
+    shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
     services: pro.services ?? [], workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
   // An expert with a Cal.com link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
@@ -726,7 +727,8 @@ function ProForm({ pro, leaves, onClose }) {
       <label class="f">Full name<input class="input" value=${f.name} onInput=${set('name')} placeholder="e.g. Rekha T." /></label>
       ${isNew && !nurse && html`<label class="f">Role<select class="input" value=${f.role} onChange=${set('role')}><option value="consultant">Expert / consultant</option><option value="coordinator">Care coordinator</option></select></label>`}
       ${nurse
-        ? html`<label class="f">Nurse ID<input class="input" value=${pro.id ?? ''} readonly placeholder="Given when you add the nurse" /></label>`
+        ? html`<label class="f">Nurse ID<input class="input" value=${f.staffId} onInput=${set('staffId')} maxlength="30" placeholder="e.g. your staff number" />
+            <span class="hint">${pro.id ? `System ID ${pro.id} (links bookings and shifts, does not change)` : 'A system ID (CW-N-…) is also given when you add the nurse.'}</span></label>`
         : html`<label class="f">Designation<input class="input" value=${f.designation} onInput=${set('designation')} placeholder="e.g. Lactation Consultant" /></label>`}
       <label class="f">Qualification<input class="input" value=${f.qualification} onInput=${set('qualification')} placeholder="e.g. GNM Nursing, IBCLC" /></label>
       <label class="f">Experience (years)<input class="input" type="number" min="0" max="60" value=${f.experience} onInput=${set('experience')} /></label>
@@ -966,46 +968,38 @@ function Bookings() {
 }
 
 // Payments
-// Messages about nurse changes: families get them in the app at once; nurses get theirs on WhatsApp
-// (one click opens WhatsApp with the message filled in, then it is marked as sent).
-function Messages() {
-  const state = useData('/admin/messages');
-  const [show, setShow] = useState('to_send');
+// Missed PINs: visits whose check-in or check-out PIN was still not entered 3 hours after the shift ended, and visits
+// whose PINs the family's app holds back because the same nurse has an earlier visit there not finished. Both PINs are
+// shown so the care team can give them to the nurse to enter in her app; a visit leaves the list once both are entered.
+function MissedPins() {
+  const state = useData('/admin/missed-pins');
+  const [q, setQ] = useState('');
   const d = state.data;
-  const list = (d?.items ?? []).filter((m) => show === 'all' || (show === 'to_send' ? m.status === 'to_send' || m.status === 'new' : m.kind === show));
-  const pg = usePages(list, show);
   if (!d) return html`<${Loading} state=${state} />`;
-  const mark = (m, status) => act(() => api(`/admin/messages/${m.id}`, { method: 'POST', body: { status } }), status === 'sent' ? `Marked as sent to ${m.toName}.` : null);
-  const STATUS = { delivered: ['ok', 'Delivered in app'], to_send: ['warn', 'To send'], sent: ['ok', 'Sent on WhatsApp'], new: ['bad', 'Needs action'], read: ['', 'Done'] };
-  const WHO = { nurse: ['teal', 'Nurse'], family: ['lav', 'Family'], team: ['bad', 'Care team'] };
+  const words = q.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const rows = d.list.filter((m) => {
+    const text = `${m.nurse} ${m.nurseId} ${m.nursePhone ?? ''} ${m.family} ${m.customerId} ${m.familyPhone ?? ''} ${m.bookingId} ${m.date} ${fmtDate(m.date, 'short')}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+  const pinCell = (pin, done) => (done ? html`<span class="small muted">Entered ${fmtTime(done)}</span>` : html`<b class="num" style="font-size:16px;letter-spacing:2px">${pin}</b>`);
+  const why = (m) => (m.why === 'held' ? ['', `Waiting for ${fmtDate(m.blockedBy, 'short')}`] : m.step === 'check-out' ? ['bad', 'Check-out missed'] : ['bad', 'Check-in missed']);
   return html`
-    <div class="alert info" style="margin-bottom:14px"><${Icon} name="info" /><div>When you mark a nurse away or send a backup nurse, the family is told in the app at once. Nurses have no app, so their messages wait here: <b>Send on WhatsApp</b> opens WhatsApp with the message ready to send. If no backup is chosen within 5 minutes, one is assigned automatically; if no nurse is free, the care team gets an alert here.</div></div>
-    <div class="row between" style="margin-bottom:12px">
-      <div class="seg" role="tablist">${[['to_send', `Needs attention (${d.toSend + d.alerts})`], ['team', 'Care team'], ['nurse', 'Nurses'], ['family', 'Families'], ['all', 'All']].map(([k, label]) =>
-        html`<button role="tab" aria-selected=${show === k} class=${show === k ? 'on' : ''} onClick=${() => setShow(k)}>${label}</button>`)}</div>
+    <div class="alert info" style="margin-bottom:14px"><${Icon} name="info" /><div>A visit comes here when its check-in or check-out PIN is still not entered 3 hours after the shift ended. Visits of the same nurse to that family come here too, as the family's app holds their PINs back until the earlier visit is finished. Give the nurse the PIN to enter in her app; the visit leaves this list once both PINs are entered.</div></div>
+    <div class="toolbar">
+      <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search nurse, family, mobile, booking ID, date" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
+      <span class="muted" style="margin-left:auto">${rows.length} visit${rows.length === 1 ? '' : 's'}</span>
     </div>
-    ${list.length === 0 ? html`<div class="card card-b muted">${show === 'to_send' ? 'Nothing needs attention. Every nurse has been told.' : 'No messages yet.'}</div>`
-      : html`<div class="stack">${pg.rows.map((m) => html`<div class="card card-b msg" key=${m.id}>
-        <div class="row between wrap">
-          <div class="row wrap"><span class=${`chip ${WHO[m.kind][0]}`}>${WHO[m.kind][1]}</span>
-            <span class="strong">${m.toName}</span>${m.phone && html`<span class="small muted">${m.phone}</span>`}
-            <span class="small muted">· ${m.subject}</span></div>
-          <div class="row"><span class="small muted">${m.at}</span><span class=${`chip ${STATUS[m.status][0]}`}>${STATUS[m.status][1]}</span></div>
-        </div>
-        <p class="msg-body">${m.body}</p>
-        ${m.channel === 'dashboard' && html`<div class="row wrap">${m.status === 'new'
-          ? html`<button class="btn" onClick=${() => mark(m, 'read')}><${Icon} name="check" size=${16} />Mark as done</button>`
-          : html`<button class="link small" onClick=${() => mark(m, 'new')}>Mark as not done</button>`}</div>`}
-        ${m.channel === 'whatsapp' && html`<div class="row wrap">
-          ${m.status === 'to_send'
-            ? html`${m.whatsapp
-                ? html`<a class="btn primary" href=${m.whatsapp} target="_blank" rel="noopener" onClick=${() => mark(m, 'sent')}><${Icon} name="send" size=${16} />Send on WhatsApp</a>`
-                : html`<span class="small" style="color:var(--bad)">Add a phone number for ${m.toName} in Nurses & experts to send on WhatsApp, or call them.</span>`}
-              <button class="btn" onClick=${() => mark(m, 'sent')}><${Icon} name="check" size=${16} />Mark as sent</button>`
-            : html`<button class="link small" onClick=${() => mark(m, 'to_send')}>Not sent? Move back to To send</button>`}
-        </div>`}
-      </div>`)}</div>
-      <${Pager} p=${pg} noun="messages" />`}`;
+    <div class="card table-wrap"><table>
+      <thead><tr><th>Shift</th><th>Nurse</th><th>Family</th><th>Check-in PIN</th><th>Check-out PIN</th><th>Status</th></tr></thead>
+      <tbody>${rows.map((m) => html`<tr key=${`${m.bookingId}-${m.date}`}>
+        <td><div class="strong">${fmtDate(m.date, 'short')}</div><div class="small muted">${fmtTimeRange(m.start, m.end)}</div></td>
+        <td><div class="strong">${m.nurse}</div>${m.nursePhone && html`<a class="link small" href=${`tel:${m.nursePhone}`}>${m.nursePhone}</a>`}</td>
+        <td><div class="strong">${m.family}</div>${m.familyPhone && html`<a class="link small" href=${`tel:${m.familyPhone}`}>${m.familyPhone}</a>`}</td>
+        <td>${pinCell(m.checkInPin, m.checkedInAt)}</td>
+        <td>${pinCell(m.checkOutPin, null)}</td>
+        <td><span class=${`chip ${why(m)[0]}`}>${why(m)[1]}</span></td>
+      </tr>`)}
+      ${rows.length === 0 && html`<tr><td colspan="6" class="empty">${d.list.length ? 'No missed PINs match your search.' : 'No missed PINs.'}</td></tr>`}</tbody></table></div>`;
 }
 
 function Payments() {

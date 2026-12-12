@@ -1,12 +1,13 @@
 import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
-import { Empty, TopBar, Avatar, StatusChip, JoinButton, SampleTag } from '../components.js';
-import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs } from '../../lib/dates.js';
+import { Empty, TopBar, Avatar, StatusChip, JoinButton } from '../components.js';
+import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
 import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
-import { NurseOwnVisits } from './nurse.js';
+import { canTrack, trackPath } from './track.js';
+import { backupFor } from '../../lib/cover.js';
 
 // Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
 export const Logo = () => html`<div class="logo" role="img" aria-label="Cradlewell">
@@ -36,13 +37,16 @@ const bookedExperts = (db) => {
 
 // Home nursing visits for Home: today's and tomorrow's, plus a night shift from yesterday that is still going on.
 // Each visit shows the nurse who is actually coming (a backup nurse when one was arranged).
+// Today's visits (with last night's shift while it is still going) and every earlier visit with a PIN not entered yet
+// (it stays until the nurse has checked in and out); when there is none, only the next visit.
+const pinOf = (db, s) => (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
+const isMissed = (v, s, now) => !!v?.step && (v.missed || (v.required && absMin(now.date, now.time) >= shiftEndAbs(s.date, s.start, s.end)));
 function nurseVisits(db, now) {
-  const tomorrow = addDays(now.date, 1);
   const yesterday = addDays(now.date, -1);
   const overnight = (s) => toMin(s.end) <= toMin(s.start);
   const visits = db.sessions.filter((s) => s.mode === 'home' && s.status !== 'cancelled' && (
-    s.date === now.date || s.date === tomorrow || (s.date === yesterday && overnight(s) && now.time < s.end)));
-  const next = visits.length ? null : db.sessions.filter((s) => s.mode === 'home' && s.status !== 'cancelled' && s.date > tomorrow)
+    s.date === now.date || (s.date === yesterday && overnight(s) && now.time < s.end) || (s.date < now.date && isMissed(pinOf(db, s), s, now))));
+  const next = visits.length ? null : db.sessions.filter((s) => s.mode === 'home' && s.status !== 'cancelled' && s.date > now.date)
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0] ?? null;
   return { visits: visits.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)), next };
 }
@@ -52,23 +56,30 @@ export function visitInfo(db, s, now) {
   const night = toMin(s.end) <= toMin(s.start);
   const today = s.date === now.date;
   const over = today && !night && now.time >= s.end;
-  const when = s.date < now.date ? 'Tonight' : today ? (night ? 'Tonight' : 'Today') : (night ? 'Tomorrow night' : 'Tomorrow');
+  const yesterday = s.date === addDays(now.date, -1);
+  const when = s.date < now.date ? (yesterday && night && now.time < s.end ? 'Tonight' : yesterday ? 'Yesterday' : fmtDate(s.date, 'short'))
+    : today ? (night ? 'Tonight' : 'Today') : (night ? 'Tomorrow night' : 'Tomorrow');
   const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
-  // Check-in and check-out PINs (with the server connected), today's visits only. The family gives the check-in PIN
-  // to the nurse when she arrives and the check-out PIN when she leaves; she enters them in the nurse app.
-  // Each PIN shows from 1 hour before the shift starts / ends; before that, the time it will appear.
-  const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
+  // Check-in and check-out PINs (with the server connected). The family gives the check-in PIN to the nurse when she
+  // arrives and the check-out PIN when she leaves; she enters them in the nurse app. The check-in PIN shows from 1 hour
+  // before the shift starts until it ends; the check-out PIN only after check-in, from 1 hour before the end until it is
+  // entered (before that, the time it will appear). A check-in PIN not entered by the end is with the care team (Missed
+  // PINs) and the visit stays here without it. held (blockedBy): the same nurse's earlier visit here is not finished, so no PINs.
+  const v = pinOf(db, s);
   const checkedIn = v?.step === 'check-out';
-  const done = over || !!v?.checkedOutAt;
+  const missed = isMissed(v, s, now);
   const status = onLeave ? ['warn', 'Arranging a backup nurse'] : v?.checkedOutAt ? ['grey', 'Visit done']
+    : missed ? ['warn', checkedIn ? 'Check-out PIN not entered' : 'Check-in PIN not entered']
     : checkedIn ? ['ok', `Checked in at ${fmtTime(v.checkedInAt.slice(11, 16))}`] : over ? ['grey', 'Visit done']
-    : s.coverFor ? ['lav', 'Backup nurse'] : null;
-  const soon = when === 'Today' || when === 'Tonight';
-  // The check-out PIN stays until the nurse checks out, even after the shift's end time.
+    : backupFor(db, s) ? ['lav', 'Backup nurse'] : null;
+  const nowAbs = absMin(now.date, now.time);
   const opens = v?.step ? pinOpensAbs(s, v.step, PIN_OPENS_BEFORE_MIN) : 0;
-  const pin = soon && !onLeave && v?.pin && (checkedIn || !done)
-    ? { step: v.step, pin: absMin(now.date, now.time) >= opens ? v.pin : null, at: fmtTime(fromMin(((opens % 1440) + 1440) % 1440)) } : null;
-  return { when, night, status, pin };
+  const closes = checkedIn ? Infinity : shiftEndAbs(s.date, s.start, s.end);
+  const pin = onLeave || !v?.step ? null
+    : v.blockedBy ? { step: v.step, pin: null, blockedBy: fmtDate(v.blockedBy, 'short') }
+    : nowAbs >= closes ? null
+    : v.pin && (checkedIn || s.date >= addDays(now.date, -1)) ? { step: v.step, pin: nowAbs >= opens ? v.pin : null, at: fmtTime(fromMin(((opens % 1440) + 1440) % 1440)) } : null;
+  return { when, night, status, pin, missed };
 }
 
 function NurseVisits({ db, now }) {
@@ -84,23 +95,23 @@ function NurseVisits({ db, now }) {
     ${visits.length > 0 ? html`<div class="card-grid">
       ${visits.map((s) => {
         const nurse = getPerson(s.proId);
-        const { when, night, status, pin } = visitInfo(db, s, now);
-        const usual = s.coverFor && getPerson(s.coverFor);
+        const { when, night, status, pin, missed } = visitInfo(db, s, now);
         return html`<button class="card visit" onClick=${() => navigate(`/visit/${s.id}`)} aria-label=${`${when}: ${nurse?.name ?? 'Nurse'}, ${fmtTimeRange(s.start, s.end)}`}>
           <${Avatar} person=${nurse} size=${56} />
           <span class="grow stack-sm" style="gap:2px">
-            <span class="visit-when"><${Icon} name=${night ? 'moon' : 'sun'} size=${14} stroke=${2} />${when}</span>
+            <span class="visit-top"><span class="visit-when"><${Icon} name=${night ? 'moon' : 'sun'} size=${14} stroke=${2} />${when}</span><span class="visit-hours">${fmtTimeRange(s.start, s.end)}</span></span>
             <span class="strong">${nurse?.name ?? 'Nurse'}</span>
-            <span class="small muted">${night ? 'Night shift' : 'Day shift'} · ${fmtTimeRange(s.start, s.end)}</span>
-            ${usual && html`<span class="tiny muted">Covering for ${usual.name}</span>`}
             ${status && html`<span class=${`chip ${status[0]}`} style="align-self:flex-start;margin-top:4px">${status[1]}</span>`}
             ${pin?.pin && html`<span class="visit-pin"><span class="small">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span><b aria-label=${pin.pin.split('').join(' ')}>${pin.pin}</b><span class="tiny muted">${pin.step === 'check-in' ? 'Give this to your nurse when she arrives.' : 'Give this to your nurse when she leaves.'}</span></span>`}
-            ${pin && !pin.pin && html`<span class="tiny muted" style="margin-top:6px">${pin.step === 'check-in' ? 'Check-in' : 'Check-out'} PIN appears at ${pin.at}.</span>`}
+            ${pin?.blockedBy && html`<span class="tiny muted" style="margin-top:6px">PINs appear once the visit on ${pin.blockedBy} is finished.</span>`}
+            ${pin && !pin.pin && !pin.blockedBy && html`<span class="tiny muted" style="margin-top:6px">${pin.step === 'check-in' ? 'Check-in' : 'Check-out'} PIN appears at ${pin.at}.</span>`}
           </span>
           <${Icon} name="chevron-right" size=${18} />
         </button>`;
       })}
-    </div>` : html`<button class="card visit empty-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
+    </div>
+    ${visits.filter((s) => canTrack(db, s, now)).map((s) => html`<button class="btn primary block" key=${`track-${s.id}`} onClick=${() => navigate(trackPath(s))}>
+      <${Icon} name="navigation" size=${18} />Track ${getPerson(s.proId)?.name ?? 'your nurse'}</button>`)}` : html`<button class="card visit empty-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
       <span class="ic"><${Icon} name="calendar-clock" size=${30} stroke=${1.75} /></span>
       <span class="grow stack-sm" style="gap:4px">
         <span class="nv-title nv-date">${fmtDate(next.date, 'weekdayShort')}, ${fmtDate(next.date, 'short')} · <span class="nowrap">${fmtTimeRange(next.start, next.end)}</span></span>
@@ -239,14 +250,15 @@ export function Home() {
   const { db, setDraft, now } = useStore();
   const unread = currentNotifications(db.notifications, now).filter((n) => !n.read).length;
   const first = db.customer.name.split(' ')[0];
+  const newFamily = !db.bookings.some((b) => b.status !== 'cancelled'); // no bookings yet: show the care options
   const careStage = db.customer.careStage;
 
   const exploreCare = (type) => {
     const stage = type === 'pregnancy'
       ? { type, month: careStage?.type === 'pregnancy' && careStage.month >= 3 ? careStage.month : 3 }
       : { type, age: careStage?.type === 'postpartum' && careStage.age ? careStage.age : '0-7d' };
-    setDraft({ stage, focus: type }); // Book Care shows only this stage (no Pregnancy / Postpartum switch)
-    navigate('/book');
+    setDraft({ stage });
+    navigate('/book/care/pregnancy');
   };
   const viewPlans = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing' }); navigate('/book/nurse-type'); };
 
@@ -271,7 +283,7 @@ export function Home() {
       }} />
 
       <${ScheduleCards} items=${toPlan(db, now)} />
-      <section class="stack-sm">
+      ${newFamily && html`<section class="stack-sm">
         <h2 class="section-title">How can we care for you?</h2>
         <div class="care-circles">
           ${[['Pregnancy Care', 'assets/home/illustrations/pregnancy.jpg', 'heart', () => exploreCare('pregnancy')],
@@ -282,12 +294,11 @@ export function Home() {
               <span>${label}</span>
             </button>`)}
         </div>
-      </section>
+      </section>`}
 
-      <${NurseOwnVisits} />
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
-      ${!db.bookings.some((b) => b.status !== 'cancelled') && html`<${MeetExperts} /><${HowItWorks} />`}
+      ${newFamily && html`<${MeetExperts} /><${HowItWorks} />`}
     </div>
   </div>`;
 }
@@ -312,16 +323,16 @@ export function AllExperts() {
 
 const notifIcon = {
   booking: 'circle-check', payment: 'receipt', reminder: 'calendar-clock', session_30: 'bell', session_10: 'bell-ring',
-  nurse_assigned: 'heart-handshake', nurse_changed: 'heart-handshake', rescheduled: 'calendar', schedule: 'calendar-plus', cancelled: 'circle-x',
+  nurse_assigned: 'heart-handshake', nurse_changed: 'heart-handshake', nurse_arriving: 'navigation', rescheduled: 'calendar', schedule: 'calendar-plus', cancelled: 'circle-x',
   feedback: 'message-circle-heart', welcome: 'sparkles', enquiry: 'clipboard-list',
 };
 
 export function Notifications() {
   const { db, now, markRead, markAllRead } = useStore();
-  const list = currentNotifications(db.notifications, now); // last 3 days; read ones go a day after reading
+  const list = currentNotifications(db.notifications, now); // unread, last 3 days; opening one removes it
   const open = (n) => { markRead(n.id); navigate(n.link); };
   return html`<div>
-    <${TopBar} title="Notifications" right=${list.some((n) => !n.read) && html`<button class="link-btn" onClick=${markAllRead}>Mark all read</button>`} />
+    <${TopBar} title="Notifications" right=${list.length > 0 && html`<button class="link-btn" onClick=${markAllRead}>Mark all read</button>`} />
     <div class="page">
       ${list.length === 0
         ? html`<${Empty} icon="bell" title="No new notifications." />`
@@ -388,7 +399,6 @@ export function AppointmentDetail({ id }) {
           <div class="grow">
             <div class="strong">${pro.name}</div>
             <div class="muted small">${pro.designation}</div>
-            <${SampleTag} person=${pro} />
           </div>
         </div>
         <dl class="kv">

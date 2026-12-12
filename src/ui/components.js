@@ -1,9 +1,9 @@
-import { html, useState, Icon, navigate, goBack } from './core.js';
+import { html, render, useState, useEffect, useRef, Icon, navigate, goBack } from './core.js';
 import { useStore } from '../store.js';
 import { fmtDate, addDays, absMin, monthGrid } from '../lib/dates.js';
 import { displayStatus } from '../lib/bookings.js';
 import { JOIN_WINDOW_MIN } from '../config.js';
-import { currentAddress } from '../lib/location.js';
+import { currentPosition, addressAt, mapsKey } from '../lib/location.js';
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
@@ -48,10 +48,6 @@ export function TopBar({ title, back = '/home', right, onBack }) {
   </header>`;
 }
 
-// Built-in sample people are fictional; people added in the admin dashboard have sample: false.
-const isSample = (person) => person?.sample !== false;
-export const SampleTag = ({ person }) => (isSample(person) ? html`<span class="demo-tag" title="Fictional demonstration profile">Sample profile</span>` : null);
-
 export function StatusChip({ status }) {
   const map = {
     confirmed: ['ok', 'Confirmed'], completed: ['grey', 'Completed'], cancelled: ['bad', 'Cancelled'],
@@ -92,12 +88,6 @@ export function JoinButton({ session, block = true, note = true }) {
   return html`<div class="stack-sm">${btn}
     <span class="tiny muted center">Demo test link: opens the Google Meet homepage, not a real meeting.</span>
   </div>`;
-}
-
-export function Steps({ steps, current }) {
-  return html`<ol class="steps" aria-label=${`Step ${current + 1} of ${steps.length}`}>
-    ${steps.map((s, i) => html`<li class=${i <= current ? 'done' : ''} aria-current=${i === current ? 'step' : undefined}><span class="bar"></span><span class="lbl">${s}</span></li>`)}
-  </ol>`;
 }
 
 export function Empty({ icon = 'calendar', title, body, children }) {
@@ -176,22 +166,179 @@ export function ProLine({ person, sub }) {
 
 // "Use my current location" for an address form. Fills street, area and pincode with what it finds
 // (the flat / house number is always typed), and saves the exact spot (lat, lng) for the nurse.
+// "Use my current location": finds the phone's position, opens a map with a pin on that exact spot (the family can move
+// the map to put the pin on their door), then fills the address form with what is there. Only the flat number is left.
 export function LocateButton({ setForm }) {
   const [state, setState] = useState(null); // null | 'busy' | { ok, text }
+  const [spot, setSpot] = useState(null); // the phone's position while the map is open
   const locate = async () => {
     setState('busy');
-    try {
-      const a = await currentAddress();
-      setForm((f) => ({ ...f, lat: a.lat, lng: a.lng, line2: a.street || f.line2, area: a.area || f.area, pincode: a.pincode || f.pincode }));
-      setState({ ok: true, text: a.area ? 'Location found. Add your flat or house number and check the details.' : 'Location saved, but we could not read the address. Please type it.' });
-    } catch (e) {
-      setState({ ok: false, text: e.message });
-    }
+    try { setSpot(await currentPosition()); setState(null); } catch (e) { setState({ ok: false, text: e.message }); }
+  };
+  const done = (a) => {
+    setSpot(null);
+    setForm((f) => ({ ...f, lat: a.lat, lng: a.lng, line1: a.building || f.line1, line2: a.street || f.line2, area: a.area || f.area, pincode: a.pincode || f.pincode, ...(a.city && { city: a.city }) }));
+    setState({ ok: true, text: a.area ? 'Address filled from the map. Add your flat or house number and check the details.' : 'Location saved, but we could not read the address there. Please type it.' });
   };
   return html`<div class="stack-sm">
     <button type="button" class="btn secondary block" disabled=${state === 'busy'} onClick=${locate}>
       ${state === 'busy' ? html`<span class="spin dark" aria-hidden="true"></span> Finding your location…` : html`<${Icon} name="locate-fixed" size=${18} /> Use my current location`}
     </button>
     ${state && state !== 'busy' && html`<div class=${`alert small ${state.ok ? 'info' : 'warn'}`} role="status"><${Icon} name=${state.ok ? 'map-pin' : 'triangle-alert'} size=${18} /><span>${state.text}</span></div>`}
+    ${spot && html`<${OnTop}><${MapPicker} start=${spot} onDone=${done} onClose=${() => setSpot(null)} /><//>`}
+  </div>`;
+}
+
+// Shows its children in a layer of their own on <body>, above the app's screens and bottom menu.
+function OnTop({ children }) {
+  const el = useRef(null);
+  if (!el.current) { el.current = document.createElement('div'); document.body.appendChild(el.current); }
+  useEffect(() => { render(children, el.current); });
+  useEffect(() => () => { render(null, el.current); el.current.remove(); }, []);
+  return null;
+}
+
+// The map: Google Maps when the server has a key for it (the map families know, with shops and buildings named),
+// otherwise Leaflet (vendor/leaflet.js) with OpenStreetMap. Either is loaded only when a map is first opened.
+let googleMaps = null;
+let googleRefused = false; // Google turned the key down: OpenStreetMap until the app is reloaded
+const loadGoogle = (key) => (googleMaps ??= new Promise((ok, no) => {
+  window.cradlewellMapsReady = () => ok(window.google.maps);
+  const s = document.createElement('script');
+  s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&callback=cradlewellMapsReady&loading=async&language=en&region=IN`;
+  s.onerror = () => { googleMaps = null; s.remove(); no(new Error('Google Maps did not load')); };
+  document.head.appendChild(s);
+}));
+
+// Opens a map on el at start; onMoved runs each time it stops moving. google: false always uses OpenStreetMap (free).
+// Answers { center(), go(spot), remove() }; the OpenStreetMap map also pin(), line() and fit() (tracking):
+//   pin(name, spot, { kind: 'nurse' | 'home', color, label? }): a round pin (label: a name tag beside it); the nurse's is an
+//     arrow that turns the way she moves.
+//     Same name again: slides there over a second (as on a delivery app); spot null: removed.
+//   line(name, spots, { color, dashed }): a route line; same name again: redrawn; spots null: removed.
+export async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
+  const key = google && !googleRefused && await mapsKey();
+  if (key) {
+    try {
+      const g = await loadGoogle(key);
+      window.gm_authFailure = () => { googleRefused = true; onRefused(); };
+      const m = new g.Map(el, { center: start, zoom: 18, disableDefaultUI: true, zoomControl: true, zoomControlOptions: { position: g.ControlPosition.RIGHT_CENTER }, gestureHandling: 'greedy', clickableIcons: false });
+      m.addListener('idle', onMoved);
+      return {
+        center: () => ({ lat: m.getCenter().lat(), lng: m.getCenter().lng() }), go: (p) => { m.setCenter(p); m.setZoom(18); },
+        remove: () => { g.event.clearInstanceListeners(m); el.replaceChildren(); },
+      };
+    } catch { /* no internet to Google: OpenStreetMap below */ }
+  }
+  const L = await loadLeaflet();
+  const m = L.map(el, { zoomControl: false, attributionControl: true }).setView([start.lat, start.lng], 18);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(m);
+  L.control.zoom({ position: 'bottomright' }).addTo(m);
+  m.on('moveend', onMoved);
+  const lines = {};
+  return {
+    center: () => m.getCenter(), go: (p) => m.setView([p.lat, p.lng], 18),
+    pin: pins(({ kind, color, label }) => {
+      const mk = L.marker([0, 0], { icon: L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="map-pin" style="background:${color}">${PIN_SVG[kind]}</div>` }), zIndexOffset: kind === 'nurse' ? 1000 : 0, keyboard: false }).addTo(m);
+      if (label) mk.bindTooltip(label, { permanent: true, direction: 'right', offset: [20, 0], className: 'map-label' });
+      const box = () => mk.getElement()?.firstElementChild;
+      return {
+        set: (p, angle) => { mk.setLatLng([p.lat, p.lng]); const svg = box()?.firstElementChild; if (svg && kind === 'nurse') svg.style.transform = `rotate(${angle}deg)`; },
+        color: (c) => { const b = box(); if (b) b.style.background = c; },
+        drop: () => mk.remove(),
+      };
+    }),
+    line(name, ps, { color, dashed } = {}) {
+      if (!ps?.length) { lines[name]?.remove(); delete lines[name]; return; }
+      const style = { color, weight: dashed ? 5 : 6, opacity: dashed ? 0.55 : 0.9, dashArray: dashed ? '1 10' : null, lineCap: 'round', lineJoin: 'round' };
+      if (lines[name]) lines[name].setLatLngs(ps.map((p) => [p.lat, p.lng])).setStyle(style);
+      else lines[name] = L.polyline(ps.map((p) => [p.lat, p.lng]), style).addTo(m);
+    },
+    fit: (ps) => (ps.length === 1 ? m.setView([ps[0].lat, ps[0].lng], 16) : m.fitBounds(ps.map((p) => [p.lat, p.lng]), { padding: [60, 60], maxZoom: 17 })),
+    remove: () => m.remove(),
+  };
+}
+
+const PIN_SVG = {
+  nurse: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3 19 20 12 16 5 20Z" fill="#fff"/></svg>',
+  home: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="#fff"/></svg>',
+};
+
+// Pins that slide to a new spot over a second instead of jumping, turned the way they move (marker: makes one).
+function pins(marker) {
+  const all = {};
+  return (name, p, opts) => {
+    const d = all[name];
+    if (!p) { if (d) { cancelAnimationFrame(d.raf); d.mark.drop(); } delete all[name]; return; }
+    if (!d) { all[name] = { mark: marker(opts), at: p, angle: 0, color: opts.color }; all[name].mark.set(p, 0); return; }
+    if (opts.color !== d.color) { d.color = opts.color; d.mark.color(opts.color); }
+    const from = d.at;
+    const dy = p.lat - from.lat; const dx = (p.lng - from.lng) * Math.cos(p.lat * Math.PI / 180);
+    if (Math.hypot(dx, dy) > 3e-5) d.angle = Math.atan2(dx, dy) * 180 / Math.PI; // moved over ~3 m: face that way
+    cancelAnimationFrame(d.raf);
+    const t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / 1000);
+      d.at = { lat: from.lat + (p.lat - from.lat) * k, lng: from.lng + (p.lng - from.lng) * k };
+      d.mark.set(d.at, d.angle);
+      if (k < 1) d.raf = requestAnimationFrame(step);
+    };
+    d.raf = requestAnimationFrame(step);
+  };
+}
+
+let leaflet = null;
+const loadLeaflet = () => (leaflet ??= Promise.all([import('../../vendor/leaflet.js'), import('../../vendor/leaflet-css.js')]).then(([L, css]) => {
+  const style = document.createElement('style');
+  style.textContent = css.default;
+  document.head.appendChild(style);
+  return L;
+}));
+
+// Full-screen map with a pin fixed in the middle: the family drags the map until the pin is on their home.
+// The address under the pin is looked up each time the map stops moving. onDone({ lat, lng, building, street, area, city, pincode }).
+function MapPicker({ start, onDone, onClose }) {
+  const box = useRef(null);
+  const map = useRef(null);
+  const [place, setPlace] = useState(null); // null while looking up
+  const [error, setError] = useState(null);
+  const [refused, setRefused] = useState(false); // Google said no: open the OpenStreetMap map instead
+  const at = useRef(start);
+  useEffect(() => {
+    let alive = true; let timer = null; let asked = 0;
+    const lookUp = () => {
+      if (!map.current) return;
+      const { lat, lng } = map.current.center();
+      at.current = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
+      setPlace(null);
+      clearTimeout(timer);
+      const n = ++asked;
+      timer = setTimeout(async () => { const a = await addressAt(at.current.lat, at.current.lng); if (alive && n === asked) setPlace(a); }, 500);
+    };
+    openMap(box.current, at.current, lookUp, () => alive && setRefused(true)).then((m) => {
+      if (!alive) return m.remove();
+      map.current = m;
+      lookUp();
+    }).catch(() => alive && setError('The map could not load. Check the internet connection, or close this and type the address.'));
+    return () => { alive = false; clearTimeout(timer); map.current?.remove(); map.current = null; };
+  }, [refused]);
+  const recenter = () => map.current?.go(start);
+  const text = place && [place.building, place.street, place.area, place.city, place.pincode].filter(Boolean).join(', ');
+  return html`<div class="map-pick" role="dialog" aria-label="Choose your location on the map">
+    <div class="map-pick-top">
+      <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button>
+      <span class="strong">Move the map to put the pin on your home</span>
+    </div>
+    <div class="map-pick-map">
+      <div ref=${box} class="map-pick-canvas"></div>
+      <span class="map-pick-pin" aria-hidden="true"><${Icon} name="map-pin" size=${40} stroke=${2} /></span>
+      <button class="map-pick-me" aria-label="Back to my location" onClick=${recenter}><${Icon} name="locate-fixed" size=${20} /></button>
+    </div>
+    <div class="map-pick-sheet stack-sm">
+      ${error ? html`<div class="alert warn small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`
+        : html`<div class="row" style="gap:10px;align-items:flex-start"><${Icon} name="map-pin" size=${20} />
+          <span class="grow small" aria-live="polite">${place ? (text || 'No address found here. You can still use this spot and type the address.') : html`<span class="muted">Finding the address…</span>`}</span></div>`}
+      <button class="btn primary block" disabled=${!place && !error} onClick=${() => onDone({ ...at.current, ...(place ?? {}) })}>Confirm this location</button>
+    </div>
   </div>`;
 }

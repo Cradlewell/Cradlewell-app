@@ -1,8 +1,8 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, SampleTag, ProLine } from '../components.js';
+import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine } from '../components.js';
 import {
-  stageLabel, eligibleServices, getService, services, rules, pregnancyPackages, laterPregnancyPackages, includeText, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+  stageLabel, eligibleServices, getService, rules, pregnancyPackages, laterPregnancyPackages, includeText, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
@@ -14,12 +14,13 @@ import { useCalSlots, calDayStatus } from '../cal.js';
 import { NursePackageList } from './nursing.js';
 
 // ---------- Book Care: one page ----------
-// Three buttons: Pregnancy / Nurse with expert / Nurse without expert. The choice opens below on the same page:
-// pregnancy asks the month and shows that month's combination packages; the nurse buttons show the Day / Night packages.
+// Four cards. Each opens its own screen: Pregnancy Care asks the month and shows that month's packages, Nurse + Experts
+// and Nurse Only show the Day / Night packages (/book/care/:choice), Expert Consultation opens the experts list.
 const BOOK_CHOICES = [
-  ['pregnancy', 'Pregnancy', 'heart'],
-  ['nurse-expert', 'Nurse with expert', 'stethoscope'],
-  ['nurse', 'Nurse without expert', 'heart-handshake'],
+  ['pregnancy', 'Pregnancy Care', 'Personalised pregnancy support', 'heart'],
+  ['nurse-expert', 'Nurse + Experts', 'Nursing and specialist support', 'heart-handshake'],
+  ['nurse', 'Nurse Only', 'In-home nursing care', 'heart-pulse'],
+  ['experts', 'Expert Consultation', 'Book individual expert sessions', 'stethoscope'],
 ];
 const lastAnswer = { pregnancy: null }; // remembers the month while switching
 const PREGNANCY_MONTHS = [3, 4, 5, 6, 7, 8, 9];   // months offered for booking
@@ -27,16 +28,34 @@ const DEFAULT_MONTH = 3;
 const clampMonth = (m) => (m && m >= 3 ? m : DEFAULT_MONTH);
 
 export function BookStart() {
+  const { draft } = useStore();
+  // Opened from Home's Pregnancy Care (old link): go straight to the pregnancy screen.
+  useEffect(() => { if (draft.focus === 'pregnancy') replace('/book/care/pregnancy'); }, []);
+  return html`<div class="page" style="padding-top:20px">
+    <div class="page-intro">
+      <h1 class="page-title">Book Care</h1>
+      <p class="sub">What would you like to book?</p>
+    </div>
+    <div class="care-choice" aria-label="What to book">
+      ${BOOK_CHOICES.map(([id, label, sub, icon]) => html`
+        <button onClick=${() => navigate(id === 'experts' ? '/book-expert' : `/book/care/${id}`)}>
+          <span class="cc-ic"><${Icon} name=${icon} size=${22} /></span><span class="cc-title">${label}</span><span class="cc-sub">${sub}</span>
+        </button>`)}
+    </div>
+    <p class="muted small">Choose the care that best suits your needs.</p>
+  </div>`;
+}
+
+// One Book Care choice on its own screen.
+export function BookChoice({ choice }) {
   const { draft, setDraft } = useStore();
-  // Nothing is preselected. focus: opened from Home's Pregnancy Care, so only pregnancy is shown.
-  const focus = draft.focus === 'pregnancy' ? 'pregnancy' : null;
-  const choice = focus ?? draft.bookChoice ?? null;
+  const known = BOOK_CHOICES.some(([id]) => id === choice && id !== 'experts');
+  useEffect(() => { if (!known) replace('/book'); }, []);
   // Pregnancy always has a month: month 3 by default, never below month 3.
   const raw = draft.stage;
   const stage = choice === 'pregnancy' ? { type: 'pregnancy', month: clampMonth(raw?.type === 'pregnancy' ? raw.month : lastAnswer.pregnancy) } : null;
   if (stage) lastAnswer.pregnancy = stage.month;
 
-  const pick = (id) => setDraft(id === 'pregnancy' ? { bookChoice: id, stage: { type: 'pregnancy', month: clampMonth(lastAnswer.pregnancy) } } : { bookChoice: id });
   const free = stage && eligibleServices(stage).find((s) => s.id === 'free-consult');
   const pkgs = stage ? pregnancyPackages(stage.month) : [];
   const laterPkgs = stage ? laterPregnancyPackages(stage.month).slice(0, 1) : [];
@@ -45,20 +64,16 @@ export function BookStart() {
   const openFree = () => { setDraft({ stage }); navigate('/book/service/free-consult'); };
   const nurse = choice === 'nurse' || choice === 'nurse-expert';
 
-  return html`<div class="page" style="padding-top:20px">
-    <div class="page-intro">
-      <h1 class="page-title">${focus ? 'Pregnancy Care' : 'Book Care'}</h1>
-      <p class="sub">${focus ? 'Care for you and your baby during pregnancy.' : 'What would you like to book?'}</p>
-    </div>
+  if (!known) return null;
+  const title = BOOK_CHOICES.find(([id]) => id === choice)[1];
+  const sub = choice === 'pregnancy' ? 'Care for you and your baby during pregnancy.'
+    : choice === 'nurse-expert' ? 'A trained newborn nurse at your home, plus online expert sessions. After booking, choose a date and time for each expert session from Home or My Bookings.'
+    : 'A trained newborn nurse at your home, day or night.';
 
-    ${!focus && html`<div class="type-toggle care-choice" role="radiogroup" aria-label="What to book">
-      ${BOOK_CHOICES.map(([id, label, icon]) => html`
-        <button role="radio" aria-checked=${choice === id} class=${choice === id ? 'active' : ''} onClick=${() => pick(id)}>
-          <${Icon} name=${icon} size=${22} /><span>${label}</span>
-        </button>`)}
-    </div>`}
-
-    ${!choice && html`<p class="muted small">Choose one to see its care packages.</p>`}
+  return html`<div>
+    <${TopBar} title=${title} back="/book" />
+    <div class="page">
+    <p class="sub" style="margin:0">${sub}</p>
 
     ${stage && html`<section class="stack-sm">
       <div class="q">Which month of pregnancy are you in?</div>
@@ -87,13 +102,8 @@ export function BookStart() {
       <p class="tiny muted">Packages follow Cradlewell's catalogue for your month. Each professional also checks suitability before care begins.</p>
     </section>`}
 
-    ${nurse && html`<section class="stack">
-      <div>
-        <div class="section-title">${choice === 'nurse-expert' ? 'Nurse with expert' : 'Nurse without expert'}</div>
-        <p class="small muted" style="margin:4px 0 0">${choice === 'nurse-expert' ? 'A trained newborn nurse at your home, plus online expert sessions. After booking, choose a date and time for each expert session from Home or My Bookings.' : 'A trained newborn nurse at your home, day or night.'}</p>
-      </div>
-      <${NursePackageList} key=${choice} withExpert=${choice === 'nurse-expert'} from="/book" />
-    </section>`}
+    ${nurse && html`<${NursePackageList} key=${choice} withExpert=${choice === 'nurse-expert'} from=${`/book/care/${choice}`} />`}
+    </div>
   </div>`;
 }
 
@@ -120,14 +130,14 @@ function PregnancyPackageCard({ pkg, onPick, later }) {
     : html`<button class="card selectable stack-sm pkg-card" onClick=${onPick}>${body}</button>`;
 }
 
-// Book Expert tab: every care expert as a photo circle (name + speciality). Tap one to see the profile and book.
+// Book Care > Expert Consultation (and Home's Book an Expert): every care expert as a photo circle. Tap one to see the profile and book.
 export function BookExpert() {
-  return html`<div class="page" style="padding-top:20px">
-    <div class="page-intro">
-      <h1 class="page-title">Book an Expert</h1>
-      <p class="sub">Tap an expert to see their profile and book a session.</p>
+  return html`<div>
+    <${TopBar} title="Book an Expert" back="/book" />
+    <div class="page">
+      <p class="sub" style="margin:0">Tap an expert to see their profile and book a session.</p>
+      <${OurExperts} />
     </div>
-    <${OurExperts} />
   </div>`;
 }
 
@@ -210,7 +220,6 @@ export function ExpertList({ serviceId }) {
         <span class="small">${p.designation}</span>
         <span class="small muted">${p.qualification} · ${p.experience} yrs experience</span>
         <span class="small muted">${p.languages.join(', ')}</span>
-        <${SampleTag} person=${p} />
       </div>
     </div>
     <dl class="kv">

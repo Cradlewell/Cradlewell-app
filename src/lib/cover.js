@@ -8,6 +8,21 @@ import { getPerson, nurses } from './catalog.js';
 import { checkNurse } from './nursing.js';
 import { fmtDate, fmtDateRuns, fmtTimeRange, datesBetween } from './dates.js';
 
+// The nurse a home visit's nurse is standing in for, or null when she is the family's own nurse: a replacement nurse,
+// or the nurse first booked for that visit coming back. A day assigned as a backup (absence) shows her as the backup.
+// s: a home session.
+export function backupFor(db, s) {
+  if (!s?.coverFor) return null;
+  const shift = (db.nurseShifts ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
+  if (!shift) return s.coverFor;
+  return coveringFor(shift) ? s.coverFor : null;
+}
+
+// The one rule for "this shift's nurse is a backup": the nurse she stands in for, or null. A backup only on a day assigned
+// as cover for someone else (absence): not the family's first nurse coming back, and not a replacement (she is their
+// nurse now). shift: { nurseId, originalNurseId, coverReason } (a nurse_shifts row in the app's shape).
+export const coveringFor = (shift) => (shift?.originalNurseId && shift.originalNurseId !== shift.nurseId && shift.coverReason !== 'replacement' ? shift.originalNurseId : null);
+
 const onLeave = (leaves, nurseId, date) => leaves.find((l) => l.nurseId === nurseId && date >= l.from && date <= l.to);
 
 // Shifts from `today` on whose nurse is absent or on leave, grouped per booking and nurse.
@@ -85,8 +100,16 @@ export function assignCover(db, { bookingIds, dates, fromNurseId, toNurseId, rea
   let next = {
     ...db,
     nurseShifts: db.nurseShifts.map((s) => (inScope(s) && s.nurseId === fromNurseId
-      ? { ...s, nurseId: toNurseId, originalNurseId: s.originalNurseId ?? fromNurseId, coverReason: reason } : s)),
-    sessions: db.sessions.map((s) => (s.mode === 'home' && inScope(s) && s.proId === fromNurseId ? { ...s, proId: toNurseId, coverFor: fromNurseId } : s)),
+      ? ((s.originalNurseId ?? fromNurseId) === toNurseId ? { ...s, nurseId: toNurseId, originalNurseId: undefined, coverReason: undefined }
+        : { ...s, nurseId: toNurseId, originalNurseId: s.originalNurseId ?? fromNurseId, coverReason: reason }) : s)),
+    // The family sees a backup only while someone stands in for their own nurse: not when their first nurse for that
+    // visit comes back, and not for a replacement (she becomes their nurse).
+    sessions: db.sessions.map((s) => {
+      if (!(s.mode === 'home' && inScope(s) && s.proId === fromNurseId)) return s;
+      const first = db.nurseShifts.find((x) => x.bookingId === s.bookingId && x.date === s.date)?.originalNurseId ?? fromNurseId;
+      const { coverFor: _c, ...rest } = s;
+      return first === toNurseId || reason === 'replacement' ? { ...rest, proId: toNurseId } : { ...s, proId: toNurseId, coverFor: fromNurseId };
+    }),
     careTeam: db.careTeam.includes(toNurseId) ? db.careTeam : [...db.careTeam, toNurseId],
     counter: db.counter + 1,
   };

@@ -1,7 +1,6 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, SampleTag, Steps, LocateButton } from '../components.js';
-import { EXTEND_STEPS } from './nursing-care.js';
+import { Avatar, TopBar, LocateButton } from '../components.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, nurseLimitMessage } from '../../lib/bookings.js';
@@ -61,7 +60,7 @@ export function NursingPackages() {
 // Day / Night buttons and that shift's nurse packages. Used on the Book a Nurse screen and in Book Care.
 // from: where Back on the dates screen returns to.
 export function NursePackageList({ withExpert, from = '/book/nursing' }) {
-  const { db, now, draft, setDraft } = useStore();
+  const { now, draft, setDraft } = useStore();
   const current = draft.nursing?.packageId;
   // Day or night: each shift has its own packages.
   const [shift, setShift] = useState(draft.nursing?.shiftType === 'night' ? 'night' : 'day');
@@ -249,7 +248,7 @@ export function NurseList() {
     <div class="row top">
       <${Avatar} person=${nurse} size=${64} />
       <div class="grow stack-sm" style="gap:2px">
-        <span class="strong">${nurse.name}${mine ? html` <span class="chip lav">Current nurse</span>` : ''}</span>
+        <span class="strong">${nurse.name}</span>
         ${meta(nurse)}
         ${mine && html`<span class="small muted">${nurse.languages.join(', ')}</span>`}
       </div>
@@ -261,7 +260,6 @@ export function NurseList() {
   return html`<div>
     <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} back=${datesPage} />
     <div class="page">
-      ${ext && html`<${Steps} steps=${EXTEND_STEPS} current=${1} />`}
       <div class="stage-card">
         <span class="strong">${pkg.name}</span>
         <span><${Icon} name="calendar" size=${16} />${fmtRange(n.start, n.end)}</span>
@@ -272,17 +270,25 @@ export function NurseList() {
       ${prefBusy && html`<div class="section-title">Your current nurse</div>${busyCard(prefBusy, true)}`}
       ${shown.length > 0 && html`<div class="section-title" style=${prefBusy ? 'margin-top:8px' : ''}>${choice === 'same' && current ? 'Your nurse is available' : prefBusy ? `Other available nurses (${shown.length})` : `Available nurses (${shown.length})`}</div>`}
       ${shown.length === 0 && !full && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
-      ${shown.map(({ nurse }) => html`<article class="card stack">
-        <div class="row top">
-          <${Avatar} person=${nurse} size=${64} />
-          <div class="grow stack-sm" style="gap:2px">
-            <span class="strong">${nurse.name}${nurse.id === pref ? html` <span class="chip lav">${ext ? 'Current nurse' : 'Your pick'}</span>` : ''}</span>
-            ${meta(nurse)}
-            <span class="small muted">${nurse.languages.join(', ')}</span>
-            <${SampleTag} person=${nurse} />
+      ${shown.map(({ nurse }) => html`<article class="card nurse-card">
+        <div class="nc-head">
+          <${Avatar} person=${nurse} size=${60} />
+          <div class="grow">
+            <div class="nc-name">${nurse.name}</div>
+            <div class="nc-tags">
+              ${nurse.verified && html`<span class="chip lav"><${Icon} name="badge-check" size=${14} /> Verified</span>`}
+              ${nurse.id === pref && !ext && html`<span class="chip lav">Your pick</span>`}
+            </div>
           </div>
         </div>
-        <button class="btn primary block" onClick=${() => select(nurse)}>Select Nurse</button>
+        <ul class="nc-facts">
+          <li><${Icon} name="graduation-cap" size=${16} />${nurse.qualification}</li>
+          <li><${Icon} name="award" size=${16} />${nurse.experience} years of experience</li>
+          ${nurse.languages?.length > 0 && html`<li><${Icon} name="languages" size=${16} />${nurse.languages.join(', ')}</li>`}
+        </ul>
+        <div class="nc-actions">
+          <button class="btn primary block" onClick=${() => select(nurse)}>Select nurse</button>
+        </div>
       </article>`)}
 
       ${busy.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${busy.length})</div>`}

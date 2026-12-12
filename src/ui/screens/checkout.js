@@ -1,7 +1,6 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, StatusChip, SampleTag, Steps, LocateButton } from '../components.js';
-import { EXTEND_STEPS } from './nursing-care.js';
+import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
 import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle } from '../../lib/catalog.js';
 import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID, nursingDatesError } from '../../lib/bookings.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
@@ -86,7 +85,7 @@ export function Review() {
   const needAddress = !isNursing && price.total > 0 && !db.addresses.length;
   const addrOk = addr.line1.trim() && addr.line2.trim() && addr.area.trim() && /^\d{6}$/.test(addr.pincode.trim());
   const saveAddress = () => { if (addrOk) setDb((d) => ({ ...d, addresses: [...d.addresses, { id: `A-${Date.now()}`, city: 'Bengaluru', ...addr }] })); };
-  const blocked = (isNursing && (expired || !!datesError || checks.some((c) => !c.ok))) || needAddress;
+  const blocked = (isNursing && (!!datesError || checks.some((c) => !c.ok))) || needAddress;
   const back = () => { if (isNursing) { releaseHold(); navigate('/book/nursing/nurses'); } else history.back(); };
 
   const submit = (outcome) => {
@@ -105,20 +104,15 @@ export function Review() {
   return html`<div>
     <${TopBar} title=${amount > 0 ? 'Review & pay' : 'Review & confirm'} onBack=${back} />
     <div class="page">
-      ${draft.extendsBookingId && html`<${Steps} steps=${EXTEND_STEPS} current=${2} />`}
       ${isPackage ? summary : html`<div class="card stack">
         <div class="row">
           <${Avatar} person=${pro} size=${56} />
-          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isNursing ? 'Newborn Nurse' : pro.designation}</div><${SampleTag} person=${pro} /></div>
+          <div class="grow"><div class="strong">${pro.name}</div><div class="small muted">${isNursing ? 'Newborn Nurse' : pro.designation}</div></div>
         </div>
         ${summary}
       </div>`}
       ${isPackage && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>After payment, choose a date and time for each consultation from Home or My Bookings.</span></div>`}
 
-      ${isNursing && !expired && html`<div class="alert warn small"><${Icon} name="hourglass" size=${18} />
-        <span>${pro.name} is held for you for <strong>${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}</strong>. Complete payment to confirm.</span></div>`}
-      ${isNursing && expired && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} />
-        <span>The hold on ${pro.name} has ended. <button class="link-btn" style="padding:0;min-height:0" onClick=${() => navigate('/book/nursing/nurses')}>Select the nurse again</button></span></div>`}
       ${datesError && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} />
         <span>${datesError} <button class="link-btn" style="padding:0;min-height:0" onClick=${() => { releaseHold(); navigate('/book/nursing/dates'); }}>Change the dates</button></span></div>`}
       ${isNursing && checks.some((c) => !c.ok) && html`<div class="card stack-sm"><div class="strong small">Availability checks</div>
@@ -153,17 +147,18 @@ export function Review() {
         <div class="row between"><span class="strong">Total payable</span><span class="price">${rupees(price.total)}</span></div>
       </div>`}
 
-      ${price.total > 0 && html`<div class="alert info small"><${Icon} name="lock" size=${18} /><span>Secure payment by Razorpay: UPI, cards, net banking or wallets. Your card and bank details go only to Razorpay.</span></div>`}
-
+      ${isNursing && !expired && html`<div class="alert warn small"><${Icon} name="hourglass" size=${18} />
+        <span>${pro.name} is held for you for <strong>${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}</strong>. Complete payment to confirm.</span></div>`}
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
-      <p class="tiny muted agree">By continuing, you agree to our <button class="link-inline" onClick=${() => navigate('/profile/terms')}>Terms & Conditions</button>, <button class="link-inline" onClick=${() => navigate('/profile/privacy')}>Privacy Policy</button> and <button class="link-inline" onClick=${() => navigate('/profile/refunds')}>Cancellation & Refund Policy</button>.</p>
-      <div class="sticky-cta stack-sm">
+      ${isNursing && expired && !busy ? html`<div class="sticky-cta">
+        <button class="btn primary block" onClick=${() => navigate('/book/nursing/nurses')}>Select nurse</button>
+      </div>` : html`<div class="sticky-cta stack-sm">
         <button class="btn primary block" disabled=${busy || blocked} onClick=${() => submit('success')}>
           ${busy ? html`<span class="spin"></span> Processing…` : price.total > 0 ? `Pay ${rupees(price.total)}${real ? '' : ' (simulated)'}` : 'Confirm free consultation'}
         </button>
         ${price.total > 0 && !real && html`<button class="link-btn tiny" style="align-self:center" disabled=${busy || blocked} onClick=${() => submit('fail')}>Test: simulate a failed payment</button>`}
-      </div>
+      </div>`}
     </div>
   </div>`;
 }

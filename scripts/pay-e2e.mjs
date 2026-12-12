@@ -1,10 +1,12 @@
 // Razorpay payments, against a TEST server that talks to a stand-in for Razorpay this script runs on port 5195
 // (never the real Razorpay, no money):
 //   RAZORPAY_KEY_ID=rzp_test_stub RAZORPAY_KEY_SECRET=stub_secret CRADLEWELL_RAZORPAY_TEST_URL=http://localhost:5195/v1 \
-//   CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+//   CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+// It also runs a stand-in for Cal.com on port 5197 that counts bookings.
 //   BASE=http://localhost:5198 node scripts/pay-e2e.mjs
 import { createServer } from 'node:http';
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 const BASE = (process.env.BASE || 'http://localhost:5198').replace(/\/$/, '');
 if (/:5173\b/.test(BASE)) { console.error('Run this against a test server, not the live one.'); process.exit(1); }
@@ -34,6 +36,17 @@ const stub = createServer(async (req, res) => {
   out(404, { error: { description: 'not found' } });
 });
 await new Promise((r) => stub.listen(5195, r));
+// --- the stand-in for Cal.com: counts bookings made on it ---
+let calBookings = 0;
+const calStub = createServer(async (req, res) => {
+  for await (const _ of req);
+  if (req.method === 'POST' && /\/bookings$/.test(req.url)) calBookings += 1;
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ status: 'success', data: { uid: `cal-${calBookings}`, start: '2026-12-21T04:30:00Z', end: '2026-12-21T05:15:00Z', status: 'accepted' } }));
+});
+await new Promise((r) => calStub.listen(5197, r));
+const ENV = readFileSync('.env.local', 'utf8');
+const ADMIN = { email: process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD=(.*)$/m)?.[1] };
 // Razorpay takes a payment for an order (as Checkout would) and answers what Checkout gives the app.
 const payFor = (orderId, { amount, status = 'captured', method = 'upi' } = {}) => {
   const id = `pay_T${++n}`;
@@ -157,10 +170,32 @@ try {
   const ba = (await stateOf(A)).bookings.find((b) => b.id === b1.id)?.billingAddress;
   check('10 The invoice keeps the name and service from when it was paid', ba?.name === 'Asha Pay' && !!ba.title && ba.line1 === 'Flat 1', JSON.stringify(ba));
 
+  // An expert with a Cal.com calendar: a pay request without a payment is refused before Cal.com is asked.
+  const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ADMIN) });
+  const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
+  const admin = (path, init = {}) => fetch(`${BASE}${path}`, { ...init, headers: { 'Content-Type': 'application/json', cookie } }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
+  const pro = (await admin('/api/admin/pros')).data.pros.find((x) => x.id === 'CW-E-002');
+  const putCal = async (calUrl) => admin('/api/admin/pros/CW-E-002', { method: 'PUT', body: JSON.stringify({ ...pro, key: (await admin('/api/admin/pros')).data.pros.find((x) => x.id === 'CW-E-002').key,
+    phone: pro.phone || '9845012346', email: pro.email || 'meera@example.net', workDays: pro.schedule.workDays, slots: pro.schedule.slots, calUrl }) });
+  const set = await putCal('https://cal.com/meera-test/45min');
+  const before = calBookings;
+  const unpaid = await pay(A, consult({ payKey: `K-cal-${tag}`, time: '16:30' }));
+  check('11 Cal.com expert: a booking without payment is refused and nothing is booked on Cal.com', set.status === 200 && unpaid.status === 409 && /complete the payment/.test(unpaid.data.error) && calBookings === before,
+    `${set.status} ${unpaid.status} ${JSON.stringify(unpaid.data)} cal=${calBookings - before}`);
+  await putCal(pro.calUrl);
+
+  // Deleting a family keeps its tax invoices (payments) for the records.
+  const invoicesOf = async (f) => (await admin('/api/admin/payments')).data.filter((x) => (x.customer === f.name || x.customer === f.customerId) && x.invoiceNo);
+  const had = await invoicesOf(B);
+  const gone = await admin(`/api/admin/customers/${B.customerId}`, { method: 'DELETE' });
+  const kept = await invoicesOf(B);
+  check('12 Deleting a family account keeps its invoices', gone.status === 200 && had.length > 0 && kept.length === had.length && kept.every((x) => had.some((y) => y.invoiceNo === x.invoiceNo)),
+    `${gone.status} had=${had.length} kept=${kept.length}`);
+
 } catch (e) {
   check('(stopped early)', false, e.stack.split('\n').slice(0, 2).join(' '));
 } finally {
-  stub.close();
+  stub.close(); calStub.close();
 }
 
 console.log(results.join('\n'));
