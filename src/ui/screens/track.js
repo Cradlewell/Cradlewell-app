@@ -21,7 +21,6 @@ export function canTrack(db, s, now) {
   const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
   return !!v && s.status !== 'cancelled' && trackOpen(s, v.checkedInAt ?? v.arrivedAt, now); // ends when she checks in or reaches the home
 }
-export const trackPath = (s) => `/track/${encodeURIComponent(s.id)}`;
 
 const ago = (sec) => (sec < 45 ? 'just now' : sec < 90 ? '1 min ago' : sec < 3600 ? `${Math.round(sec / 60)} min ago` : 'over an hour ago');
 

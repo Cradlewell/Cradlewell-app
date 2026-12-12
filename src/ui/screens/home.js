@@ -6,7 +6,6 @@ import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
-import { canTrack, trackPath } from './track.js';
 import { backupFor } from '../../lib/cover.js';
 
 // Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
@@ -110,8 +109,7 @@ function NurseVisits({ db, now }) {
         </button>`;
       })}
     </div>
-    ${visits.filter((s) => canTrack(db, s, now)).map((s) => html`<button class="btn primary block" key=${`track-${s.id}`} onClick=${() => navigate(trackPath(s))}>
-      <${Icon} name="navigation" size=${18} />Track ${getPerson(s.proId)?.name ?? 'your nurse'}</button>`)}` : html`<button class="card visit empty-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
+    ` : html`<button class="card visit empty-visit" onClick=${() => navigate(`/visit/${next.id}`)}>
       <span class="ic"><${Icon} name="calendar-clock" size=${30} stroke=${1.75} /></span>
       <span class="grow stack-sm" style="gap:4px">
         <span class="nv-title nv-date">${fmtDate(next.date, 'weekdayShort')}, ${fmtDate(next.date, 'short')} · <span class="nowrap">${fmtTimeRange(next.start, next.end)}</span></span>
