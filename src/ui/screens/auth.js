@@ -20,14 +20,14 @@ export const emailOk = (v) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.trim());
 const Label = ({ text }) => html`<span>${text}<b class="req" aria-hidden="true"> *</b></span>`;
 const FieldErr = ({ msg }) => msg && html`<span class="auth-hint bad" role="alert"><${Icon} name="circle-x" size=${14} />${msg}</span>`;
 
-export function Field({ label, icon, prefix, hint, error, children }) {
+function Field({ label, icon, prefix, hint, error, children }) {
   return html`<label class="auth-f"><${Label} text=${label} />
     <div class=${`auth-in${error ? ' bad' : ''}`}>${prefix ? html`<span class="cc">${prefix}</span>` : html`<${Icon} name=${icon} size=${18} />`}${children}</div>
     ${error ? html`<${FieldErr} msg=${error} />` : hint}</label>`;
 }
 
 const Terms = () => html`<p class="auth-small">By continuing you agree to our <b>Terms</b> and <b>Privacy Policy</b>.</p>`;
-export const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
+const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
 
 // "Continue with Google": the browser goes to Google and comes back. In the phone app, the app opens Google in
 // the phone's sign-in browser and brings the answer straight back here (see mobile/App.js, type 'google').
@@ -51,7 +51,7 @@ const fieldOf = (msg) => (/mobile number already|10-digit mobile/.test(msg) ? 'm
   : /full name/.test(msg) ? 'name' : null);
 
 // fn returns nothing (done), [field, message] or a message for the whole form.
-export function useSubmit(fn) {
+function useSubmit(fn) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState({});
   const run = async (e) => {
@@ -173,7 +173,7 @@ function GoogleFinish({ ticket }) {
 }
 
 // "We sent a 6-digit code by SMS": type it, or ask for a new one after 30 seconds.
-export function CodeStep({ mobile, title, button, onVerify, onResend, onBack, backLabel }) {
+function CodeStep({ mobile, title, button, onVerify, onResend, onBack, backLabel }) {
   const { toast } = useStore();
   const [code, setCode] = useState('');
   const [wait, setWait] = useState(30);

@@ -56,10 +56,43 @@ const SCHEMA = [
     cal_url VARCHAR(255) NULL COMMENT 'Cal.com booking link (later: real availability sync)',
     mode VARCHAR(60) NULL, services JSON NULL, work_days JSON NULL, slots JSON NULL,
     skills JSON NULL, shift_types JSON NULL, weekly_off JSON NULL,
+    prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price',
     sort_order INT NOT NULL DEFAULT 0,
     sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  )`,
+  // Expert services added in the admin dashboard (the built-in ones are in src/data). Never deleted: past
+  // bookings keep their name; an inactive one cannot be booked.
+  `CREATE TABLE IF NOT EXISTS custom_services (
+    id VARCHAR(40) PRIMARY KEY,
+    name VARCHAR(60) NOT NULL,
+    short VARCHAR(30) NOT NULL,
+    about VARCHAR(300) NOT NULL DEFAULT '',
+    pregnancy JSON NULL COMMENT '[from month, to month] or null',
+    postpartum JSON NULL COMMENT 'baby age ids',
+    options JSON NOT NULL COMMENT '[{id, label, sessions, duration, price, frequencyDays?, validityDays?}]',
+    group_class JSON NULL COMMENT 'a group class at fixed weekly times: {days, start, end}; null for one-to-one',
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    removed TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'removed in the dashboard: no longer booked on its own (kept for past bookings and packages)',
+    sort_order INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  )`,
+  // Offers: money off expert services between two dates, shown as a Home banner in the app (see src/lib/offers.js).
+  `CREATE TABLE IF NOT EXISTS offers (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    title VARCHAR(80) NOT NULL DEFAULT '' COMMENT 'optional for an uploaded banner image', text VARCHAR(160) NOT NULL DEFAULT '',
+    services JSON NOT NULL COMMENT 'expert service ids',
+    kind VARCHAR(10) NOT NULL COMMENT 'percent or amount', value INT NOT NULL,
+    from_date DATE NOT NULL, to_date DATE NOT NULL,
+    first_only TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'only for families with no booking yet',
+    photo VARCHAR(80) NOT NULL DEFAULT 'care' COMMENT 'a banner photo name (assets/home/banners/<name>.jpg) or an uploaded assets/uploads/ path',
+    shift VARCHAR(5) NOT NULL DEFAULT 'any' COMMENT 'nurse packages: any, day or night',
+    image VARCHAR(80) NULL COMMENT 'a whole banner designed and uploaded in the dashboard (replaces headline and photo)',
+    ratio VARCHAR(5) NOT NULL DEFAULT '3:2' COMMENT 'shape of an uploaded banner image: 16:9, 3:2, 4:3 or 1:1',
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS leaves (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -248,6 +281,23 @@ async function open() {
   // the link for bookings, shifts and chat.
   const [[hasStaff]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'staff_id'`, [config.database]);
   if (!hasStaff.n) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse ID typed by the care team'");
+  // A service added in the dashboard may be a group class at fixed weekly times.
+  const [[hasGroup]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'custom_services' AND column_name = 'group_class'`, [config.database]);
+  if (!hasGroup.n) await p.query("ALTER TABLE custom_services ADD COLUMN group_class JSON NULL COMMENT 'a group class at fixed weekly times: {days, start, end}; null for one-to-one' AFTER options");
+  // A service removed in the dashboard (kept, so past bookings and packages still name it).
+  const [[hasRemoved]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'custom_services' AND column_name = 'removed'`, [config.database]);
+  if (!hasRemoved.n) await p.query("ALTER TABLE custom_services ADD COLUMN removed TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'removed in the dashboard: no longer booked on its own (kept for past bookings and packages)' AFTER active");
+  // Offer banners can use a photo uploaded in the dashboard (a longer path than the built-in names).
+  const [[offerPhoto]] = await p.query(`SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = 'photo'`, [config.database]);
+  if (offerPhoto && offerPhoto.n < 80) await p.query("ALTER TABLE offers MODIFY photo VARCHAR(80) NOT NULL DEFAULT 'care' COMMENT 'a banner photo name (assets/home/banners/<name>.jpg) or an uploaded assets/uploads/ path'");
+  // Offers for day or night nurse packages only, and banners designed as one image (marketing messages).
+  for (const [c, def] of [['shift', "VARCHAR(5) NOT NULL DEFAULT 'any'"], ['image', 'VARCHAR(80) NULL'], ['ratio', "VARCHAR(5) NOT NULL DEFAULT '3:2'"]]) {
+    const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = ?`, [config.database, c]);
+    if (!has.n) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
+  }
+  // An expert's own session prices, set in the dashboard (empty: the standard prices).
+  const [[hasPrices]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'prices'`, [config.database]);
+  if (!hasPrices.n) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
   // Chat messages that were edited (edited_ms) or deleted by the family (deleted_ms; the text becomes "This message was
   // deleted."), and the one pinned message of a chat (pinned_ms). The nurse app's server adds edited_ms and pinned_ms too.
   for (const c of ['edited_ms', 'pinned_ms', 'deleted_ms']) {
@@ -293,19 +343,19 @@ async function oneAccountPerContact(p) {
 // and paediatrician are removed (their names stay on old bookings) and the sample lactation consultant
 // takes over childbirth education. People added in the dashboard are not touched.
 async function retireSampleExperts(p) {
-  // Childbirth education is offered only inside packages, so the lactation consultant keeps her own title.
+  // The lactation consultant keeps her own title.
   const meera = professionals.find((x) => x.id === 'CW-E-002');
   await p.query(`UPDATE professionals SET designation = ?, about = ? WHERE id = 'CW-E-002' AND sample = 1 AND designation = 'Lactation Consultant & Childbirth Educator'`, [meera.designation, meera.about]);
-  // Once per database: labour preparation moves from the lactation consultant (Meera) to the yoga instructor (Neha).
-  // Sessions already booked keep their expert. Later changes in the dashboard are not undone.
-  const [[moved]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'labour-prep-yoga'`);
+  // Once per database: labour preparation goes back from the yoga instructor (Neha) to the lactation consultant
+  // (Meera), who also teaches childbirth education. Neha keeps only yoga. Sessions already booked keep their
+  // expert. Later changes in the dashboard are not undone.
+  const [[moved]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'labour-prep-lactation'`);
   if (!moved.n) {
-    await p.query(`UPDATE professionals SET services = JSON_REMOVE(services, JSON_UNQUOTE(JSON_SEARCH(services, 'one', 'labour-prep'))), specialisations = JSON_REMOVE(specialisations, JSON_UNQUOTE(JSON_SEARCH(specialisations, 'one', 'Labour preparation')))
-      WHERE id = 'CW-E-002' AND JSON_CONTAINS(services, '"labour-prep"') AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NOT NULL`);
-    await p.query(`UPDATE professionals SET services = JSON_REMOVE(services, JSON_UNQUOTE(JSON_SEARCH(services, 'one', 'labour-prep'))) WHERE id = 'CW-E-002' AND JSON_CONTAINS(services, '"labour-prep"')`);
-    await p.query(`UPDATE professionals SET services = JSON_ARRAY_APPEND(services, '$', 'labour-prep') WHERE id = 'CW-E-004' AND NOT JSON_CONTAINS(services, '"labour-prep"')`);
-    await p.query(`UPDATE professionals SET specialisations = JSON_ARRAY_INSERT(specialisations, '$[2]', 'Labour preparation') WHERE id = 'CW-E-004' AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NULL`);
-    await p.query(`INSERT INTO meta (k, v) VALUES ('labour-prep-yoga', 1)`);
+    await p.query(`UPDATE professionals SET services = JSON_REMOVE(services, JSON_UNQUOTE(JSON_SEARCH(services, 'one', 'labour-prep'))) WHERE id = 'CW-E-004' AND JSON_CONTAINS(services, '"labour-prep"')`);
+    await p.query(`UPDATE professionals SET specialisations = JSON_REMOVE(specialisations, JSON_UNQUOTE(JSON_SEARCH(specialisations, 'one', 'Labour preparation'))) WHERE id = 'CW-E-004' AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NOT NULL`);
+    await p.query(`UPDATE professionals SET services = JSON_ARRAY_APPEND(services, '$', 'labour-prep') WHERE id = 'CW-E-002' AND NOT JSON_CONTAINS(services, '"labour-prep"')`);
+    await p.query(`UPDATE professionals SET specialisations = JSON_ARRAY_APPEND(specialisations, '$', 'Labour preparation') WHERE id = 'CW-E-002' AND JSON_SEARCH(specialisations, 'one', 'Labour preparation') IS NULL`);
+    await p.query(`INSERT INTO meta (k, v) VALUES ('labour-prep-lactation', 1)`);
     await bumpVersion(p);
   }
   const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'team-5-experts'`);
@@ -356,6 +406,7 @@ export function proToRow(p, i = 0) {
     services: nurse ? null : J(p.services), work_days: nurse ? null : J(p.schedule?.workDays), slots: nurse ? null : J(p.schedule?.slots),
     skills: nurse ? J(p.skills ?? ['newborn-nursing']) : null, shift_types: nurse ? J(p.shiftTypes) : null,
     weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null, staff_id: nurse ? (p.staffId || null) : null,
+    prices: nurse ? null : JSON.stringify(p.prices ?? {}),
     sort_order: p.sortOrder ?? i,
     sample: p.sample ? 1 : 0,
   };
@@ -372,7 +423,7 @@ export function rowToPro(r, leaves = []) {
     return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };
   }
   return {
-    ...base, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots },
+    ...base, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots }, prices: r.prices ?? {},
     leave: leaves.filter((l) => l.pro_id === r.id).map((l) => ({ from: l.from_date, to: l.to_date, reason: l.reason })),
   };
 }

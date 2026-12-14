@@ -5,7 +5,7 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, yogaToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { useCalSlots, calDayStatus } from '../cal.js';
@@ -159,7 +159,6 @@ function AppointmentCard({ session, note }) {
 function PackageCard({ booking }) {
   const { db } = useStore();
   const pr = packageProgress(db, booking);
-  const coordinator = getPerson(booking.proId);
   return html`<article class="care-panel pkg-booking">
     <div class="row between">
       <span class="cp-eyebrow">Pregnancy care package</span>
@@ -176,10 +175,6 @@ function PackageCard({ booking }) {
         <span class="grow">${sv?.name ?? i.serviceId}</span><span class="muted">${Math.min(i.scheduled, i.sessions)} of ${i.sessions}</span>
       </li>`; })}
     </ul>
-    ${pr.items.some((i) => isYoga(i.serviceId) && i.scheduled < i.sessions) && html`<div class="cp-foot small" style="justify-content:flex-start;gap:10px">
-      <${Avatar} person=${coordinator} size=${32} />
-      <span class="grow muted">${coordinator?.name ?? 'Your care coordinator'} will call you to arrange your yoga classes.</span>
-    </div>`}
   </article>`;
 }
 
@@ -192,8 +187,8 @@ const usualExpert = (db, booking, serviceId) => {
 };
 
 // "Schedule your consultation" cards: one per included service the customer still has to book (Home and My Bookings).
-// Everything the family still has to schedule: included consultations, then yoga classes (choose a time or swap).
-export const toPlan = (db, now) => [...sessionsToSchedule(db, now), ...yogaToPlan(db, now)];
+// Everything the family still has to schedule: included consultations, then group classes (choose the first class; postnatal yoga can be swapped).
+export const toPlan = (db, now) => [...sessionsToSchedule(db, now), ...classesToPlan(db, now)];
 
 export function ScheduleCards({ items, title = 'Schedule your consultations' }) {
   const { db } = useStore();
@@ -201,14 +196,15 @@ export function ScheduleCards({ items, title = 'Schedule your consultations' }) 
   return html`<section class="stack-sm schedule-cards">
     <h2 class="section-title">${title}</h2>
     <div class="card-grid">${items.map((i) => {
-      if (i.yoga) return html`<button class="card sched-card" onClick=${() => navigate(`/yoga/${i.booking.id}`)} aria-label="Plan your yoga classes">
-        <${Avatar} person=${yogaTeacher()} size=${40} />
+      if (i.cls) { const post = i.serviceId === 'postnatal-yoga', cname = post ? 'Yoga classes' : `${getService(i.serviceId)?.name ?? 'Group'} classes`;
+        return html`<button class="card sched-card" onClick=${() => navigate(post && !i.booking.extendsBookingId ? `/yoga/${i.booking.id}` : `/class/${i.booking.id}/${i.serviceId}`)} aria-label=${`Plan your ${cname.toLowerCase()}`}>
+        <${Avatar} person=${yogaTeacher(i.serviceId)} size=${40} />
         <span class="grow stack-sm" style="gap:1px">
-          <span class="strong">Yoga classes</span>
-          <span class="small muted">${i.left} class${i.left === 1 ? '' : 'es'} · choose a time or swap</span>
+          <span class="strong">${cname}</span>
+          <span class="small muted">${i.left} class${i.left === 1 ? '' : 'es'} · ${post ? 'choose a time or swap' : 'choose your first class'}</span>
         </span>
         <span class="sched-go">Schedule</span>
-      </button>`;
+      </button>`; }
       const pro = usualExpert(db, i.booking, i.serviceId);
       const name = itemName(i);
       return html`<button class="card sched-card" onClick=${() => navigate(`/schedule/${i.booking.id}/${i.serviceId}`)} aria-label=${`Schedule your ${name}`}>
@@ -238,9 +234,9 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
   const [time, setTime] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const top = html`<${TopBar} title="Schedule session" back="/bookings" />`;
+  const top = html`<${TopBar} title="Schedule session" />`;
   if (!booking || !item || !service) return html`<div>${top}<div class="page"><${Empty} title="Nothing to schedule." /></div></div>`;
-  if (!bookedBySelf(item)) return html`<div>${top}<div class="page"><${Empty} title="Yoga classes are arranged by our care team." body="We will call you with the class times." /></div></div>`;
+  if (!bookedBySelf(item)) return html`<div>${top}<div class="page"><${Empty} title="These are group classes." body="Choose your first class from My Bookings; the others follow at the same time." /></div></div>`;
   if (item.scheduled >= item.sessions) return html`<div>${top}<div class="page"><${Empty} title=${`All ${service.name} sessions are scheduled.`} /></div></div>`;
   const waiting = waitingOn(db, booking, serviceId, now);
   if (waiting) return html`<div>${top}<div class="page"><${Empty} title=${`Your next ${itemName(item)} opens after your session on ${fmtDate(waiting.date)}.`} body="Sessions in your package are booked one at a time." /></div></div>`;
@@ -302,7 +298,7 @@ export function Reschedule({ id }) {
   const s = db.sessions.find((x) => x.id === id);
   // Booked on Cal.com: show the expert's real free times and move the booking there too.
   const cal = useCalSlots(s?.calUid ? getPerson(s.proId) : null, now.date);
-  if (!s) return html`<div><${TopBar} title="Reschedule" back="/bookings" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
+  if (!s) return html`<div><${TopBar} title="Reschedule" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
   const pro = getPerson(s.proId);
   const duration = toMin(s.end) - toMin(s.start);
   const lastDay = db.bookings.find((b) => b.id === s.bookingId)?.validUntil; // a package session cannot move past the package's end
@@ -323,7 +319,7 @@ export function Reschedule({ id }) {
   };
 
   return html`<div>
-    <${TopBar} title="Reschedule" back=${`/appointment/${s.id}`} />
+    <${TopBar} title="Reschedule" />
     <div class="page">
       <div class="card stack-sm">
         <${ProLine} person=${pro} sub=${`${s.title} · ${duration} min`} />

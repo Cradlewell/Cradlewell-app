@@ -1,13 +1,14 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine } from '../components.js';
+import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine, OfferPrice } from '../components.js';
 import {
-  stageLabel, eligibleServices, getService, rules, pregnancyPackages, laterPregnancyPackages, includeText, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly,
+  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
-import { expertCtx } from '../../lib/bookings.js';
-import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays } from '../../lib/dates.js';
+import { expertCtx, classDates } from '../../lib/bookings.js';
+
+import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays, toMin } from '../../lib/dates.js';
 import { EXPERT_AVAILABILITY_WINDOW_DAYS } from '../../config.js';
 import { useStartConsult } from './pro.js';
 import { useCalSlots, calDayStatus } from '../cal.js';
@@ -58,22 +59,17 @@ export function BookChoice({ choice }) {
 
   const free = stage && eligibleServices(stage).find((s) => s.id === 'free-consult');
   const pkgs = stage ? pregnancyPackages(stage.month) : [];
-  const laterPkgs = stage ? laterPregnancyPackages(stage.month).slice(0, 1) : [];
   // Picking a pregnancy package goes to review and pay.
-  const pickPackage = (pkg) => { setDraft({ stage, kind: 'package', packageId: pkg.id }); navigate('/book/review'); };
+  const pickPackage = (pkg, picks) => { setDraft({ stage, kind: 'package', packageId: pkg.id, picks }); navigate('/book/review'); };
   const openFree = () => { setDraft({ stage }); navigate('/book/service/free-consult'); };
   const nurse = choice === 'nurse' || choice === 'nurse-expert';
 
   if (!known) return null;
   const title = BOOK_CHOICES.find(([id]) => id === choice)[1];
-  const sub = choice === 'pregnancy' ? 'Care for you and your baby during pregnancy.'
-    : choice === 'nurse-expert' ? 'A trained newborn nurse at your home, plus online expert sessions. After booking, choose a date and time for each expert session from Home or My Bookings.'
-    : 'A trained newborn nurse at your home, day or night.';
 
   return html`<div>
-    <${TopBar} title=${title} back="/book" />
+    <${TopBar} title=${title} />
     <div class="page">
-    <p class="sub" style="margin:0">${sub}</p>
 
     ${stage && html`<section class="stack-sm">
       <div class="q">Which month of pregnancy are you in?</div>
@@ -84,22 +80,15 @@ export function BookChoice({ choice }) {
     </section>`}
 
     ${stage && html`<section class="stack">
-      <div class="section-head">
-        <span class="section-title">Care packages for month ${stage.month}</span>
-        <span class="chip lav">${stageLabel(stage).split(' — ')[1]}</span>
-      </div>
       <div class="card-grid">
-        ${pkgs.map((pkg) => html`<${PregnancyPackageCard} pkg=${pkg} onPick=${() => pickPackage(pkg)} />`)}
+        ${pkgs.map((pkg) => html`<${PregnancyPackageCard} key=${pkg.id} pkg=${pkg} onPick=${(picks) => pickPackage(pkg, picks)} />`)}
         ${pkgs.length === 0 && html`<p class="muted small">No packages for this month yet. Book a free consultation below and we'll help you plan.</p>`}
       </div>
-      ${laterPkgs.length > 0 && html`<div class="section-title" style="margin-top:4px">Later in your pregnancy</div>
-      <div class="card-grid">${laterPkgs.map((pkg) => html`<${PregnancyPackageCard} pkg=${pkg} later />`)}</div>`}
       ${free && html`<button class="card lav selectable row" onClick=${openFree}>
         <span class="ic" style="color:var(--primary)"><${Icon} name="message-circle-heart" size=${26} /></span>
         <span class="grow"><span class="strong">Not sure where to start?</span><br/><span class="small">Free care consultation with your care coordinator.</span></span>
         <${Icon} name="chevron-right" />
       </button>`}
-      <p class="tiny muted">Packages follow Cradlewell's catalogue for your month. Each professional also checks suitability before care begins.</p>
     </section>`}
 
     ${nurse && html`<${NursePackageList} key=${choice} withExpert=${choice === 'nurse-expert'} from=${`/book/care/${choice}`} />`}
@@ -108,32 +97,43 @@ export function BookChoice({ choice }) {
 }
 
 // Pregnancy care: one combination package (several services, one price). Tap to review and pay.
-const monthsLabel = ([a, b]) => (a <= 3 && b >= 9 ? 'Any month' : a === b ? `Month ${a}` : `Months ${a}–${b}`);
-function PregnancyPackageCard({ pkg, onPick, later }) {
-  const total = pkg.includes.reduce((x, i) => x + i.sessions, 0);
-  const body = html`
-    <div class="row between top">
-      <span class="strong" style="font-size:17px">${pkg.name}</span>
-      ${!later && html`<span class="price">${rupees(pkg.price)}</span>`}
+// A month's pregnancy package: the services included that month. The family chooses how many sessions of each
+// (0 leaves a service out); the price is the total of what they chose.
+function PregnancyPackageCard({ pkg, onPick }) {
+  const { draft, setDraft } = useStore();
+  // The numbers the family chose before (kept per package in the draft), else the defaults.
+  const [picks, setPicksState] = useState(() => ({ ...Object.fromEntries(pkg.includes.map((i) => [i.serviceId, defaultPick(i)])), ...(draft.pregPicks?.[pkg.id] ?? {}) }));
+  const setPicks = (fn) => { const next = fn(picks); setPicksState(next); setDraft((d) => ({ pregPicks: { ...(d.pregPicks ?? {}), [pkg.id]: next } })); };
+  const sel = pregnancySelection(pkg, picks);
+  const name = (i) => getService(i.serviceId)?.name ?? i.serviceId;
+  // The package name sits above its card.
+  return html`<div class="stack-sm"><span class="section-title">${pkg.name}</span>
+  <div class="card stack-sm pkg-card">
+    <span class="small strong" style="text-align:center">Choose your sessions</span>
+    <div class="preg-rows">${pkg.includes.map((i) => {
+      const cur = picks[i.serviceId];
+      return html`<div class="preg-row">
+        <div class="row between"><span class="row" style="gap:8px"><${Icon} name=${getService(i.serviceId)?.icon ?? 'check'} size=${16} /><span class="small strong">${name(i)}</span></span>
+          <span class="small muted">${cur ? rupees(pregnancyPrice(i.serviceId, cur)) : 'Not included'}</span></div>
+        <div class="preg-opts" role="radiogroup" aria-label=${`Sessions of ${name(i)}`}>
+          ${pregnancyChoices(i).map((n) => html`<button role="radio" aria-checked=${cur === n} aria-label=${`${n} session${n === 1 ? '' : 's'}`}
+            class=${`preg-opt ${cur === n ? 'on' : ''}`} onClick=${() => setPicks((p) => ({ ...p, [i.serviceId]: n }))}>${n}</button>`)}
+        </div>
+      </div>`;
+    })}</div>
+    <div class="row between preg-total">
+      <div><div class="price">${sel.error ? '—' : html`<${OfferPrice} target="pregnancy-care" price=${sel.amount} />`}</div>
+        <div class="tiny muted">${sel.error ? sel.error : `${sel.sessions} online session${sel.sessions === 1 ? '' : 's'} · use within ${pkg.validityDays} days`}</div></div>
+      <button class="btn primary" disabled=${!!sel.error} onClick=${() => onPick(picks)}>Continue</button>
     </div>
-    ${pkg.about && html`<span class="small muted">${pkg.about}</span>`}
-    <ul class="pkg-includes">
-      ${pkg.includes.map((i) => { const sv = getService(i.serviceId); return html`<li><${Icon} name=${sv?.icon ?? 'check'} size=${16} />${includeText(i)}</li>`; })}
-    </ul>
-    <div class="row between tiny muted">
-      <span>${later ? `From month ${pkg.months[0]}` : `${total} online sessions · use within ${pkg.validityDays} days`}</span>
-      <span class="chip lav">${pkg.label ?? monthsLabel(pkg.months)}</span>
-    </div>
-    ${!later && pkg.demoOnly && html`<span class="demo-tag">Sample package · replace before launch</span>`}`;
-  return later
-    ? html`<div class="card stack-sm pkg-card later" aria-disabled="true">${body}</div>`
-    : html`<button class="card selectable stack-sm pkg-card" onClick=${onPick}>${body}</button>`;
+    ${pkg.demoOnly && html`<span class="demo-tag">Sample package · replace before launch</span>`}
+  </div></div>`;
 }
 
 // Book Care > Expert Consultation (and Home's Book an Expert): every care expert as a photo circle. Tap one to see the profile and book.
 export function BookExpert() {
   return html`<div>
-    <${TopBar} title="Book an Expert" back="/book" />
+    <${TopBar} title="Book an Expert" />
     <div class="page">
       <p class="sub" style="margin:0">Tap an expert to see their profile and book a session.</p>
       <${OurExperts} />
@@ -143,26 +143,26 @@ export function BookExpert() {
 
 // Services an expert offers for a care stage (from the catalogue rules), so new experts added in the dashboard sort themselves.
 // Package-only services (childbirth education) are not listed: the expert shows them only inside a package.
-const stageServices = (p, stage) => p.services.filter((id) => id !== 'free-consult' && rules[stage]?.[id] && !getService(id)?.packageOnly);
-const EXPERT_FILTERS = [['all', 'All', 'users'], ['pregnancy', 'Pregnancy', 'heart'], ['postpartum', 'Postpartum', 'baby']];
+const stageServices = (p, stage) => p.services.filter((id) => id !== 'free-consult' && rules[stage]?.[id]);
+const EXPERT_FILTERS = [['pregnancy', 'Pregnancy', 'heart'], ['postpartum', 'Postpartum', 'baby']];
 
 // Every active expert, including ones the care team adds in the dashboard. Tap to see the profile and book.
 function OurExperts() {
   const { draft, setDraft } = useStore();
-  const filter = draft.expertFilter ?? 'all';
+  const filter = EXPERT_FILTERS.some(([id]) => id === draft.expertFilter) ? draft.expertFilter : 'pregnancy'; // Pregnancy first
   const all = professionals.filter((p) => p.role === 'consultant' && p.active !== false);
-  const experts = filter === 'all' ? all : all.filter((p) => stageServices(p, filter).length);
+  const experts = all.filter((p) => stageServices(p, filter).length);
   if (!all.length) return null;
   return html`<section class="stack-sm">
     <div class="type-toggle expert-filter" role="radiogroup" aria-label="Show experts for">
       ${EXPERT_FILTERS.map(([id, label, icon]) => html`<button role="radio" aria-checked=${filter === id} class=${filter === id ? 'active' : ''} onClick=${() => setDraft({ expertFilter: id })}>
         <${Icon} name=${icon} size=${18} />${label}</button>`)}
     </div>
-    <h2 class="section-title">${filter === 'pregnancy' ? 'Experts for pregnancy' : filter === 'postpartum' ? 'Experts after birth' : 'Our care experts'}</h2>
+    <h2 class="section-title">${filter === 'pregnancy' ? 'Experts for pregnancy' : 'Experts after birth'}</h2>
     <div class="grid3 experts-grid">
       ${experts.map((p) => {
         // With a stage chosen, show what the expert offers for that stage.
-        const d = filter === 'all' ? p.designation : stageServices(p, filter).map((id) => getService(id)?.name.replace(/ (Consultation|Guidance)$/, '')).join(', ');
+        const d = stageServices(p, filter).map((id) => getService(id)?.name.replace(/ (Consultation|Guidance)$/, '')).join(', ');
         return html`<button class="team-item" onClick=${() => navigate(`/pro/${p.id}`)} aria-label=${`${p.name}, ${p.designation}: view profile`}>
           <${Avatar} person=${p} size=${72} />
           <span class="n">${p.name}</span>
@@ -182,7 +182,7 @@ export function ServiceRouter({ id }) {
   useEffect(() => {
     const s = getService(id);
     const stage = draft.stage ?? db.customer.careStage;
-    if (!s || s.packageOnly) return replace('/book');
+    if (!s || s.removed) return replace('/book'); // removed in the dashboard: not booked on its own
     if (s.kind === 'nursing') {
       if (stage && isEnquiryOnly(id, stage)) { setDraft({ kind: 'enquiry', serviceId: id }); return replace('/book/enquiry'); }
       setDraft({ kind: 'nursing', serviceId: id });
@@ -205,9 +205,11 @@ export function ExpertList({ serviceId }) {
   const service = getService(serviceId);
   const options = consultOptions(serviceId);
   const duration = Math.min(...options.map((o) => o.duration));
-  const fromPrice = Math.min(...options.map((o) => o.price));
+  const fee = (p) => html`<${OfferPrice} target=${serviceId} price=${Math.min(...consultOptions(serviceId, p).map((o) => o.price))} from />`;
   const ctx = expertCtx(db, now);
-  const rows = expertsForService(serviceId).map((p) => ({ p, next: nextAvailableSlot(p, duration, ctx) }));
+  const cls = groupClass(serviceId); // a group class: the next class, not the next free time
+  const nextClass = (p) => { const d = classDates(db, now, cls, p, 1, addDays(now.date, 60), service.name).dates[0]; return d && { date: d, time: cls.start }; };
+  const rows = expertsForService(serviceId).map((p) => ({ p, next: cls ? nextClass(p) : nextAvailableSlot(p, duration, ctx) }));
   const soon = (r) => r.next && diffDays(now.date, r.next.date) < EXPERT_AVAILABILITY_WINDOW_DAYS;
   const available = rows.filter(soon).sort((a, b) => (a.next.date + a.next.time).localeCompare(b.next.date + b.next.time));
   const later = rows.filter((r) => !soon(r));
@@ -223,9 +225,10 @@ export function ExpertList({ serviceId }) {
       </div>
     </div>
     <dl class="kv">
-      <dt>Fee</dt><dd>${fromPrice === 0 ? 'Free' : `From ${rupees(fromPrice)}`}</dd>
-      <dt>Duration</dt><dd>${[...new Set(options.map((o) => o.duration))].join(' / ')} min</dd>
-      <dt>${isLater ? 'Next available date' : 'Next available'}</dt>
+      <dt>Fee</dt><dd>${fee(p)}</dd>
+      <dt>Duration</dt><dd>${cls ? toMin(cls.end) - toMin(cls.start) : [...new Set(options.map((o) => o.duration))].join(' / ')} min</dd>
+      ${cls && html`<dt>Group class</dt><dd>${cls.label}</dd>`}
+      <dt>${cls ? 'Next class' : isLater ? 'Next available date' : 'Next available'}</dt>
       <dd class=${isLater ? '' : ''} style=${isLater ? 'color:var(--warn)' : 'color:var(--ok)'}>${next ? `${fmtDate(next.date, 'short')}, ${fmtTime(next.time)}` : 'No availability'}</dd>
     </dl>
     <div class="btn-row">
@@ -235,7 +238,7 @@ export function ExpertList({ serviceId }) {
   </article>`;
 
   return html`<div>
-    <${TopBar} title=${service.name} back="/book" />
+    <${TopBar} title=${service.name} />
     <div class="page">
       ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
       ${available.length > 0 && html`<div class="section-title">Available this week</div>`}
@@ -254,7 +257,7 @@ export function ConsultOptions() {
   if (!draft.proId) return null;
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
-  const all = consultOptions(draft.serviceId);
+  const all = consultOptions(draft.serviceId, pro);
   const single = all.filter((o) => o.sessions === 1);
   const options = pro.calUrl && single.length ? single : all; // Cal.com: one booking per session
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
@@ -263,14 +266,15 @@ export function ConsultOptions() {
     <div class="page">
       <div class="card"><${ProLine} person=${pro} sub=${service.name} /></div>
       ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
+      ${(service.removed || service.active === false) && html`<div class="alert warn small" role="alert"><${Icon} name="info" size=${18} />${service.name} can no longer be booked on its own. Please choose another service.</div>`}
       <div class="stack-sm" role="radiogroup">
-        ${options.map((o) => html`<button class=${`opt ${draft.optionId === o.id ? 'selected' : ''}`} role="radio" aria-checked=${draft.optionId === o.id} onClick=${() => pick(o)}>
+        ${(service.removed || service.active === false ? [] : options).map((o) => html`<button class=${`opt ${draft.optionId === o.id ? 'selected' : ''}`} role="radio" aria-checked=${draft.optionId === o.id} onClick=${() => pick(o)}>
           <span class="radio"></span>
           <span class="grow">
             <span class="strong">${o.label}</span><br/>
             <span class="small muted">${o.sessions > 1 ? `${o.sessions} sessions × ${o.duration} min · ${rupees(Math.round(o.price / o.sessions))}/session` : `${o.duration} minutes · Online`}</span>
           </span>
-          <span class="price">${o.price === 0 ? 'Free' : rupees(o.price)}</span>
+          <span class="price"><${OfferPrice} target=${draft.serviceId} price=${o.price} stack /></span>
         </button>`)}
       </div>
       <p class="tiny muted">Demonstration prices.</p>
@@ -287,8 +291,10 @@ export function SlotPicker() {
   useEffect(() => { if (!draft.proId || !draft.optionId) replace('/book'); }, []);
   if (!draft.proId || !draft.optionId) return null;
   const pro = getPerson(draft.proId);
-  const option = getConsultOption(draft.serviceId, draft.optionId);
+  const option = getConsultOption(draft.serviceId, draft.optionId, pro);
   const service = getService(draft.serviceId);
+  const cls = groupClass(service.id);
+  if (cls) return html`<${ClassDates} pro=${pro} service=${service} option=${option} cls=${cls} />`;
   const ctx = expertCtx(db, now);
   const statusOf = (d) => (cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, option.duration, ctx));
   // Keep earlier selections when returning to this screen, if still valid.
@@ -308,7 +314,7 @@ export function SlotPicker() {
   return html`<div>
     <${TopBar} title="Select date & time" />
     <div class="page">
-      <div class="card"><${ProLine} person=${pro} sub=${`${service.name} · ${option.label} · ${option.duration} min`} /></div>
+      <div class="card"><${ProLine} person=${pro} sub=${[service.name, option.label.toLowerCase() === service.name.toLowerCase() ? null : option.label, `${option.duration} min`].filter(Boolean).join(' · ')} /></div>
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
       ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="section-head">
@@ -336,7 +342,7 @@ export function SlotPicker() {
           <dt>Number of sessions</dt><dd>${option.sessions}</dd>
           <dt>Programme end</dt><dd>${fmtDate(plan.sessions[plan.sessions.length - 1].date, 'full')}</dd>
           <dt>Package validity</dt><dd>${option.validityDays} days (until ${fmtDate(addDays(plan.sessions[0].date, option.validityDays), 'short')})</dd>
-          <dt>Total</dt><dd class="strong">${rupees(option.price)}</dd>
+          <dt>Total</dt><dd class="strong"><${OfferPrice} target=${service.id} price=${option.price} /></dd>
         </dl>
         <div class="strong small">Proposed session dates</div>
         <div class="list">
@@ -351,6 +357,33 @@ export function SlotPicker() {
       <div class="sticky-cta">
         <button class="btn primary block" disabled=${!time || (plan && plan.error)} onClick=${cont}>${option.price === 0 ? 'Continue' : 'Continue to Payment'}</button>
       </div>
+    </div>
+  </div>`;
+}
+
+// A group class at fixed weekly times: no time to choose. The family picks the first class; the others follow on the
+// next class days. Everyone booked joins the same classes.
+function ClassDates({ pro, service, option, cls }) {
+  const { db, now, draft, setDraft } = useStore();
+  const firsts = classDates(db, now, cls, pro, 6, addDays(now.date, 60), service.name).dates; // the next classes to start from
+  const first = firsts.includes(draft.date) ? draft.date : firsts[0];
+  const r = classDates(db, now, cls, pro, option.sessions, addDays(first ?? now.date, 365), service.name, first);
+  const cont = () => { setDraft({ date: r.dates[0], time: cls.start, sessions: r.dates.map((d) => ({ date: d, start: cls.start })) }); navigate('/book/review'); };
+  return html`<div>
+    <${TopBar} title="Your class dates" />
+    <div class="page">
+      <div class="card"><${ProLine} person=${pro} sub=${`${service.name} · ${option.label}`} /></div>
+      <div class="card stack">
+        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${cls.label}</span></div>
+        <p class="small muted" style="margin:0">A live online class with other mothers at a fixed time. Everyone booked joins the same class.</p>
+        ${firsts.length > 1 && html`<div class="f small strong" style="margin-top:4px">${option.sessions > 1 ? 'Start from' : 'Choose your class'}</div>
+          <div class="chips" role="radiogroup" aria-label="First class">${firsts.map((x) => html`<button role="radio" aria-checked=${x === first} class=${`chip-btn ${x === first ? 'on' : ''}`} onClick=${() => setDraft({ date: x })}>${fmtDate(x, 'short')}</button>`)}</div>`}
+        ${option.sessions > 1 && html`<p class="small muted" style="margin:0">Your ${option.sessions} classes:</p>`}
+        <div class="list">${r.dates.map((d, i) => html`<div class="list-row" style="min-height:44px"><span class="grow small"><span class="strong">Class ${i + 1}</span> · ${fmtDate(d)}</span></div>`)}</div>
+        ${r.error && html`<div class="alert bad small" role="alert">${r.error}</div>`}
+        <dl class="kv"><dt>Total</dt><dd class="strong"><${OfferPrice} target=${service.id} price=${option.price} /></dd></dl>
+      </div>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!!r.error} onClick=${cont}>Continue to Payment</button></div>
     </div>
   </div>`;
 }
@@ -370,12 +403,12 @@ export function Enquiry() {
     if (out.error) toast(out.error); else setSent(true);
   };
   if (sent) {
-    return html`<div><${TopBar} title="Nursing enquiry" back="/book" />
+    return html`<div><${TopBar} title="Nursing enquiry" />
       <div class="page"><${Empty} icon="circle-check" title="Enquiry received" body="Your care coordinator will call you to plan nursing care for after discharge.">
         <button class="btn primary" onClick=${() => navigate('/home')}>Back to Home</button><//></div></div>`;
   }
   return html`<div>
-    <${TopBar} title="Advance nursing enquiry" back="/book" />
+    <${TopBar} title="Advance nursing enquiry" />
     <form class="page" onSubmit=${submit}>
       <div class="alert info small"><${Icon} name="info" size=${18} /><span>Home nursing can start once your baby is discharged. Tell us about your plans and we will reserve the right care.</span></div>
       <div class="field"><label for="hosp">Hospital name</label><input id="hosp" class="input" required value=${form.hospital} onInput=${set('hospital')} /></div>

@@ -4,6 +4,21 @@ import { fmtDate, addDays, absMin, monthGrid } from '../lib/dates.js';
 import { displayStatus } from '../lib/bookings.js';
 import { JOIN_WINDOW_MIN } from '../config.js';
 import { currentPosition, addressAt, mapsKey } from '../lib/location.js';
+import { withOffer, offerLabel } from '../lib/offers.js';
+
+// A price with today's offer (admin dashboard): the full price crossed out, the offer price and e.g. "20% off".
+// target: the expert service id or package type (lib/offers.js). stack: one above the other, for narrow columns.
+// per: show the price per day (total ÷ per). shift: a nurse package's day or night.
+export function OfferPrice({ target, price, from, stack, per = 1, shift }) {
+  const { db, now } = useStore();
+  if (price === 0) return 'Free';
+  const d = withOffer(db, now.date, target, price, shift);
+  const rs = (v) => `₹${Math.round(v / per).toLocaleString('en-IN')}`;
+  if (d.offer && stack) return html`<span class="offer-stack"><s class="was">${rs(price)}</s><span>${rs(d.price)}</span><span class="offer-chip">${offerLabel(d.offer)}</span></span>`;
+  return d.offer
+    ? html`${from ? 'From ' : ''}<s class="was">${rs(price)}</s> ${rs(d.price)} <span class="offer-chip">${offerLabel(d.offer)}</span>`
+    : `${from ? 'From ' : ''}${rs(price)}`;
+}
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
@@ -39,10 +54,10 @@ export function Avatar({ person, size = 48, onClick, name }) {
   return html`<div class="avatar" style=${style} role="img" aria-label=${label}>${inner}</div>`;
 }
 
-export function TopBar({ title, back = '/home', right, onBack }) {
+export function TopBar({ title, right, onBack }) { // Back: one page back, Home when there is none (goBack)
   // No title: no bar background, only a floating back button (the page scrolls under it, nothing covers it).
   return html`<header class=${title ? 'topbar' : 'topbar bare'}>
-    <button class="icon-btn" aria-label="Back" onClick=${() => (onBack ? onBack() : goBack(back))}><${Icon} name="chevron-left" size=${24} /></button>
+    <button class="icon-btn" aria-label="Back" onClick=${() => (onBack ? onBack() : goBack())}><${Icon} name="chevron-left" size=${24} /></button>
     <h1>${title}</h1>
     ${right}
   </header>`;

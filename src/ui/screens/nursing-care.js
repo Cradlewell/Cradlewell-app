@@ -56,7 +56,7 @@ export function NursingCareCard({ plan }) {
     ${active
       ? html`<div class="btn-pair">
           <button class="btn outline" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View plan</button>
-          <button class="btn dark" onClick=${() => navigate(`/bookings/extend/${plan.id}`)}>Extend care</button>
+          <button class="btn primary" style="border-radius:999px" onClick=${() => navigate(`/bookings/extend/${plan.id}`)}>Extend care</button>
         </div>`
       : html`<button class="btn secondary block" onClick=${() => navigate(`/care/plan/${plan.id}`)}>View plan</button>`}
   </article>`;
@@ -66,13 +66,14 @@ export function NursingCareCard({ plan }) {
 export function ExtendCare({ id }) {
   const { db, now, draft, setDraft } = useStore();
   const plan = db.bookings.find((b) => b.id === id);
-  if (!plan) return html`<div><${TopBar} title="Extend care" back="/bookings" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
+  if (!plan) return html`<div><${TopBar} title="Extend care" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
   const s = careSummary(db, plan, now);
   const nurse = getPerson(s.current.proId);
-  const options = extensionPackages();
+  const expert = !!getNursingPackage(plan.packageId)?.withExpert;
+  const options = extensionPackages(expert); // nurse only: 3, 15, 30, 45 days; nurse + expert: 15, 30, 45 days
   const earliest = extensionStart(db, plan, now);
   const resume = draft.extendsBookingId === id && draft.nursing;
-  const [pkgId, setPkgId] = useState(resume ? draft.nursing.packageId : 'ext-1m');
+  const [pkgId, setPkgId] = useState(resume && options.some((o) => o.id === draft.nursing.packageId) ? draft.nursing.packageId : (options.find((o) => o.serviceDays === 30) ?? options[0])?.id);
   const [start, setStart] = useState(resume ? draft.nursing.start : earliest);
   const [who, setWho] = useState(resume ? draft.nurseChoice ?? 'same' : 'same'); // same nurse or a different one
   const pkg = getNursingPackage(pkgId);
@@ -92,7 +93,7 @@ export function ExtendCare({ id }) {
   };
 
   return html`<div>
-    <${TopBar} title="Extend care" back="/bookings" />
+    <${TopBar} title="Extend care" />
     <div class="page">
       <div class="card stack">
         <${NurseSummary} nurse=${nurse} label="Your current nurse" />
@@ -115,9 +116,10 @@ export function ExtendCare({ id }) {
       <h3 class="section-title">How long would you like to extend?</h3>
       <div class="ext-grid" role="radiogroup" aria-label="Extension length">
         ${options.map((o) => html`<button class=${`ext-opt ${o.id === pkgId ? 'selected' : ''}`} role="radio" aria-checked=${o.id === pkgId} onClick=${() => setPkgId(o.id)}>
-          <span class="row between"><span class="strong small">${o.short}</span>${o.id === pkgId ? html`<${Icon} name="circle-check" size=${18} />` : html`<span class="ext-dot"></span>`}</span>
+          <span class="row between"><span class="strong small">${o.serviceDays} days</span>${o.id === pkgId ? html`<${Icon} name="circle-check" size=${18} />` : html`<span class="ext-dot"></span>`}</span>
           <span class="ext-price">${rupees(packagePrice(o, plan.shiftType))}</span>
           <span class="small muted">${o.serviceDays} service days</span>
+          ${expert && (o.includes ?? []).length > 0 && html`<span class="ext-inc tiny">${o.includes.map((x) => html`<span>${x[0].toUpperCase() + x.slice(1)}</span>`)}</span>`}
         </button>`)}
       </div>
 
@@ -129,7 +131,7 @@ export function ExtendCare({ id }) {
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
       <div class="sticky-cta">
-        <button class="btn dark block" disabled=${!!error} onClick=${next}>Check nurse availability</button>
+        <button class="btn primary block" style="border-radius:999px" disabled=${!!error} onClick=${next}>Check nurse availability</button>
       </div>
     </div>
   </div>`;
@@ -147,14 +149,14 @@ export function ReplaceNurse({ id }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const plan = db.bookings.find((b) => b.id === id);
-  if (!plan) return html`<div><${TopBar} title="Replace nurse" back="/bookings" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
+  if (!plan) return html`<div><${TopBar} title="Replace nurse" /><div class="page"><${Empty} title="Booking not found." /></div></div>`;
   const s = careSummary(db, plan, now);
   const nurse = getPerson(s.current.proId);
   const other = reason === 'Other reason'; // then the details box is required
 
   if (done) {
     return html`<div>
-      <${TopBar} title="Replace nurse" back="/bookings" />
+      <${TopBar} title="Replace nurse" />
       <div class="page">
         <div class="card stack center">
           <div class="success-badge"><${Icon} name="circle-check" size=${40} /></div>
@@ -175,7 +177,7 @@ export function ReplaceNurse({ id }) {
   };
 
   return html`<div>
-    <${TopBar} title="Replace nurse" back="/bookings" />
+    <${TopBar} title="Replace nurse" />
     <div class="page">
       <div><h2 class="page-title">Request replacement</h2><p class="muted">Your comfort and quality of care matter to us.</p></div>
       <div class="card stack">

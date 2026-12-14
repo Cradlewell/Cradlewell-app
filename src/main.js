@@ -1,9 +1,9 @@
-import { html, render, useRoute, match, navigate, Icon, useRef } from './ui/core.js';
+import { html, render, useRoute, match, startTab, setTabRoot, Icon, useRef } from './ui/core.js';
 import { StoreProvider, useStore } from './store.js';
 import { Home, AllExperts, Notifications, AppointmentDetail, MeetingView, Logo } from './ui/screens/home.js';
 import { MyBookings, Reschedule, Rescheduled, ScheduleSession } from './ui/screens/bookings.js';
 import { ExtendCare, ReplaceNurse } from './ui/screens/nursing-care.js';
-import { PlanDetail, PlanSchedule, PlanExperts, YogaSwap, YogaChoice, YogaSchedule } from './ui/screens/care.js';
+import { PlanDetail, PlanSchedule, PlanExperts, YogaSwap, YogaChoice, YogaSchedule, RescueNights, ExtraShift } from './ui/screens/care.js';
 import { ProProfile } from './ui/screens/pro.js';
 import { VisitDetails } from './ui/screens/visit.js';
 import { TrackNurse } from './ui/screens/track.js';
@@ -32,8 +32,11 @@ const ROUTES = [
   ['/care/plan/:id/schedule', PlanSchedule, 'bookings'],
   ['/care/plan/:id/experts', PlanExperts, 'bookings'],
   ['/care/plan/:id/yoga-swap', YogaSwap, 'bookings'],
+  ['/care/plan/:id/rescue', RescueNights, 'bookings'],
+  ['/care/plan/:id/extra', ExtraShift, 'bookings'],
   ['/yoga/:id/schedule', YogaSchedule, 'bookings'],
   ['/yoga/:id', YogaChoice, 'bookings'],
+  ['/class/:id/:serviceId', YogaSchedule, 'bookings'], // a pregnancy package's Garbha Samskar or prenatal yoga: choose the first class
   ['/care/plan/:id', PlanDetail, 'bookings'],
   ['/visit/:id', VisitDetails, null], // one home nursing visit (shift)
   ['/track/:id', TrackNurse, null], // where the nurse is, from 1 hour before the visit until she checks out
@@ -81,15 +84,17 @@ function App() {
     if (p) { Screen = C; params = p; tab = t ?? lastTab.current; break; }
   }
   lastTab.current = tab;
+  setTabRoot(TABS.find(([id]) => id === tab)?.[1] ?? '/home'); // where Back ends up in this tab
+  const showNav = TABS.some(([, to]) => to === path); // Home, My Bookings, Book Care, Profile only
 
-  return html`<div class="app with-nav">
+  return html`<div class=${showNav ? 'app with-nav' : 'app no-nav'}>
     <main><${Screen} key=${path} ...${params} /></main>
-    <nav class="bottom-nav" aria-label="Main">
+    ${showNav && html`<nav class="bottom-nav" aria-label="Main">
       <div class="nav-brand" aria-hidden="true"><${Logo} /></div>
-      ${TABS.map(([id, to, icon, label]) => html`<button class=${tab === id ? 'active' : ''} aria-current=${tab === id ? 'page' : undefined} onClick=${() => { if (id === 'book') startBooking(); navigate(to); }}>
+      ${TABS.map(([id, to, icon, label]) => html`<button class=${tab === id ? 'active' : ''} aria-current=${tab === id ? 'page' : undefined} onClick=${() => { if (id === 'book') startBooking(); startTab(to); }}>
         <span class="nav-ic"><${Icon} name=${icon} size=${22} stroke=${tab === id ? 2.1 : 1.75} /></span>${label}
       </button>`)}
-    </nav>
+    </nav>`}
   </div>`;
 }
 

@@ -119,21 +119,13 @@ export function assignCover(db, { bookingIds, dates, fromNurseId, toNurseId, rea
   }
   const when = movedDates.length === 1 ? `on ${fmtDate(movedDates[0], 'long')}` : `on ${fmtDateRuns(movedDates)}`;
   const n = next.counter;
-  const body = (reason === 'replacement'
-    ? `${to.name} is your new nurse from ${fmtDate(movedDates[0], 'long')}. Same shift timings.`
-    : `${from?.name ?? 'Your nurse'} is unavailable ${when}. ${to.name} will come instead, at the usual shift time.`) + aboutNurse(to);
+  const body = reason === 'replacement'
+    ? `${to.name} is your new nurse from ${fmtDate(movedDates[0], 'short')}.`
+    : `${to.name} will cover for ${from?.name ?? 'your nurse'} ${when}.`;
   const notification = { id: `N-${n}-cover`, type: 'nurse_changed', title: reason === 'replacement' ? 'New nurse assigned' : 'Backup nurse arranged',
     body, date: now.date, time: now.time, link: bookingIds?.length ? `/care/plan/${bookingIds[0]}` : "/bookings", read: false };
   next.notifications = [notification, ...(db.notifications ?? [])];
   return { db: next, dates: movedDates, shifts: moved, notification };
-}
-
-// " About Reshma S.: B.Sc. Nursing, 7 years' experience, speaks English, Malayalam and Kannada." (for the family)
-function aboutNurse(p) {
-  const langs = p.languages ?? [];
-  const parts = [p.qualification, p.experience ? `${p.experience} years' experience` : '',
-    langs.length ? `speaks ${langs.length > 1 ? `${langs.slice(0, -1).join(', ')} and ${langs.at(-1)}` : langs[0]}` : ''].filter(Boolean);
-  return parts.length ? ` About ${p.name}: ${parts.join(', ')}.` : '';
 }
 
 const first = (name) => String(name ?? '').split(' ')[0];

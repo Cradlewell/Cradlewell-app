@@ -1,5 +1,12 @@
 // Online consultation slot availability for experts.
 import { addDays, dow, toMin, fromMin, diffDays } from './dates.js';
+import { groupClass } from './catalog.js';
+
+// Group classes at fixed weekly times (e.g. Garbha Samskar): the teacher's calendar is closed then on class days.
+const inGroupClass = (pro, date, start, end) => (pro.services ?? []).some((id) => {
+  const c = groupClass(id);
+  return !!c && c.days.includes(dow(date)) && overlaps(start, end, toMin(c.start), toMin(c.end));
+});
 
 // ctx = { now: {date,time}, sessions: customer's sessions, external: other customers' booked slots [{proId,date,time,duration}] }
 function overlaps(aStart, aEnd, bStart, bEnd) {
@@ -18,6 +25,7 @@ export function slotState(pro, date, time, duration, ctx) {
   if (onLeave(pro, date)) return 'On leave';
   if (!pro.schedule.workDays.includes(dow(date))) return 'Not a working day';
   if (!pro.schedule.slots.includes(time)) return 'Outside working hours';
+  if (inGroupClass(pro, date, start, end)) return 'Booked';
   const proBusy = [
     ...ctx.external.filter((x) => x.proId === pro.id && x.date === date),
     ...ctx.sessions.filter((s) => s.proId === pro.id && s.date === date && s.status !== 'cancelled')

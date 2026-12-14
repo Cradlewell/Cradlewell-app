@@ -40,7 +40,7 @@ function FileLink({ file, fileUrl }) {
 }
 
 // me: 'family' | 'nurse'. api: { read(), send(text), file({name,data}), edit(id,text), remove(id), pin(id,on), fileUrl(path) }.
-function ChatView({ title, back, phone, me, api }) {
+function ChatView({ title, phone, me, api }) {
   const [msgs, setMsgs] = useState(null);
   const [pinned, setPinned] = useState(null);
   const [text, setText] = useState('');
@@ -117,7 +117,7 @@ function ChatView({ title, back, phone, me, api }) {
   const open = (m) => setMenu({ m });
   let day = '';
   return html`<div class="chat-page">
-    <${TopBar} title=${title} back=${back} right=${tel && html`<a class="icon-btn" href=${tel} aria-label=${`Call ${title}`}><${Icon} name="phone" size=${20} /></a>`} />
+    <${TopBar} title=${title} right=${tel && html`<a class="icon-btn" href=${tel} aria-label=${`Call ${title}`}><${Icon} name="phone" size=${20} /></a>`} />
     ${pinned && html`<button type="button" class="chat-pin" onClick=${toPinned}>
       <${Icon} name="pin" size=${18} /><span><small>Pinned message</small><b>${preview(pinned)}</b></span></button>`}
     <div class="chat-list" aria-live="polite">
@@ -192,5 +192,5 @@ export function FamilyChat({ nurseId }) {
     pin: (id, pin) => chatPin(apiBase, { ...q, id, pin }),
     fileUrl: (path) => `${apiBase}${path}`,
   };
-  return html`<${ChatView} title=${name} back="/home" phone=${phone} me="family" api=${api} />`;
+  return html`<${ChatView} title=${name} phone=${phone} me="family" api=${api} />`;
 }

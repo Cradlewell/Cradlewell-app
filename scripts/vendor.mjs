@@ -21,11 +21,11 @@ for (const w of [400, 500, 600, 700]) {
 
 // Lucide outline icons (ISC licence): only the ones the app uses.
 const ICONS = [
-  'house', 'users', 'calendar-plus', 'user', 'bell', 'chevron-left', 'chevron-right', 'video', 'clock', 'map-pin', 'credit-card', 'landmark',
-  'smartphone', 'circle-check', 'receipt', 'mail', 'log-out', 'rotate-ccw', 'shield-check', 'languages', 'graduation-cap', 'award', 'info', 'x',
-  'plus', 'heart', 'file-text', 'circle-help', 'lock', 'sun', 'moon', 'triangle-alert', 'calendar', 'baby', 'calendar-clock', 'milk',
-  'brain', 'flower-2', 'apple', 'music', 'book-open', 'stethoscope', 'utensils', 'message-circle-heart', 'check', 'heart-handshake', 'calendar-check', 'hand-heart', 'heart-pulse', 'history', 'bell-ring',
-  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'flask-conical', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'eye', 'eye-off', 'locate-fixed', 'phone', 'navigation', 'trash-2', 'send', 'message-circle', 'paperclip', 'pin', 'pin-off', 'badge-check',
+  'house', 'users', 'calendar-plus', 'user', 'bell', 'chevron-left', 'chevron-right', 'video', 'clock', 'map-pin', 'credit-card',
+  'circle-check', 'receipt', 'mail', 'log-out', 'shield-check', 'languages', 'graduation-cap', 'award', 'info', 'x',
+  'plus', 'heart', 'file-text', 'circle-help', 'sun', 'moon', 'triangle-alert', 'calendar', 'baby', 'calendar-clock', 'milk',
+  'brain', 'flower-2', 'apple', 'music', 'book-open', 'stethoscope', 'utensils', 'message-circle-heart', 'check', 'heart-handshake', 'wallet', 'refresh-cw', 'arrow-left-right', 'calendar-check', 'hand-heart', 'heart-pulse', 'history',
+  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'locate-fixed', 'phone', 'navigation', 'trash-2', 'send', 'message-circle', 'paperclip', 'pin', 'pin-off', 'badge-check',
 ];
 const nodes = JSON.parse(readFileSync('node_modules/lucide-static/icon-nodes.json', 'utf8'));
 const picked = {};
@@ -38,9 +38,10 @@ console.log('vendored', Object.keys(picked).length, 'icons');
 
 // Admin dashboard icons (separate file so the phone app stays small).
 const ADMIN_ICONS = [
-  'chart-column', 'user-round', 'smartphone', 'layout-dashboard', 'calendar-days', 'users', 'user-plus', 'baby', 'receipt', 'triangle-alert', 'upload', 'log-out', 'x', 'check', 'chevron-left',
+  'chart-column', 'user-round', 'layout-dashboard', 'calendar-days', 'users', 'user-plus', 'baby', 'receipt', 'triangle-alert', 'upload', 'log-out', 'x', 'chevron-left',
   'chevron-right', 'refresh-cw', 'search', 'user-x', 'wand-sparkles', 'link', 'clock', 'phone', 'video', 'house', 'calendar-clock', 'calendar-x',
-  'indian-rupee', 'circle-check', 'info', 'trash-2', 'arrow-right-left', 'sun', 'calendar-plus', 'message-square', 'send', 'key-round',
+  'indian-rupee', 'info', 'trash-2', 'rotate-ccw', 'sun', 'calendar-plus', 'send', 'key-round',
+  'heart', 'stethoscope', 'briefcase-medical', 'calendar-check', 'chevron-down', 'calendar', 'badge-percent',
 ];
 const adminPicked = {};
 for (const name of ADMIN_ICONS) {

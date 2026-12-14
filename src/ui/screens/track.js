@@ -85,7 +85,7 @@ export function TrackNurse({ id }) {
   const [mapErr, setMapErr] = useState('');
   const err = loadErr || mapErr;
 
-  const top = html`<${TopBar} title="Track nurse" back=${s ? `/visit/${s.id}` : '/home'} />`;
+  const top = html`<${TopBar} title="Track nurse" />`;
   if (!s) return html`<div>${top}<div class="page"><${Empty} title="Visit not found." /></div></div>`;
   if (!connected) return html`<div>${top}<div class="page"><${Empty} title="Live tracking works when the app is connected to Cradlewell." /></div></div>`;
   const name = info?.nurseName ?? getPerson(s.proId)?.name ?? 'Your nurse';

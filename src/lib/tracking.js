@@ -7,9 +7,9 @@
 // Used by the server (which decides) and by the app (to show the Track button and the nurse's "Sharing" note).
 import { absMin, shiftEndAbs } from './dates.js';
 
-export const START_SAVE_BEFORE_MIN = 120;
+const START_SAVE_BEFORE_MIN = 120;
 export const TRACK_BEFORE_MIN = 60;
-export const TRACK_AFTER_END_MIN = 120;
+const TRACK_AFTER_END_MIN = 120;
 
 // Live tracking is on for this shift ({ date, start, end }) now.
 export function trackOpen(s, checkedInAt, now) {

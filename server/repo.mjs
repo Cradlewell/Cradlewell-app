@@ -1,6 +1,7 @@
 // Reads and writes the app's data shape (the same "db" object the phone app uses) from MySQL.
 import { db, rowToPro, insertBooking, insertSession, insertPayment, bumpVersion } from './db.mjs';
-import { setCatalog } from '../src/lib/catalog.js';
+import { setCatalog, setCustomServices } from '../src/lib/catalog.js';
+import { setOffers } from '../src/lib/offers.js';
 
 const STATE_KEYS = ['schema', 'persona', 'loggedIn', 'demoClock', 'customer', 'addresses', 'family', 'notifications', 'careTeam', 'settings', 'counter'];
 
@@ -9,8 +10,30 @@ const shiftRow = (r) => ({
   ...(r.original_nurse_id ? { originalNurseId: r.original_nurse_id, coverReason: r.cover_reason } : {}),
 });
 
+// --- services added in the dashboard ---------------------------------------------------------
+let customServices = [];
+export async function loadServices() {
+  const [rows] = await db().query('SELECT * FROM custom_services ORDER BY sort_order, created_at');
+  customServices = rows.map((r) => ({ id: r.id, name: r.name, short: r.short, about: r.about, icon: 'sparkles', pregnancy: r.pregnancy, postpartum: r.postpartum ?? [], options: r.options, group: r.group_class ?? null, active: !!r.active, removed: !!r.removed }));
+  setCustomServices(customServices); // the shared booking rules on the server see them too
+  return customServices;
+}
+
+// --- offers made in the dashboard --------------------------------------------------------------
+let allOffers = [];
+export async function loadOffers() {
+  const [rows] = await db().query('SELECT * FROM offers ORDER BY from_date DESC, id DESC');
+  allOffers = rows.map((r) => ({ id: r.id, title: r.title, text: r.text, services: r.services ?? [], kind: r.kind, value: r.value,
+    from: r.from_date, to: r.to_date, firstOnly: !!r.first_only, photo: r.photo, shift: r.shift ?? 'any', image: r.image ?? null, ratio: r.ratio ?? '3:2', active: !!r.active }));
+  setOffers(allOffers); // bookings on the server get the same discount the app shows
+  return allOffers;
+}
+
 // --- professionals ------------------------------------------------------------------------
+// Also reloads the services added in the dashboard, so the rules never see an expert's service without it.
 export async function loadPros() {
+  await loadServices();
+  await loadOffers();
   const [rows] = await db().query('SELECT * FROM professionals ORDER BY sort_order, id');
   const [leaves] = await db().query('SELECT * FROM leaves');
   const list = rows.map((r) => rowToPro(r, leaves));
@@ -149,13 +172,13 @@ async function txOnce(fn) {
   }
 }
 
-// Load → change with a pure function → save, for one customer, in one transaction.
+// Load → change with a pure function → save, for one customer, in one transaction. fn(data, conn): conn for extra locks.
 export async function changeCustomer(id, fn) {
   return tx(async (conn) => {
     await conn.query('SELECT id FROM customers WHERE id = ? FOR UPDATE', [id]);
     const data = await loadCustomer(id, conn);
     if (!data) throw Object.assign(new Error('Customer not found.'), { status: 404 });
-    const out = await fn(data);
+    const out = await fn(data, conn);
     if (out.error) throw Object.assign(new Error(out.error), { status: 400 });
     await saveCustomer(conn, id, out.db);
     return out;
@@ -175,6 +198,8 @@ export async function sharedFor(customerId, from) {
   return {
     // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").
     pros: pros.map(({ phone, email, staffId: _s, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
+    services: customServices,
+    offers: allOffers.filter((o) => o.active && o.to >= from), // switched-off and ended offers stay in the dashboard
     nurseShifts: shifts,
     nurseLeaves: (await loadLeaves()).map(({ nurseId, from, to }) => ({ nurseId, from, to, reason: 'Away' })),
     externalExpertSlots: busy.map((r) => ({ proId: r.pro_id, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) })),

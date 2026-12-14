@@ -10,7 +10,7 @@ import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction
 import { openCheckout } from './lib/razorpay.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
-  requestReplacement, swapYoga, scheduleYogaClasses, readNotifications,
+  requestReplacement, bookRescueNights, bookSelfShifts, swapYoga, scheduleClasses, readNotifications,
 } from './lib/bookings.js';
 
 const Ctx = createContext(null);
@@ -194,7 +194,7 @@ export function StoreProvider({ children }) {
     toast: setToast,
     setDraft: (patch) => update((s) => ({ ...s, draft: { ...s.draft, payKey: null, ...(typeof patch === 'function' ? patch(s.draft) : patch) } })),
     setNursing: (patch) => update((s) => ({ ...s, draft: { ...s.draft, payKey: null, nursing: { ...(s.draft.nursing || {}), ...patch } } })),
-    startBooking: () => update((s) => ({ ...s, draft: emptyDraft(null) })),
+    startBooking: () => update((s) => ({ ...s, draft: { ...emptyDraft(null), pregPicks: s.draft.pregPicks } })), // keeps the pregnancy session numbers chosen
     setDb: (fn) => update((s) => ({ ...s, db: fn(s.db) })),
 
     // Holds the nurse on this phone for 10 minutes while the family pays. With the server, paying books the
@@ -259,8 +259,10 @@ export function StoreProvider({ children }) {
     requestReplacement: (planId, data) => run('replace', { planId, data }, (s) => requestReplacement(s.db, planId, data, nowRef(s))),
     // The customer books one included consultation (not yoga) at a free time.
     scheduleSession: (input) => run('scheduleSession', input, (s) => schedulePackageSession(s.db, input, nowRef(s), s.db.externalExpertSlots ?? [], { byCustomer: true })),
+    bookExtra: (bookingId, dates, nurseId) => run('extraShift', { bookingId, dates, nurseId }, (s) => bookSelfShifts(s.db, bookingId, 'extra', dates, nurseId, nowRef(s), Date.now())),
+    bookRescue: (bookingId, dates, nurseId) => run('rescue', { bookingId, dates, nurseId }, (s) => bookRescueNights(s.db, bookingId, dates, nurseId, nowRef(s), Date.now())),
     swapYoga: (bookingId, optionId) => run('swapYoga', { bookingId, optionId }, (s) => swapYoga(s.db, bookingId, optionId, nowRef(s), Date.now())),
-    scheduleYoga: (input) => run('scheduleYoga', input, (s) => scheduleYogaClasses(s.db, input, nowRef(s))),
+    scheduleYoga: (input) => run('scheduleYoga', input, (s) => scheduleClasses(s.db, input, nowRef(s))),
     reschedule: (sessionId, date, time) => run('reschedule', { sessionId, date, time }, (s) => rescheduleSession(s.db, sessionId, date, time, nowRef(s))),
     enquire: (data) => run('enquire', data, (s) => ({ db: submitEnquiry(s.db, data, nowRef(s)) })),
     markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: readNotifications(s.db.notifications, [id], nowRef(s)) } })),

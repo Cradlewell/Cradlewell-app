@@ -1,7 +1,7 @@
 import { html, Icon, navigate, useRoute } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Pills, Empty } from '../components.js';
-import { getPerson, isEligible, getNursingPackage } from '../../lib/catalog.js';
+import { getPerson, getService, isEligible, getNursingPackage } from '../../lib/catalog.js';
 import { SUPPORT } from '../../config.js';
 import { nursingDatesError } from './nursing.js';
 
@@ -11,10 +11,11 @@ export function useStartConsult() {
   const { db, draft, setDraft } = useStore();
   return (pro, preset = {}) => {
     const stage = draft.stage ?? db.customer.careStage;
+    const open = pro.services.filter((id) => { const s = getService(id); return s && !s.removed && s.active !== false; }); // removed services are not booked on their own
     const serviceId = preset.serviceId
-      ?? (draft.serviceId && pro.services.includes(draft.serviceId) ? draft.serviceId : null)
-      ?? pro.services.find((id) => stage && isEligible(id, stage))
-      ?? pro.services[0];
+      ?? (draft.serviceId && open.includes(draft.serviceId) ? draft.serviceId : null)
+      ?? open.find((id) => stage && isEligible(id, stage))
+      ?? open[0] ?? pro.services[0];
     setDraft({ kind: 'consult', serviceId, proId: pro.id, optionId: null, date: preset.date ?? null, time: preset.time ?? null, sessions: [] });
     navigate('/book/options');
   };

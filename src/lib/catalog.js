@@ -5,6 +5,7 @@ import professionals from '../data/professionals.js';
 import nurses from '../data/nurses.js';
 import packages from '../data/packages.js';
 import { DEMO_MODE } from '../config.js';
+import { fmtTimeRange } from './dates.js';
 
 export { services, rules, professionals, nurses };
 
@@ -33,27 +34,123 @@ export function setCatalog(list) {
   nurses.splice(0, nurses.length, ...list.filter((p) => p.role === 'nurse'));
 }
 export const getService = (id) => services.find((s) => s.id === id);
+export const isBuiltIn = (id) => BUILT_IN.has(id);
+// Two service names count as the same when they differ only in capitals, spaces or punctuation
+// ("Baby sleep-coaching" = "Baby Sleep Coaching").
+export const nameKey = (x) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// The other service already called this (by its name or short name), or undefined.
+export const sameNamed = (name, exceptId) => services.find((s) => s.id !== exceptId && nameKey(name)
+  && (nameKey(s.name) === nameKey(name) || nameKey(s.short) === nameKey(name)));
 
-export const consultOptions = (serviceId) => packages.consultation[serviceId] ?? [];
-export const getConsultOption = (serviceId, optionId) => consultOptions(serviceId).find((o) => o.id === optionId);
+// Services added in the admin dashboard (MySQL), merged in place into the services, their booking options and
+// who can book them, so every screen and rule sees them like the built-in ones. An inactive one keeps its name
+// (for past bookings) but nobody can book it. Calling again replaces the previous list.
+// An entry with a built-in service's ID only renames it (name, short name, about); its rules and prices stay.
+// removed: families can no longer book it on its own (it keeps its name for past bookings). A removed built-in
+// service still comes inside the packages that include it.
+const BUILT_IN = new Map(services.map((s) => [s.id, { name: s.name, short: s.short, about: s.about, pregnancy: rules.pregnancy[s.id], postpartum: rules.postpartum[s.id] }]));
+const restoreRule = (stage, id, v) => { if (v) rules[stage][id] = v; else delete rules[stage][id]; };
+export function setCustomServices(list) {
+  for (let i = services.length - 1; i >= 0; i--) {
+    const id = services[i].id;
+    if (BUILT_IN.has(id)) {
+      const { pregnancy, postpartum, ...names } = BUILT_IN.get(id);
+      Object.assign(services[i], names, { removed: false });
+      if (CLASS_SERVICES.includes(id)) services[i].group = defaultClass(id);
+      restoreRule('pregnancy', id, pregnancy); restoreRule('postpartum', id, postpartum);
+      continue;
+    }
+    services.splice(i, 1);
+    delete packages.consultation[id]; delete rules.pregnancy[id]; delete rules.postpartum[id];
+  }
+  for (const s of list) {
+    if (BUILT_IN.has(s.id)) {
+      Object.assign(getService(s.id), { name: s.name, short: s.short, about: s.about || BUILT_IN.get(s.id).about, removed: !!s.removed });
+      if (s.removed) { delete rules.pregnancy[s.id]; delete rules.postpartum[s.id]; }
+      if (CLASS_SERVICES.includes(s.id) && s.group) getService(s.id).group = withLabel(s.group); // class times set in the dashboard
+      continue;
+    }
+    services.push({ id: s.id, name: s.name, short: s.short, about: s.about, kind: 'expert', icon: s.icon || 'sparkles', custom: true, active: s.active,
+      removed: !!s.removed, group: s.group ? { ...s.group, label: classLabel(s.group) } : null });
+    packages.consultation[s.id] = s.options;
+    if (!s.active || s.removed) continue;
+    if (s.pregnancy) rules.pregnancy[s.id] = s.pregnancy;
+    if (s.postpartum?.length) rules.postpartum[s.id] = s.postpartum;
+  }
+}
+
+// Booking options of a service. With an expert, each price is that expert's own (set in the admin dashboard),
+// else the standard catalogue price.
+export const consultOptions = (serviceId, pro) => (packages.consultation[serviceId] ?? [])
+  .map((o) => (pro?.prices?.[o.id] > 0 ? { ...o, price: pro.prices[o.id] } : o));
+export const getConsultOption = (serviceId, optionId, pro) => consultOptions(serviceId, pro).find((o) => o.id === optionId);
 
 // Demo-only packages (e.g. Weekly Day Care) stay hidden in production until approved.
 // withExpert: true = the 'With expert' packages (nursing plus expert sessions), false = nurse only, undefined = all.
 export const nursingPackages = (withExpert) => packages.nursing.filter((p) => p.enabled && !p.extension && (DEMO_MODE || !p.demoOnly)
   && (withExpert === undefined || !!p.withExpert === withExpert));
-export const extensionPackages = () => packages.nursing.filter((p) => p.enabled && p.extension);
+// Extending care: the same packages as a new booking, of the plan's kind (nurse + expert packages have no 3-day trial).
+export const extensionPackages = (withExpert) => nursingPackages(!!withExpert);
 // Night care costs more (nightPrice); packages without one cost the same day or night.
 export const packagePrice = (pkg, shiftType) => (shiftType === 'night' && pkg.nightPrice) || pkg.price;
 export const getNursingPackage = (id) => packages.nursing.find((p) => p.id === id);
 
-// Pregnancy care: combination packages only. For a month: the ones on sale now, and the ones that open later.
+// Pregnancy care: combination packages only. For a month: the ones on sale now.
 const pregnancyOnSale = () => (packages.pregnancy ?? []).filter((p) => p.enabled && (DEMO_MODE || !p.demoOnly));
 export const pregnancyPackages = (month) => pregnancyOnSale().filter((p) => month >= p.months[0] && month <= p.months[1]);
-export const laterPregnancyPackages = (month) => pregnancyOnSale().filter((p) => p.months[0] > month).sort((a, b) => a.months[0] - b.months[0]);
-// One line of a package's "includes": a single session is one-to-one ("1-to-1 Nutrition Consultation").
-export const includeText = (i) => { const name = (getService(i.serviceId)?.name ?? i.serviceId) + (i.note ? ` ${i.note}` : ''); return i.sessions === 1 ? `1-to-1 ${name}` : `${i.sessions} × ${name}`; };
 export const getPregnancyPackage = (id) => (packages.pregnancy ?? []).find((p) => p.id === id);
+
+// Pregnancy packages are built by the family: for each service included that month they choose how many sessions
+// (packages.pregnancyChoices: 0–6 for one-to-one services, 0/8/12/20 yoga classes, and Garbha Samskar 0 or that month's
+// number, e.g. 8 in month 3 and 4 in month 4; 0 leaves it out).
+// Prices: packages.pregnancyPrices. picks: { serviceId: number of sessions }; a service not in picks gets the month's
+// suggested number. At least one session must be chosen.
+export function pregnancyChoices(include) {
+  const c = packages.pregnancyChoices?.[include.serviceId] ?? packages.pregnancyChoices?.default ?? [1];
+  return c === 'month' ? [0, include.sessions] : c;
+}
+// Price of n sessions of a service: per session ("each") or a set price for that many classes. null: no price set.
+export function pregnancyPrice(serviceId, n) {
+  if (n === 0) return 0;
+  const p = packages.pregnancyPrices?.[serviceId];
+  if (!p) return null;
+  if (p.each) return n * p.each;
+  return p[String(n)] ?? null;
+}
+export function defaultPick(include) {
+  return pregnancyChoices(include).reduce((best, n) => (best === null || Math.abs(n - include.sessions) < Math.abs(best - include.sessions) ? n : best), null);
+}
+export function pregnancySelection(pkg, picks = {}) {
+  const includes = [];
+  let amount = 0;
+  for (const inc of pkg.includes) {
+    const n = Object.hasOwn(picks, inc.serviceId) ? picks[inc.serviceId] : defaultPick(inc);
+    if (!pregnancyChoices(inc).includes(n)) return { error: 'Choose the sessions again.' };
+    if (n === 0) continue; // left out
+    const price = pregnancyPrice(inc.serviceId, n);
+    if (price === null) return { error: 'This package is not available right now.' };
+    includes.push({ serviceId: inc.serviceId, sessions: n });
+    amount += price;
+  }
+  if (!includes.length) return { error: 'Choose at least one service.' };
+  return { includes, amount, sessions: includes.reduce((a, i) => a + i.sessions, 0) };
+}
 export const PACKAGE_SERVICE_ID = 'pregnancy-package';
+// Garbha Samskar's class time until the admin dashboard sets one (packages.garbhaClass).
+export const GARBHA_CLASS = packages.garbhaClass;
+// A service taught as one group class at fixed weekly times ({days, start, end, label}); null when one-to-one.
+// Families do not choose a time: everyone booked joins the same classes.
+export const groupClass = (serviceId) => getService(serviceId)?.group ?? null;
+const DAY_NAMES = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
+const classLabel = (c) => `${c.days.map((d) => DAY_NAMES[d]).join(', ').replace(/, ([^,]*)$/, ' and $1')}, ${fmtTimeRange(c.start, c.end)}`;
+// Built-in services taught as group classes. The admin dashboard sets each one's class days and time; until it does,
+// they keep these. Families choose their first class; the others follow on the next class days at the same time.
+export const CLASS_SERVICES = ['garbha-samskar', 'prenatal-yoga', 'postnatal-yoga'];
+export const CLASS_REQUIRED = CLASS_SERVICES; // packages include these classes, so they always have a time
+const DEFAULT_CLASS = { 'garbha-samskar': GARBHA_CLASS, 'prenatal-yoga': { days: [1, 3, 5], start: '18:00', end: '19:00' }, 'postnatal-yoga': { days: [2, 5], start: '07:00', end: '08:30' } };
+const withLabel = (c) => (c ? { days: c.days, start: c.start, end: c.end, label: classLabel(c) } : null);
+const defaultClass = (id) => withLabel(DEFAULT_CLASS[id]);
+for (const id of CLASS_SERVICES) { const s = getService(id); if (s) s.group = defaultClass(id); }
 // Length of one session of a service (its single-session option).
 export const sessionMinutes = (serviceId) => {
   const opts = packages.consultation[serviceId] ?? [];
@@ -80,7 +177,6 @@ export function eligibleServices(stage) {
 }
 
 export function isEligible(serviceId, stage) {
-  if (getService(serviceId)?.packageOnly) return false; // e.g. childbirth education: only inside packages
   if (stage.type === 'pregnancy') {
     const range = rules.pregnancy[serviceId];
     return !!range && stage.month >= range[0] && stage.month <= range[1];
@@ -98,7 +194,8 @@ export function isEnquiryOnly(serviceId, stage) {
 // Online sessions included in a nurse + expert package ("2 online lactation sessions") as { label, serviceId, sessions }.
 const INCLUDE_SERVICE = [[/lactation/i, 'lactation'], [/wellness|mental/i, 'mental-wellness'], [/yoga/i, 'postnatal-yoga'], [/nutrition/i, 'nutrition']];
 export function expertIncludes(pkg) {
-  return (pkg?.withExpert ? pkg.includes ?? [] : []).filter((x) => typeof x === 'string').map((label) => ({
+  // Online sessions only: rescue nights are nurse visits (see rescueState in bookings.js).
+  return (pkg?.withExpert ? pkg.includes ?? [] : []).filter((x) => typeof x === 'string' && !/rescue night/i.test(x)).map((label) => ({
     label: label[0].toUpperCase() + label.slice(1),
     serviceId: INCLUDE_SERVICE.find(([re]) => re.test(label))?.[1] ?? null,
     sessions: Number(label.match(/^\d+/)?.[0] ?? 1),

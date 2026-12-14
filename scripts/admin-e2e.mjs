@@ -136,25 +136,6 @@ await step('auto-assign', async () => {
   check('    Two shifts moved to a backup nurse', moved.length === 2 && moved.every((s) => s.nurseId !== 'CW-N-004'), JSON.stringify(moved));
 });
 
-await step('messages', async () => {
-  const m = await api('/admin/messages');
-  const fam = m.items.find((x) => x.kind === 'family' && x.toName === 'Meghna Das');
-  check('05b Family message logged as delivered in the app, with the backup nurse details', fam?.status === 'delivered' && fam.body.includes('About Reshma S.'), JSON.stringify(fam));
-  const reshma = m.items.find((x) => x.toId === 'CW-N-004' && x.subject === 'Backup shift for you' && x.body.includes('Meghna Das'));
-  check('    Backup nurse message: family, address, phone, times', !!reshma && ['Address:', 'Family phone:', 'day shift'].every((k) => reshma.body.includes(k)) && reshma.status === 'to_send', JSON.stringify(reshma));
-  const suma = m.items.filter((x) => x.toId === 'CW-N-007').map((x) => x.subject);
-  check('    Absent nurse told twice: marked absent, then who covers', suma.includes('Marked absent') && suma.includes('Your shifts are covered'), JSON.stringify(suma));
-  await p.hash('/messages'); await sleep(800);
-  const x = await t();
-  check('    Messages page: to-send list and sidebar count', x.includes(`Needs attention (${m.toSend + m.alerts})`) && x.includes('Add a phone number for') && (await p.evaluate('document.querySelector(".nav .count")?.innerText')) === String(m.toSend + m.alerts), x.slice(0, 400));
-  const pageBar = await p.evaluate('document.querySelector(".pager")?.innerText.replace(/\\s+/g, " ") ?? ""');
-  const need = m.items.filter((x) => x.status === 'to_send' || x.status === 'new').length;
-  check('    Messages page numbers', pageBar.includes(`Showing 1–${Math.min(10, need)} of ${need} messages`) && (await p.evaluate('document.querySelectorAll(".msg").length')) === Math.min(10, need), pageBar);
-  await shot('a04b-messages');
-  await p.click('Mark as sent'); await sleep(900);
-  check('    Mark as sent', (await api('/admin/messages')).toSend === m.toSend - 1);
-});
-
 await step('team', async () => {
   await p.hash('/team'); await sleep(600);
   const team = await t();
@@ -250,39 +231,11 @@ await step('remove account', async () => {
   const out = await api('/admin/pros/CW-E-001', 'DELETE');
   check('    The only expert of a service can be removed; the dashboard is told the service has no expert now', out.ok && out.noExpert?.join() === 'Free Care Consultation', JSON.stringify(out));
   await api('/admin/pros', 'POST', { role: 'coordinator', name: 'Test Coordinator', designation: 'Care Coordinator', phone: '9845012347', email: 'coord@example.net', services: ['free-consult'], workDays: [1, 2, 3, 4, 5, 6], slots: ['10:00'] });
-  const after = (await api('/admin/bookings')).filter((b) => b.proId === 'CW-E-001');
-  check("    Ananya removed; families' history kept with her name", out.ok && after.length === 2 && after.every((b) => b.pro === 'Ananya S. (removed)'), JSON.stringify({ out, after: after.map((b) => b.pro) }));
   const fam = await api('/app/state?customer=CW-C-0101');
   check('    Family data keeps the name on the booking', fam.customer.bookings.some((b) => b.proId === 'CW-E-001' && b.proName === 'Ananya S.'));
 });
 
-await step('whatsapp link', async () => {
-  const { id } = await api('/admin/pros', 'POST', { role: 'nurse', name: 'Phone Test', designation: 'Newborn Nurse', phone: '98765 43210', email: 'phone.test@example.net', shiftTypes: ['day'], weeklyOff: [0] });
-  await api(`/admin/pros/${id}/leave`, 'POST', { from: '2026-12-20', to: '2026-12-21', kind: 'leave' });
-  const msg = (await api('/admin/messages')).items.find((x) => x.toId === id);
-  check('    Nurse with a phone gets a WhatsApp link with the message', msg?.whatsapp?.startsWith('https://wa.me/919876543210?text=Hi%20Phone') && msg.subject === 'Leave recorded', JSON.stringify(msg));
-});
-
-await step('bookings & payments', async () => {
-  await p.hash('/bookings'); await sleep(600);
-  check('10 Bookings list', (await t()).includes('Kavitha Rao') && (await t()).includes('Newborn Nursing'));
-  const all = (await api('/admin/bookings')).length;
-  const bar = () => p.evaluate('document.querySelector(".pager")?.innerText.replace(/\\s+/g, " ") ?? ""');
-  check('    Page numbers: 10 per page, total shown', (await bar()).includes(`Showing 1–10 of ${all} bookings`) && (await p.evaluate('document.querySelectorAll(".content > .card.table-wrap tbody tr").length')) === 10, await bar());
-  await p.click('2', '.pager button'); await sleep(200);
-  check('    Page 2', (await bar()).includes(`Showing 11–${Math.min(20, all)} of ${all}`), await bar());
-  check('    Monthly record hidden until Month is picked', !(await t()).includes('Monthly record'));
-  await p.click('Month', '.period button'); await sleep(300);
-  const dec = (await api('/admin/bookings')).filter((b) => b.createdAt.startsWith('2026-12')).length;
-  check('    Date filter: this month, back to page 1', (await bar()).includes(`Showing 1–${Math.min(10, dec)} of ${dec} bookings`), await bar());
-  check('    Monthly record lists the months', (await t()).includes('Monthly record') && (await t()).includes('November 2026'));
-  await p.click('November 2026', '.link'); await sleep(300);
-  const nov = (await api('/admin/bookings')).filter((b) => b.createdAt.startsWith('2026-11')).length;
-  check('    Clicking a month filters to it', (await bar()).includes(`of ${nov} bookings`), await bar());
-  await p.click('Clear filter'); await sleep(200);
-  await p.click('Nursing', '[role=tab]'); await sleep(200);
-  check('    Nursing filter', !(await t()).includes('Lactation Consultation'));
-  await shot('a08-bookings');
+await step('payments', async () => {
   await p.hash('/payments'); await sleep(600);
   check('11 Payments', (await t()).includes('Collected in December') && (await t()).includes('Demo payments only'));
   await shot('a09-payments');

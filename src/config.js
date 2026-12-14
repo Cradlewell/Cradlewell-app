@@ -40,7 +40,7 @@ export const DEMO_MEET_URL = 'https://meet.google.com/';
 export const SUPPORT = {
   label: 'Email the Cradlewell care team',
   url: 'mailto:care@example.com?subject=Help%20with%20my%20care',
-  hours: 'Mon–Sat, 8:00 AM – 8:00 PM',
+  hours: 'Mon–Sat, 9:00 AM – 7:00 PM',
 };
 
 // Who issues the invoices. Empty values (cin, phone) are left off the invoice.

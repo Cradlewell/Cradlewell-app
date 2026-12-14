@@ -10,19 +10,22 @@ import {
   cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
   sendCode, useCode, lastTestCode, nurseToken, nurseClaim, nurseTokenValid,
 } from './accounts.mjs';
-import { loadPros, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
+import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY } from '../src/config.js';
 import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, shiftEndAbs } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
+import rules from '../src/data/eligibility.js';
 import {
   schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
-  requestReplacement, swapYoga, scheduleYogaClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
+  requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
+  bookRescueNights, bookSelfShifts,
 } from '../src/lib/bookings.js';
 import { daySlots } from '../src/lib/slots.js';
-import { sessionMinutes, getNursingPackage, bookingTitle } from '../src/lib/catalog.js';
+import { sessionMinutes, getNursingPackage, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED } from '../src/lib/catalog.js';
 import { placeParts, googleParts } from '../src/lib/place.js';
+import { PACKAGE_TARGETS, BANNER_RATIOS } from '../src/lib/offers.js';
 import { trackOpen, startSaveOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
@@ -53,6 +56,8 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
 const sessions = new Map();
 const SESSION_HOURS = 12;
 const digest = (s) => createHash('sha256').update(String(s)).digest();
+// Over HTTPS (PUBLIC_URL https://…, or a trusted proxy that says so) the cookie is never sent over plain HTTP.
+const secure = (req) => (/^https:/i.test(process.env.PUBLIC_URL ?? '') || (process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '');
 const cookieToken = (req) => (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith('cw_admin='))?.slice(9);
 function isAdmin(req) {
   const t = cookieToken(req);
@@ -207,10 +212,11 @@ route('POST', '/api/app/nurse/device', async ({ req, body }) => {
 
 // Push alerts through Expo's push service (EXPO_PUSH_URL: a stand-in for tests). Android needs the app's Firebase (FCM V1)
 // key uploaded to EAS once; until then Expo answers an error and the alert is skipped (the message is still saved).
+// Answers true when Expo accepted the alert for at least one of her phones.
 async function pushNurse(nurseId, { title, body, data }) {
   try { // never throws: a failed alert must not break sending the message
     const [rows] = await db().query('SELECT token FROM nurse_devices WHERE nurse_id = ?', [nurseId]);
-    if (!rows.length) return;
+    if (!rows.length) return false;
     const url = process.env.EXPO_PUSH_URL || 'https://exp.host/--/api/v2/push/send';
     const msgs = rows.map((r) => ({ to: r.token, title, body, data, sound: 'default', priority: 'high', channelId: 'default' }));
     const res = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(10000), headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(msgs) });
@@ -219,7 +225,8 @@ async function pushNurse(nurseId, { title, body, data }) {
     if (gone.length) await db().query('DELETE FROM nurse_devices WHERE token IN (?)', [gone]);
     const bad = (out?.data ?? []).find((x) => x?.status === 'error' && x?.details?.error !== 'DeviceNotRegistered');
     if (bad || !res.ok) console.log('Nurse push failed:', bad?.message ?? res.status);
-  } catch (e) { console.log('Nurse push failed:', e.message); }
+    return res.ok && (out?.data ?? []).some((x) => x?.status === 'ok');
+  } catch (e) { console.log('Nurse push failed:', e.message); return false; }
 }
 
 // ===== Live nurse tracking (rules: src/lib/tracking.js) =========================================================
@@ -624,7 +631,8 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
     if (draft.kind === 'package') return confirmPackageBooking(d, draft, { ...ctx, method: m });
     const { cal: _clientCal, ...plain } = draft; // a Cal.com booking is only ever made here, never taken from the app
     const pro = await calEventOf(plain.proId);
-    if (!pro) return confirmConsultBooking(d, plain, { ...ctx, method: m });
+    // A group class (fixed times set in the dashboard) is never booked on Cal.com: everyone joins the same class.
+    if (!pro || groupClass(plain.serviceId)) return confirmConsultBooking(d, plain, { ...ctx, method: m });
     // Expert with a Cal.com calendar: every rule is checked first. Only a booking that would be paid and
     // saved is made on Cal.com, so a refused or failed payment never takes the expert's time.
     const trial = confirmConsultBooking(d, { ...plain, cal: { uid: 'pending', date: plain.date, start: plain.time, end: plain.time } }, { ...ctx, method: m });
@@ -682,9 +690,9 @@ const ACTIONS = {
       const invoiceNo = await nextInvoiceNo(ctx.conn);
       db2 = { ...db2, payments: db2.payments.map((x) => (x.id === r.booking.paymentId ? { ...x, invoiceNo } : x)) };
       // What the invoice says, kept with the booking as it was when paid: the family's name, what was booked and the
-      // address given when booking (nurse care: its care address). An issued invoice never changes when the family
+      // address chosen when booking (nurse care: its care address). An issued invoice never changes when the family
       // edits their profile or addresses later, or the catalogue renames a service.
-      const a = r.booking.address ?? d.addresses?.[0] ?? {};
+      const a = r.booking.address ?? d.addresses?.find((x) => x.id === args.draft?.billingAddressId) ?? d.addresses?.[0] ?? {};
       const billingAddress = { name: d.customer?.name ?? '', title: bookingTitle(r.booking) ?? '',
         line1: a.line1 ?? '', line2: a.line2 ?? '', area: a.area ?? '', city: a.city ?? '', pincode: a.pincode ?? '' };
       db2 = { ...db2, bookings: db2.bookings.map((x) => (x.id === r.booking.id ? { ...x, billingAddress } : x)) };
@@ -695,7 +703,9 @@ const ACTIONS = {
   replace: (d, { planId, data = {} }, ctx) => requestReplacement(d, planId, data, ctx.now),
   scheduleSession: (d, input = {}, ctx) => schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true }),
   swapYoga: (d, { bookingId, optionId }, ctx) => swapYoga(d, bookingId, optionId, ctx.now, ctx.nowMs),
-  scheduleYoga: (d, input = {}, ctx) => scheduleYogaClasses(d, input, ctx.now),
+  rescue: (d, { bookingId, dates, nurseId }, ctx) => bookRescueNights(d, bookingId, dates, nurseId, ctx.now, ctx.nowMs),
+  extraShift: (d, { bookingId, dates, nurseId }, ctx) => bookSelfShifts(d, bookingId, 'extra', dates, nurseId, ctx.now, ctx.nowMs),
+  scheduleYoga: (d, input = {}, ctx) => scheduleClasses(d, input, ctx.now), // any group class in a package (name kept for older apps)
   async reschedule(d, { sessionId, date, time }, ctx) {
     const s = d.sessions.find((x) => x.id === sessionId);
     if (!s?.calUid) return rescheduleSession(d, sessionId, date, time, ctx.now, null);
@@ -725,7 +735,13 @@ route('POST', '/api/app/act', async ({ req, body }) => {
     const ordered = body.action === 'pay' && body.args?.razorpay?.orderId
       ? (await conn.query('SELECT * FROM payment_orders WHERE order_id = ? FOR UPDATE', [String(body.args.razorpay.orderId).slice(0, 40)]))[0][0] : null;
     const draft = ordered ? JSON.parse(typeof ordered.draft === 'string' ? ordered.draft : JSON.stringify(ordered.draft)) : body.args?.draft;
-    const d = await familyData(conn, id, clock, shared, body.action === 'pay' && draft?.kind === 'nursing' ? String(draft.nurseId ?? '') : '');
+    // Booking a nurse (a nursing package, rescue nights or the extra shift) locks her first.
+    const lockNurse = body.action === 'pay' && draft?.kind === 'nursing' ? draft.nurseId : ['rescue', 'extraShift'].includes(body.action) ? body.args?.nurseId : '';
+    // Booking or moving an expert's session locks her too, so two families cannot take the same time at the same moment.
+    const lockExpert = body.action === 'pay' ? (!['nursing', 'package'].includes(draft?.kind) ? draft?.proId : '')
+      : body.action === 'scheduleSession' ? body.args?.proId
+      : body.action === 'reschedule' ? (await conn.query('SELECT pro_id FROM sessions WHERE id = ? AND customer_id = ?', [String(body.args?.sessionId ?? ''), id]))[0][0]?.pro_id : '';
+    const d = await familyData(conn, id, clock, shared, String(lockNurse ?? ''), true, String(lockExpert ?? ''));
     calWork.undo.length = 0;
     const r = await act(d, { ...(body.args ?? {}), ...(ordered && { draft }) }, { now: clock, nowMs: Date.now(), ...calWork, conn, customerId: id, order: ordered });
     if (r.error) throw fail(409, r.error);
@@ -743,8 +759,10 @@ route('POST', '/api/app/act', async ({ req, body }) => {
 // experts' Cal.com free times). Booking a nurse (nurseId): she is locked first, then other families' shifts with her
 // are read again. A locking read sees what was saved meanwhile, so a booking that just took her is not missed.
 // Outside a transaction (conn = db(), lock false) nothing is locked: for pricing only.
-async function familyData(conn, id, clock, shared, nurseId, lock = true) {
+async function familyData(conn, id, clock, shared, nurseId, lock = true, expertId = '') {
   let others = shared.nurseShifts;
+  let external = shared.externalExpertSlots;
+  if (expertId && lock) external = [...external.filter((x) => x.proId !== expertId), ...await expertBusy(conn, expertId, id, addDays(clock.date, -1))];
   if (nurseId) {
     if (lock) await conn.query('SELECT id FROM professionals WHERE id = ? FOR UPDATE', [nurseId]);
     const [fresh] = await conn.query(`SELECT nurse_id, date, start, end, shift_type FROM nurse_shifts WHERE nurse_id = ? AND customer_id <> ? AND date >= ?${lock ? ' FOR SHARE' : ''}`, [nurseId, id, addDays(clock.date, -1)]);
@@ -753,7 +771,15 @@ async function familyData(conn, id, clock, shared, nurseId, lock = true) {
   }
   const mine = await loadCustomer(id, conn);
   return { ...mine, nurseShifts: [...mine.nurseShifts, ...others], nurseLeaves: shared.nurseLeaves,
-    externalExpertSlots: shared.externalExpertSlots, reservations: [], demoClock: clock };
+    externalExpertSlots: external, reservations: [], demoClock: clock };
+}
+
+// Booking an expert (inside a transaction): she is locked first, then other families' online sessions with her are read
+// again. Like the nurse lock above: a booking that just took her time is seen, never missed.
+async function expertBusy(conn, proId, customerId, from) {
+  await conn.query('SELECT id FROM professionals WHERE id = ? FOR UPDATE', [proId]);
+  const [rows] = await conn.query(`SELECT date, start, end FROM sessions WHERE pro_id = ? AND customer_id <> ? AND mode = 'online' AND status <> 'cancelled' AND date >= ? FOR SHARE`, [proId, customerId, from]);
+  return rows.map((r) => ({ proId, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) }));
 }
 
 // ===== Razorpay ==================================================================================
@@ -1151,13 +1177,13 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
   if (!process.env.ADMIN_EMAIL || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
   const token = randomBytes(24).toString('base64url');
   sessions.set(token, Date.now() + SESSION_HOURS * 3600e3);
-  res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}`);
+  res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}${secure(req)}`);
   return { ok: true };
 }), { admin: false });
 
 route('POST', '/api/admin/logout', noDb(async ({ req, res }) => {
   sessions.delete(cookieToken(req));
-  res.setHeader('Set-Cookie', 'cw_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+  res.setHeader('Set-Cookie', `cw_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure(req)}`);
   return { ok: true };
 }), { admin: false });
 
@@ -1295,12 +1321,13 @@ route('GET', '/api/admin/overview', async () => {
     return { bookingId: b.id, customer: L.customers[b.customer_id]?.name, customerId: b.customer_id, nurse: L.proName(b.pro_id), end };
   }).filter((p) => p.end >= t.date && p.end <= addDays(t.date, 3)).sort((a, b) => a.end.localeCompare(b.end));
 
-  const paid = payments.filter((p) => p.status === 'paid');
+  const bookingById = new Map(bookings.map((b) => [b.id, b]));
+  // Collections: payments for bookings that are not cancelled (a cancelled booking's money is not counted as kept).
+  const paid = payments.filter((p) => p.status === 'paid' && bookingById.get(p.booking_id)?.status !== 'cancelled');
   const month = t.date.slice(0, 7);
   const lastMonth = addDays(`${month}-01`, -1).slice(0, 7);
   const days = Array.from({ length: 14 }, (_, i) => addDays(t.date, i - 13));
   const revenueByService = {};
-  const bookingById = new Map(bookings.map((b) => [b.id, b]));
   for (const p of paid.filter((x) => x.date.startsWith(month))) {
     const b = bookingById.get(p.booking_id);
     const name = b ? L.serviceName(b.service_id) : 'Other';
@@ -1397,6 +1424,20 @@ async function todaysCheckins(L, homeToday, leaves, t) {
 }
 
 // Packages sold this month: pregnancy (by month), nursing care (by package, plus extensions), expert session packages.
+// Packages sold in one month (?month=YYYY-MM, up to this month; this month by default), for the overview's Package sales
+// table and package cards.
+route('GET', '/api/admin/packages', async ({ query }) => {
+  const t = now();
+  const L = await lookups();
+  const thisMonth = t.date.slice(0, 7);
+  const want = String(query.get('month') ?? '');
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(want) && want <= thisMonth ? want : thisMonth;
+  const [bookings] = await db().query('SELECT * FROM bookings');
+  const roots = bookings.filter((b) => b.type === 'nursing' && !b.extends_booking_id && b.status !== 'cancelled');
+  const activePlans = roots.filter((b) => bookings.some((x) => (x.id === b.id || x.extends_booking_id === b.id) && x.end_date >= t.date)).length;
+  return { month, ...await packagesSold(bookings, month, await packagesToSchedule(L, bookings), activePlans) };
+});
+
 async function packagesSold(bookings, month, toSchedule, activePlans) {
   const sold = bookings.filter((b) => b.created_at.startsWith(month) && b.status !== 'cancelled');
   const total = (l) => ({ count: l.length, amount: l.reduce((a, b) => a + b.amount, 0) });
@@ -1485,29 +1526,13 @@ route('GET', '/api/admin/packages/:id/slots', async ({ params, query }) => {
 route('POST', '/api/admin/packages/:id/sessions', async ({ params, body }) => {
   await loadPros(); // the shared booking rules see the current team
   const b = await loadPackage(params.id);
-  const external = body.proId ? await othersBusy(String(body.proId), b.customer_id) : [];
-  const out = await changeCustomer(b.customer_id, (data) => schedulePackageSession(data, {
+  const out = await changeCustomer(b.customer_id, async (data, conn) => schedulePackageSession(data, {
     bookingId: b.id, serviceId: String(body.serviceId ?? ''), proId: String(body.proId ?? ''), date: String(body.date ?? ''), start: String(body.start ?? ''),
-  }, now(), external));
+  }, now(), body.proId ? await expertBusy(conn, String(body.proId), b.customer_id, addDays(now().date, -1)) : []));
   return { ok: true, session: out.session };
 });
 
-// ===== Admin: bookings and payments ===============================================================
-route('GET', '/api/admin/bookings', async () => {
-  const L = await lookups();
-  const [rows] = await db().query('SELECT * FROM bookings ORDER BY created_at DESC, id DESC');
-  const [sess] = await db().query('SELECT booking_id, date, start, status FROM sessions ORDER BY date, start');
-  const t = now();
-  return rows.map((b) => {
-    const s = sess.filter((x) => x.booking_id === b.id && x.status !== 'cancelled');
-    const next = s.find((x) => x.date > t.date || (x.date === t.date && x.start >= t.time));
-    return { id: b.id, type: b.type, service: b.type === 'package' ? b.option_label : L.serviceName(b.service_id), option: b.option_label, customer: L.customers[b.customer_id]?.name ?? b.customer_id,
-      customerId: b.customer_id, pro: L.proName(b.pro_id), proId: b.pro_id, amount: b.amount, status: b.status, paymentStatus: b.payment_status,
-      start: b.start_date ?? s[0]?.date, end: b.end_date ?? s.at(-1)?.date, next: next ? `${next.date} ${next.start}` : null,
-      sessions: s.length, extendsBookingId: b.extends_booking_id, createdAt: b.created_at, shiftType: b.shift_type };
-  });
-});
-
+// ===== Admin: families and payments ==============================================================
 // Family accounts, for the Families page: who they are, what they booked, and whether they asked to be deleted.
 route('GET', '/api/admin/customers', async () => {
   const t = now();
@@ -1559,9 +1584,11 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
 
 route('GET', '/api/admin/payments', async () => {
   const L = await lookups();
-  const [rows] = await db().query('SELECT p.*, b.service_id, b.type FROM payments p LEFT JOIN bookings b ON b.id = p.booking_id ORDER BY p.date DESC, p.id DESC');
-  return rows.map((p) => ({ id: p.id, bookingId: p.booking_id, customer: L.customers[p.customer_id]?.name ?? p.customer_id, service: L.serviceName(p.service_id),
-    amount: p.amount, method: p.method, status: p.status, date: p.date, invoiceNo: p.invoice_no }));
+  const [rows] = await db().query('SELECT p.*, b.service_id, b.type, b.status AS booking_status, b.option_label, b.shift_type, b.pro_id, b.extends_booking_id FROM payments p LEFT JOIN bookings b ON b.id = p.booking_id ORDER BY p.date DESC, p.id DESC');
+  return rows.map((p) => ({ id: p.id, bookingId: p.booking_id, customer: L.customers[p.customer_id]?.name ?? p.customer_id,
+    service: p.type === 'package' ? p.option_label : L.serviceName(p.service_id), option: p.type === 'package' ? null : p.option_label, shiftType: p.shift_type,
+    extendsBookingId: p.extends_booking_id, pro: p.pro_id ? L.proName(p.pro_id) : null,
+    amount: p.amount, method: p.method, status: p.status, date: p.date, invoiceNo: p.invoice_no, bookingCancelled: p.booking_status === 'cancelled' }));
 });
 
 // ===== Admin: nurses and experts =================================================================
@@ -1572,7 +1599,7 @@ const proKey = (p) => createHash('sha256').update(JSON.stringify(proToRow(p))).d
 route('GET', '/api/admin/pros', async () => {
   const pros = (await loadPros()).map((p) => ({ ...p, key: proKey(p) }));
   const [leaves] = await db().query('SELECT * FROM leaves ORDER BY from_date');
-  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services, now: now() };
+  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services, consultation: packageData.consultation, now: now() };
 });
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -1610,8 +1637,25 @@ function cleanPro(b, existing) {
     if (!p.services.length) throw fail(400, 'Choose at least one service.');
     if (!p.schedule.workDays.length) throw fail(400, 'Choose at least one working day.');
     if (!p.schedule.slots.length || !p.schedule.slots.every((s) => TIME.test(s))) throw fail(400, 'Add slot start times like 10:00, 14:30.');
+    p.prices = cleanPrices(b.prices, p.services);
   }
   return p;
+}
+// An expert's own prices for the options of the services she offers, in whole rupees. Only prices that differ
+// from the standard one are kept, so a later change to a standard price still reaches her other options.
+// Free options (the free first call) stay free.
+function cleanPrices(given, offered) {
+  const out = {};
+  for (const id of offered) {
+    for (const o of packageData.consultation[id] ?? []) {
+      const v = given?.[o.id];
+      if (!(o.price > 0) || v === undefined || v === null || v === '') continue;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 1 || n > 200000) throw fail(400, `Enter the price of ${services.find((s) => s.id === id)?.name} · ${o.label} in whole rupees (at least ₹1).`);
+      if (n !== o.price) out[o.id] = n;
+    }
+  }
+  return out;
 }
 // A nurse is recognised in the app by her email and mobile number, so no two nurses may share either:
 // the second one could never sign in as herself.
@@ -1663,6 +1707,213 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   if (existing.photo !== p.photo) await removeUpload(existing.photo); // the old photo is no longer used
   await loadPros();
   return { id: params.id };
+});
+
+// --- expert services: the built-in ones (only their names can change here) and the ones added in the dashboard ---
+route('GET', '/api/admin/services', async () => {
+  const pros = await loadPros();
+  const custom = await loadServices();
+  const list = services.filter((s) => s.kind === 'expert').map((s) => {
+    const c = !isBuiltIn(s.id) && custom.find((x) => x.id === s.id);
+    return { ...(c ? { ...c, custom: true } : { id: s.id, name: s.name, short: s.short, about: s.about ?? '', custom: false, active: true, removed: !!s.removed, classTimes: CLASS_SERVICES.includes(s.id) ? (CLASS_REQUIRED.includes(s.id) ? 'required' : 'optional') : null, pregnancy: rules.pregnancy[s.id] ?? null, postpartum: rules.postpartum[s.id] ?? [], options: packageData.consultation[s.id] ?? [] }), group: groupClass(s.id) };
+  });
+  // packaged: services that come inside a package (they stay there even when removed from booking on their own)
+  const packaged = [...new Set([...JSON.stringify(packageData).matchAll(/"serviceId":"([^"]+)"/g)].map((m) => m[1]))];
+  return { services: list, packaged, babyAges: rules.babyAges, experts: pros.filter((p) => p.role !== 'nurse').map((p) => ({ id: p.id, name: p.name, services: p.services ?? [] })) };
+});
+
+// A service's name, short name and about. No two services may share a name or short name (capitals, spaces and
+// punctuation ignored), so families never see two services that look the same.
+function cleanNames(b, id) {
+  const tidy = (v) => String(v ?? '').trim().replace(/\s+/g, ' ');
+  const name = tidy(b.name);
+  if (!/[a-z0-9]/i.test(name) || name.length > 60) throw fail(400, 'Enter a service name (up to 60 letters).');
+  const short = tidy(b.short) || name;
+  if (short.length > 30) throw fail(400, 'Keep the short name to 30 letters or fewer.');
+  const clash = sameNamed(name, id);
+  if (clash) throw fail(409, `There is already a service called ${clash.name}. Choose a different name.`);
+  const clashShort = short !== name && sameNamed(short, id);
+  if (clashShort) throw fail(409, `The short name ${short} is already used by ${clashShort.name}. Choose a different short name.`);
+  return { name, short, about: tidy(b.about).slice(0, 300) };
+}
+function cleanService(b, existing) {
+  const { name, short, about } = cleanNames(b, existing?.id);
+  const id = existing?.id ?? newServiceId(name);
+  let pregnancy = null;
+  if (b.pregnancy) {
+    const [from, to] = (Array.isArray(b.pregnancy) ? b.pregnancy : []).map(Number);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to > 9 || from > to) throw fail(400, 'Choose pregnancy months between 1 and 9.');
+    pregnancy = [from, to];
+  }
+  const given = new Set(list(b.postpartum));
+  const postpartum = rules.babyAges.map((a) => a.id).filter((a) => given.has(a));
+  if (!pregnancy && !postpartum.length) throw fail(400, 'Choose who can book it: pregnancy months, baby ages or both.');
+  // A group class: one class at fixed weekly days and time, and every option is that long.
+  const group = cleanGroup(b.group);
+  const rows = (Array.isArray(b.options) ? b.options : []).map((o) => (group ? { ...o, duration: toMin(group.end) - toMin(group.start) } : o));
+  if (!rows.length || rows.length > 8) throw fail(400, 'Add 1 to 8 booking options.');
+  // An option keeps its ID when edited (experts' own prices and open bookings point at it); a new one gets the next.
+  const old = new Set((existing?.options ?? []).map((o) => o.id));
+  let n = Math.max(0, ...[...old].map((x) => Number(x.split('-o').pop()) || 0));
+  const int = (v, lo, hi) => { const x = Number(v); return Number.isInteger(x) && x >= lo && x <= hi ? x : null; };
+  const options = rows.map((o, i) => {
+    const label = String(o.label ?? '').trim();
+    const sessions = int(o.sessions, 1, 30), duration = int(o.duration, 15, 180), price = int(o.price, 1, 200000);
+    if (!label || label.length > 40) throw fail(400, `Option ${i + 1}: enter a name (up to 40 letters), e.g. Single session.`);
+    if (!sessions) throw fail(400, `${label}: sessions must be a whole number from 1 to 30.`);
+    if (!duration) throw fail(400, `${label}: minutes must be from 15 to 180.`);
+    if (!price) throw fail(400, `${label}: enter the price in whole rupees (at least ₹1).`);
+    const x = { id: old.has(o.id) ? o.id : `${id}-o${++n}`, label, sessions, duration, price };
+    return sessions > 1 ? { ...x, frequencyDays: 7, validityDays: sessions * 7 + 14 } : x; // weekly, with two spare weeks
+  });
+  return { id, name, short, about, pregnancy, postpartum, options, group, active: b.active !== false };
+}
+// A group class at fixed weekly times: { days, start, minutes } in, { days, start, end } out; null for none.
+function cleanGroup(g) {
+  if (!g) return null;
+  const days = [...new Set((g.days ?? []).map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
+  const start = String(g.start ?? '');
+  const minutes = Number(g.minutes);
+  if (!days.length) throw fail(400, 'Choose the day or days of the group class.');
+  if (!TIME.test(start)) throw fail(400, 'Enter the class start time, e.g. 11:00.');
+  if (!Number.isInteger(minutes) || minutes < 15 || minutes > 180 || toMin(start) + minutes > 24 * 60) throw fail(400, 'The class must be 15 to 180 minutes long and end the same day.');
+  return { days, start, end: fromMin(toMin(start) + minutes) };
+}
+function newServiceId(name) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'service';
+  let id = base;
+  for (let i = 2; services.some((s) => s.id === id); i++) id = `${base}-${i}`;
+  return id;
+}
+const serviceRow = (s) => ({ name: s.name, short: s.short, about: s.about, pregnancy: s.pregnancy ? JSON.stringify(s.pregnancy) : null, postpartum: JSON.stringify(s.postpartum), options: JSON.stringify(s.options), group_class: s.group ? JSON.stringify(s.group) : null, active: s.active ? 1 : 0 });
+
+route('POST', '/api/admin/services', async ({ body }) => {
+  await loadServices();
+  const s = cleanService(body);
+  const row = serviceRow(s);
+  await tx(async (conn) => {
+    const [[m]] = await conn.query('SELECT COALESCE(MAX(sort_order), 0) AS n FROM custom_services FOR UPDATE');
+    await conn.query(`INSERT INTO custom_services (id, ${Object.keys(row).join(', ')}, sort_order) VALUES (?, ${Object.keys(row).map(() => '?').join(', ')}, ?)`, [s.id, ...Object.values(row), m.n + 1]);
+    await bumpVersion(conn);
+  });
+  await loadPros();
+  return { id: s.id };
+});
+
+route('PUT', '/api/admin/services/:id', async ({ params, body }) => {
+  const custom = await loadServices();
+  // A built-in service: only its name, short name and about change (kept as a row with no options of its own), and
+  // for Garbha Samskar and the yoga classes, the fixed class days and time.
+  if (isBuiltIn(params.id) && getService(params.id).kind === 'expert') {
+    const n = cleanNames(body, params.id);
+    const classes = CLASS_SERVICES.includes(params.id);
+    const group = classes ? cleanGroup(body.group) : null;
+    if (classes && !group && CLASS_REQUIRED.includes(params.id)) throw fail(400, `${n.name} classes need a day and time: packages book them.`);
+    await db().query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, group_class) VALUES (?, ?, ?, ?, '[]', '[]', ?)
+      ON DUPLICATE KEY UPDATE name = VALUES(name), short = VALUES(short), about = VALUES(about), group_class = VALUES(group_class)`,
+      [params.id, n.name, n.short, n.about, group ? JSON.stringify(group) : null]);
+    await bumpVersion();
+    await loadPros();
+    return { id: params.id };
+  }
+  const existing = custom.find((s) => s.id === params.id);
+  if (!existing) throw fail(404, 'There is no such service.');
+  const row = serviceRow(cleanService(body, existing));
+  await db().query(`UPDATE custom_services SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
+  await bumpVersion();
+  await loadPros();
+  return { id: params.id };
+});
+
+// Removes a service: families can no longer book it on its own. It is kept (removed = 1), so past bookings keep its
+// name and experts keep it ticked; a built-in one still comes inside the packages that include it. Restore undoes it.
+async function setRemoved(id, removed) {
+  await loadServices();
+  const s = getService(id);
+  if (!s || s.kind !== 'expert' || id === 'free-consult') throw fail(404, 'There is no such service.');
+  if (isBuiltIn(id)) {
+    await db().query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, removed) VALUES (?, ?, ?, ?, '[]', '[]', ?)
+      ON DUPLICATE KEY UPDATE removed = VALUES(removed)`, [id, s.name, s.short, s.about ?? '', removed ? 1 : 0]);
+  } else {
+    await db().query('UPDATE custom_services SET removed = ? WHERE id = ?', [removed ? 1 : 0, id]);
+  }
+  await bumpVersion();
+  await loadPros();
+  return { id, removed };
+}
+route('DELETE', '/api/admin/services/:id', ({ params }) => setRemoved(params.id, true));
+route('POST', '/api/admin/services/:id/restore', ({ params }) => setRemoved(params.id, false));
+
+// --- offers: money off expert services between two dates, shown as the first Home banner in the app ---------
+const OFFER_PHOTOS = ['care', 'feeding', 'pregnancy', 'nursing', 'wellness']; // assets/home/banners/<name>.jpg
+const UPLOADED = /^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/; // saved by /api/admin/upload
+route('GET', '/api/admin/offers', async () => {
+  await loadPros();
+  return { offers: await loadOffers(), today: now().date, photos: OFFER_PHOTOS,
+    services: services.filter((s) => s.kind === 'expert' && s.active !== false && !s.removed).map((s) => ({ id: s.id, name: s.name })), packages: PACKAGE_TARGETS };
+});
+function cleanOffer(b, existing) {
+  const title = String(b.title ?? '').trim().replace(/\s+/g, ' ');
+  if (title.length > 80) throw fail(400, 'Keep the title to 80 letters or fewer.');
+  if (!title && !b.image) throw fail(400, 'Enter the banner headline, e.g. 20% off lactation consultations (or upload your own banner image).');
+  const text = String(b.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 160);
+  const kind = ['amount', 'none'].includes(b.kind) ? b.kind : 'percent'; // none: a marketing banner, no discount
+  const ids = [...new Set(list(b.services))];
+  if (!ids.length && kind !== 'none') throw fail(400, 'Choose what the offer is for: packages, services or both.');
+  const pkg = (id) => PACKAGE_TARGETS.some((t) => t.id === id);
+  if (ids.some((id) => !pkg(id) && !getService(id))) throw fail(400, 'Choose the services again: one of them no longer exists.');
+  if (ids.some((id) => !pkg(id) && getService(id).kind !== 'expert')) throw fail(400, 'For nurse care, choose Nurse + Expert or Nurse only packages.');
+  const value = kind === 'none' ? 0 : Number(b.value);
+  if (kind !== 'none' && (!Number.isInteger(value) || value < 1 || value > (kind === 'percent' ? 90 : 100000))) {
+    throw fail(400, kind === 'percent' ? 'Enter the discount as a whole percent from 1 to 90.' : 'Enter the discount in whole rupees (at least ₹1).');
+  }
+  const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v)) ? String(v) : null);
+  const from = day(b.from), to = day(b.to);
+  if (!from || !to) throw fail(400, 'Choose the first and last day of the offer.');
+  if (to < from) throw fail(400, 'The last day must be on or after the first day.');
+  if (to < now().date && to !== existing?.to) throw fail(400, 'The last day has already passed.');
+  const photo = b.photo ?? 'care';
+  if (!OFFER_PHOTOS.includes(photo) && !UPLOADED.test(photo)) throw fail(400, 'Choose the banner photo again.'); // built-in, or uploaded here
+  const image = b.image || null; // the whole banner as one designed image
+  if (image && !UPLOADED.test(image)) throw fail(400, 'Upload your banner image again.');
+  const ratio = BANNER_RATIOS.includes(b.ratio) ? b.ratio : '3:2'; // the image banner's shape on Home
+  const shift = ['day', 'night'].includes(b.shift) ? b.shift : 'any';
+  if (shift !== 'any' && !ids.some((id) => id === 'nurse-expert' || id === 'nurse-only')) throw fail(400, 'Day only or Night only is for nurse packages: tick Nurse + Expert or Nurse only packages.');
+  return { title, text, services: JSON.stringify(ids), kind, value, from_date: from, to_date: to, first_only: b.firstOnly ? 1 : 0, photo, shift, image, ratio, active: b.active === false ? 0 : 1 };
+}
+route('POST', '/api/admin/offers', async ({ body }) => {
+  await loadPros();
+  const row = cleanOffer(body);
+  const [r] = await db().query(`INSERT INTO offers (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`, Object.values(row));
+  await bumpVersion(); // the apps pick it up on their next sync
+  await loadOffers();
+  return { id: r.insertId };
+});
+route('PUT', '/api/admin/offers/:id', async ({ params, body }) => {
+  await loadPros();
+  const existing = (await loadOffers()).find((o) => String(o.id) === params.id);
+  if (!existing) throw fail(404, 'There is no such offer.');
+  const row = cleanOffer(body, existing);
+  await db().query(`UPDATE offers SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), existing.id]);
+  await bumpVersion();
+  await dropOfferUploads(existing); // uploaded pictures no longer used
+  return { id: existing.id };
+});
+
+// Reloads the offers, then removes the old offer's uploaded photo and image unless an offer still shows them.
+async function dropOfferUploads(old) {
+  const used = new Set((await loadOffers()).flatMap((o) => [o.photo, o.image]));
+  for (const p of [old.photo, old.image]) if (p && !used.has(p)) await removeUpload(p);
+}
+
+// Deletes an offer or banner. Bookings already made with it keep their price and the offer's name (stored with them).
+route('DELETE', '/api/admin/offers/:id', async ({ params }) => {
+  const existing = (await loadOffers()).find((o) => String(o.id) === params.id);
+  if (!existing) throw fail(404, 'This offer was already deleted.');
+  await db().query('DELETE FROM offers WHERE id = ?', [existing.id]);
+  await bumpVersion(); // the banner leaves the apps on their next sync
+  await dropOfferUploads(existing); // pictures uploaded for it (the app's own photos are never removed)
+  return { ok: true };
 });
 
 // A change to a nurse or expert must not leave booked families without them: refused while booked work
@@ -1754,7 +2005,7 @@ route('DELETE', '/api/admin/leaves/:id', async ({ params }) => {
 // Photos live in the project folder (served from there), wherever the server is started from.
 const fromRoot = (rel) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
 const removeUpload = async (photo) => {
-  if (/^assets\/uploads\/pro-[a-f0-9]+\.(jpg|png|webp)$/.test(photo ?? '')) await unlink(fromRoot(photo)).catch(() => {});
+  if (UPLOADED.test(photo ?? '')) await unlink(fromRoot(photo)).catch(() => {});
 };
 
 // Profile photo: JPEG/PNG/WebP sent as a data URL, saved under assets/uploads.
@@ -1927,49 +2178,15 @@ async function sendCoverMessages({ family, bookingIds, fromId, toId, out, reason
   ]);
 }
 
+// Saves each message; a nurse's goes to her phone as a push alert (the nurse app), and is kept as 'sent' when Expo took it.
 async function saveMessages(list) {
   for (const m of list) {
+    const pushed = m.kind === 'nurse' && await pushNurse(m.to.id, { title: m.subject, body: m.body, data: { type: 'visits' } });
     await db().query(`INSERT INTO messages (recipient_kind, recipient_id, recipient_name, phone, channel, status, subject, body, booking_id)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [m.kind, m.to.id, m.to.name, String(m.phone ?? m.to.phone ?? '').slice(0, 20), m.channel ?? 'whatsapp',
-      m.status ?? 'to_send', m.subject.slice(0, 120), m.body, m.bookingId ?? null]);
+      VALUES (?,?,?,?,?,?,?,?,?)`, [m.kind, m.to.id, m.to.name, String(m.phone ?? m.to.phone ?? '').slice(0, 20), m.kind === 'nurse' ? 'push' : m.channel ?? 'app',
+      pushed ? 'sent' : m.status ?? 'to_send', m.subject.slice(0, 120), m.body, m.bookingId ?? null]);
   }
 }
-
-// WhatsApp link with the message filled in. Indian 10-digit numbers get +91.
-const waLink = (phone, text) => {
-  let digits = String(phone ?? '').replace(/\D/g, '');
-  if (digits.length === 10) digits = `91${digits}`;
-  return digits.length >= 11 ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}` : null;
-};
-
-route('GET', '/api/admin/messages', async () => {
-  // The newest 300, plus every message still to send or unread however old, so none drops off the list.
-  const [rows] = await db().query(`SELECT *, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') AS at FROM messages
-    WHERE status IN ('to_send', 'new') OR id > (SELECT m.top FROM (SELECT COALESCE(MAX(id), 0) - 300 AS top FROM messages) m) ORDER BY id DESC`);
-  const pros = await loadPros();
-  return {
-    toSend: rows.filter((r) => r.status === 'to_send').length,
-    alerts: rows.filter((r) => r.status === 'new').length,
-    items: rows.map((r) => {
-      const phone = r.recipient_kind === 'nurse' ? (pros.find((p) => p.id === r.recipient_id)?.phone || r.phone) : r.phone;
-      return { id: r.id, at: r.at, kind: r.recipient_kind, toId: r.recipient_id, toName: r.recipient_name, phone, channel: r.channel,
-        status: r.status, subject: r.subject, body: r.body, bookingId: r.booking_id, whatsapp: r.channel === 'whatsapp' ? waLink(phone, r.body) : null };
-    }),
-  };
-});
-
-route('POST', '/api/admin/messages/:id', async ({ params, body }) => {
-  const [[m]] = await db().query('SELECT channel FROM messages WHERE id = ?', [params.id]);
-  if (!m) throw fail(404, 'Message not found.');
-  if (m.channel === 'dashboard') {
-    await db().query('UPDATE messages SET status = ? WHERE id = ?', [body.status === 'new' ? 'new' : 'read', params.id]);
-  } else {
-    const status = body.status === 'to_send' ? 'to_send' : 'sent';
-    await db().query("UPDATE messages SET status = ?, sent_at = IF(? = 'sent', NOW(), NULL) WHERE id = ? AND channel = 'whatsapp'", [status, status, params.id]);
-  }
-  await bumpVersion();
-  return { ok: true };
-});
 
 route('POST', '/api/admin/cover', async ({ body }) => {
   await loadPros();
@@ -2029,7 +2246,7 @@ route('POST', '/api/admin/replacements/:id/close', async ({ params }) => {
   await changeCustomer(r.customer_id, (data) => (data.replacementRequests.find((x) => x.id === params.id)?.status !== 'received'
     ? { error: 'This request is already closed.' } : { db: { ...data,
     replacementRequests: data.replacementRequests.map((x) => (x.id === params.id ? { ...x, status: 'closed', resolvedAt: t.date } : x)),
-    notifications: [{ id: `N-${data.counter + 1}-closed`, type: 'nurse_changed', title: 'Replacement request closed', body: 'The care team reviewed your request and your current nurse will continue.', date: t.date, time: t.time, link: '/bookings', read: false }, ...data.notifications],
+    notifications: [{ id: `N-${data.counter + 1}-closed`, type: 'nurse_changed', title: 'Replacement request closed', body: 'Your current nurse will continue.', date: t.date, time: t.time, link: '/bookings', read: false }, ...data.notifications],
     counter: data.counter + 1 } }));
   return { ok: true };
 });

@@ -172,15 +172,28 @@ async function sms(mobile, code) {
 // Sends a new code to a 10-digit mobile number.
 export async function sendCode(mobile) {
   const now = Date.now();
-  const [[row]] = await db().query('SELECT sent_at, sent_count FROM sms_codes WHERE mobile = ?', [mobile]);
+  const [[row]] = await db().query('SELECT * FROM sms_codes WHERE mobile = ?', [mobile]);
   if (row && now - row.sent_at < 30e3) throw tooMany(`Please wait ${Math.ceil((30e3 - (now - row.sent_at)) / 1000)} seconds before asking for a new code.`);
   const count = row && now - row.sent_at < 3600e3 ? row.sent_count + 1 : 1;
   if (count > 5) throw tooMany('Too many codes sent to this number. Please try again in an hour.');
   const code = String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
-  await sms(mobile, code);
-  await db().query(`INSERT INTO sms_codes (mobile, code_hash, tries, sent_count, sent_at, expires_at) VALUES (?,?,0,?,?,?)
-    ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), tries = 0, sent_count = VALUES(sent_count), sent_at = VALUES(sent_at), expires_at = VALUES(expires_at)`,
-  [mobile, codeHash(mobile, code), count, now, now + CODE_MIN * 60e3]);
+  // The send is claimed in one database step first, so two taps at the same moment send one SMS, not two.
+  const fresh = [codeHash(mobile, code), count, now, now + CODE_MIN * 60e3];
+  if (row) {
+    const [claim] = await db().query('UPDATE sms_codes SET code_hash = ?, tries = 0, sent_count = ?, sent_at = ?, expires_at = ? WHERE mobile = ? AND sent_at = ?', [...fresh, mobile, row.sent_at]);
+    if (!claim.affectedRows) throw tooMany('A code was just sent. Please wait 30 seconds before asking for a new one.');
+  } else {
+    try { await db().query('INSERT INTO sms_codes (mobile, code_hash, tries, sent_count, sent_at, expires_at) VALUES (?,?,0,?,?,?)', [mobile, ...fresh]); } catch (e) {
+      if (e.code === 'ER_DUP_ENTRY') throw tooMany('A code was just sent. Please wait 30 seconds before asking for a new one.');
+      throw e;
+    }
+  }
+  try { await sms(mobile, code); } catch (e) {
+    // Not sent: the number is as before (the earlier code still works, and the person can try again at once).
+    if (row) await db().query('UPDATE sms_codes SET code_hash = ?, tries = ?, sent_count = ?, sent_at = ?, expires_at = ? WHERE mobile = ? AND sent_at = ?', [row.code_hash, row.tries, row.sent_count, row.sent_at, row.expires_at, mobile, now]);
+    else await db().query('DELETE FROM sms_codes WHERE mobile = ? AND sent_at = ?', [mobile, now]);
+    throw e;
+  }
 }
 
 // Checks a code. Right: the code can't be used again. Wrong: throws.

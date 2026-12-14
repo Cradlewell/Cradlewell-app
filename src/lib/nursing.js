@@ -25,12 +25,6 @@ export function countServiceDays(start, end, weeklyOff = [0]) {
   return n;
 }
 
-export function weeklyOffDates(start, end, weeklyOff = [0]) {
-  const out = [];
-  for (let d = start; d <= end; d = addDays(d, 1)) if (weeklyOff.includes(dow(d))) out.push(d);
-  return out;
-}
-
 // First day care can start: today if the chosen shift has not started yet, otherwise tomorrow.
 // Never a weekly off (Sunday): then the next service day.
 export function earliestStart(now, shiftStart, weeklyOff = [0]) {

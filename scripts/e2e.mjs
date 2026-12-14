@@ -543,10 +543,10 @@ await step('persistence', async () => {
 });
 
 await step('back navigation', async () => {
-  await p.hash('/book/experts/lactation'); await p.click('Book Session'); await p.click('Follow-up consultation'); await p.click('Continue');
+  await p.hash('/book/experts/lactation'); await p.click('Book Session'); await p.click('Individual consultation'); await p.click('Continue');
   await p.click('Friday, 4 December', 'button.datechip'); await p.click('9:00 AM', 'button.slot');
   await p.click('Back', 'button.icon-btn'); await sleep(300);
-  check('24 Back keeps option selection', await p.evaluate('document.querySelector(".opt.selected")?.innerText.includes("Follow-up") === true'));
+  check('24 Back keeps option selection', await p.evaluate('document.querySelector(".opt.selected")?.innerText.includes("Individual consultation") === true'));
   await p.click('Continue');
   check('    ...and slot selection', (await p.evaluate('document.querySelector(".slot.selected")?.innerText')) === '9:00 AM');
 });

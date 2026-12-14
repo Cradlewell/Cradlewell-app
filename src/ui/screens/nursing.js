@@ -1,10 +1,11 @@
 import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, LocateButton } from '../components.js';
+import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
+import { nursingTarget } from '../../lib/offers.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice } from '../../lib/catalog.js';
-import { serviceDates, validateRange, countServiceDays, weeklyOffDates, searchNurses } from '../../lib/nursing.js';
+import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, nurseLimitMessage } from '../../lib/bookings.js';
-import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
+import { fmtDate, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
 
 // The first care day (also the default start date) and the package date rules live in lib/bookings.js,
@@ -13,22 +14,21 @@ export { nursingDatesError };
 
 // Book a Nurse, step 1: with or without expert sessions. Then the matching packages.
 const NURSE_TYPES = [
-  ['nurse', 'Without expert', 'A trained newborn nurse at your home, day or night.', 'assets/home/illustrations/nurse.jpg', 'heart-handshake'],
-  ['expert', 'With expert', 'Nurse at home, plus online sessions with our care experts.', 'assets/home/illustrations/expert.jpg', 'stethoscope'],
+  ['nurse', 'Without expert', 'assets/home/illustrations/nurse.jpg', 'heart-handshake'],
+  ['expert', 'With expert', 'assets/home/illustrations/expert.jpg', 'stethoscope'],
 ];
 export function NurseType() {
   const { draft, setDraft } = useStore();
   const choose = (type) => { setDraft({ kind: 'nursing', serviceId: draft.serviceId ?? 'newborn-nursing', nurseType: type }); navigate('/book/nursing'); };
   return html`<div>
-    <${TopBar} title="Book a Nurse" back="/home" />
+    <${TopBar} title="Book a Nurse" />
     <div class="page">
       <div class="page-intro">
         <h1 class="page-title" style="font-size:21px">How would you like your care?</h1>
-        <p class="sub">Choose one to see its packages.</p>
       </div>
-      ${NURSE_TYPES.map(([id, title, sub, photo, icon]) => html`<button class=${`card selectable nurse-type ${draft.nurseType === id ? 'selected' : ''}`} onClick=${() => choose(id)}>
+      ${NURSE_TYPES.map(([id, title, photo, icon]) => html`<button class=${`card selectable nurse-type ${draft.nurseType === id ? 'selected' : ''}`} onClick=${() => choose(id)}>
         <${TypePhoto} src=${photo} icon=${icon} />
-        <span class="grow"><span class="strong" style="font-size:17px">${title}</span><br /><span class="small muted">${sub}</span></span>
+        <span class="grow strong" style="font-size:17px">${title}</span>
         <${Icon} name="chevron-right" size=${20} />
       </button>`)}
     </div>
@@ -44,11 +44,10 @@ export function NursingPackages() {
   const withExpert = draft.nurseType === 'expert';
   const preferred = draft.preferredNurseId && getPerson(draft.preferredNurseId);
   return html`<div>
-    <${TopBar} title=${withExpert ? 'Nurse with expert' : 'Newborn nursing'} back="/book/nurse-type" />
+    <${TopBar} title=${withExpert ? 'Nurse with expert' : 'Newborn nursing'} />
     <div class="page">
       <div class="page-intro">
         <h1 class="page-title" style="font-size:21px">Choose a care package</h1>
-        <p class="sub">${withExpert ? 'A trained newborn nurse at your home, plus online expert sessions. After booking, choose a date and time for each expert session from Home or My Bookings.' : 'A trained newborn nurse at your home.'} Sundays are weekly offs.</p>
       </div>
       ${draft.serviceId === 'advance-nursing' && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Booking in advance? Choose a start date close to your expected delivery date. You can change it later with your care coordinator.</span></div>`}
       ${preferred && html`<div class="alert info small"><${Icon} name="heart-handshake" size=${18} /><span>You picked ${preferred.name}. Choose a package and dates to check her availability.</span></div>`}
@@ -94,19 +93,21 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
     </div>
     ${list.length === 0 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>No packages here yet. Please check the other option.</span></div>`}
     ${list.map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
-      <div class="row between">
-        <span class="strong" style="font-size:17px">${p.name}</span>
-        <span class="price">${rupees(packagePrice(p, shift))}</span>
+      <span class="row between pkg-head"><span class="strong" style="font-size:17px">${p.withExpert ? p.name.replace(/\s*\+\s*Expert$/, '') : p.name}</span>
+        ${p.badge && html`<span class="chip pkg-badge"><${Icon} name="thumbs-up" size=${13} /> ${p.badge}</span>`}</span>
+      <div class="pkg-price">
+        <span class="small muted">${p.withExpert ? '' : 'Trained newborn nurse at home'}</span>
+        <span class="pkg-total"><span class="pkg-per-day"><${OfferPrice} target=${nursingTarget(p)} price=${packagePrice(p, shift)} per=${p.serviceDays} shift=${shift} stack /></span><span class="small muted"> / ${shift === 'night' ? 'night' : 'day'}</span></span>
       </div>
+      <div class="divider"></div>
       <div class="stack-sm small">
-        <span class="row" style="gap:8px"><${Icon} name="calendar" size=${16} />${p.durationLabel}</span>
-        <span class="row" style="gap:8px"><${Icon} name=${shift === 'night' ? 'moon' : 'sun'} size=${16} />${p.shiftTypes.length > 1 ? (shift === 'night' ? '9 hours per night' : '8 hours per day') : p.hoursLabel}</span>
-        ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name=${/yoga/i.test(x) ? 'flower-2' : 'video'} size=${16} />${x}</span>`)}
+        <span class="row" style="gap:8px"><${Icon} name=${shift === 'night' ? 'moon' : 'sun'} size=${16} />${shift === 'night' ? '9 hrs/night' : '8 hrs/day'}</span>
+        ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name=${/yoga/i.test(x) ? 'flower-2' : /night/i.test(x) ? 'moon-star' : 'video'} size=${16} />${x}</span>`)}
       </div>
       ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the yoga classes for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
       ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
     </button>`)}
-    <p class="tiny muted">Demonstration prices. Sundays are weekly offs.</p>`;
+  `;
 }
 
 export function NursingDates() {
@@ -124,7 +125,6 @@ export function NursingDates() {
   const error = nursingDatesError(pkg, n, now);
   const shift = shiftOption(n.shiftType, n.shiftId);
   const address = db.addresses.find((a) => a.id === n.addressId);
-  const offs = n.start && n.end && n.end >= n.start ? weeklyOffDates(n.start, n.end, pkg.weeklyOff) : [];
   const days = n.start && n.end && n.end >= n.start ? countServiceDays(n.start, n.end, pkg.weeklyOff) : 0;
   const addrError = !address ? (db.addresses.length ? 'Choose the address where the nurse will come, or add a new one.' : 'Add the address where the nurse will come.') : null;
 
@@ -143,12 +143,12 @@ export function NursingDates() {
   };
 
   return html`<div>
-    <${TopBar} title="Care dates" back=${back} />
+    <${TopBar} title="Care dates" />
     <div class="page">
       <div class="stage-card">
         <span class="strong">${pkg.name}</span>
         <span><${Icon} name=${n.shiftType === 'night' ? 'moon' : 'sun'} size=${16} />${n.shiftType === 'night' ? 'Night shift' : 'Day shift'}</span>
-        <span><${Icon} name="credit-card" size=${16} />${rupees(packagePrice(pkg, n.shiftType))}</span>
+        <span><${Icon} name="credit-card" size=${16} />${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</span>
       </div>
       <div class="grid2">
         <div class="field"><label for="start">Care start date</label>
@@ -190,10 +190,9 @@ export function NursingDates() {
           <dt>Care start</dt><dd>${n.start ? fmtDate(n.start, 'full') : '—'}</dd>
           <dt>Care end</dt><dd>${n.end ? fmtDate(n.end, 'full') : '—'}</dd>
           <dt>Service days</dt><dd>${days}</dd>
-          <dt>Weekly offs</dt><dd>${offs.length ? `Sundays (${fmtDateRuns(offs)})` : 'Sundays (none in range)'}</dd>
           <dt>Shift</dt><dd>${fmtTimeRange(shift.start, shift.end)}</dd>
           <dt>Location</dt><dd>${address ? address.area : '—'}</dd>
-          <dt>Total</dt><dd class="strong">${rupees(packagePrice(pkg, n.shiftType))}</dd>
+          <dt>Total</dt><dd class="strong">${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</dd>
         </dl>
       </div>
       <div class="sticky-cta">
@@ -258,7 +257,7 @@ export function NurseList() {
   </article>`;
 
   return html`<div>
-    <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} back=${datesPage} />
+    <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} />
     <div class="page">
       <div class="stage-card">
         <span class="strong">${pkg.name}</span>

@@ -56,7 +56,7 @@ export function VisitDetails({ id }) {
     if (!s?.proId || apiBase == null || s.status === 'cancelled') return;
     chatContact(apiBase, { customer: db.customer.id, nurse: s.proId }).then(setContact, () => {});
   }, [s?.proId, apiBase]);
-  const top = html`<${TopBar} title="Visit Details" back="/home" />`;
+  const top = html`<${TopBar} title="Visit Details" />`;
   if (!s) return html`<div>${top}<div class="page"><${Empty} title="Visit not found." /></div></div>`;
 
   const planId = rootPlanId(db, s);

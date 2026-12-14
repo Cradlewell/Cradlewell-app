@@ -77,7 +77,7 @@ describe('backup nurse', () => {
     expect(next.sessions.find((s) => s.date === '2026-12-08').proId).toBe('CW-N-004');
     expect(next.bookings[0].proId).toBe('CW-N-001');
     expect(next.careTeam.includes('CW-N-004')).toBe(true);
-    expect(next.notifications[0].body).toBe("Priya R. is unavailable on Tuesday, 8 December. Reshma S. will come instead, at the usual shift time. About Reshma S.: B.Sc. Nursing, 7 years' experience, speaks English, Malayalam and Kannada.");
+    expect(next.notifications[0].body).toBe('Reshma S. will cover for Priya R. on Tuesday, 8 December.');
     expect(next.notifications[0].link).toBe('/care/plan/B-1');
   });
 

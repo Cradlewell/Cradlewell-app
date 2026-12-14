@@ -17,9 +17,13 @@ export function Icon({ name, size = 20, stroke = 1.75, label }) {
 }
 
 // ---------- Hash router ----------
-// The app keeps its own list of the pages visited, so Back always goes exactly one page back.
+// The app keeps its own list of the pages visited, so Back always goes exactly one page back: up to BACK_STEPS pages,
+// then the start page of the tab the family is in (tabRoot, set by main.js). Tapping a bottom tab starts a fresh list.
 // (Browser history is not used for this: inside the phone app it can be empty, which sent Back to Home.)
 const readPath = () => (location.hash.replace(/^#/, '') || '/home');
+const BACK_STEPS = 5;
+let tabRoot = '/home';
+export const setTabRoot = (path) => { tabRoot = path; };
 const trail = [readPath()];
 let replacing = false;
 addEventListener('hashchange', () => {
@@ -28,7 +32,7 @@ addEventListener('hashchange', () => {
   if (path === trail[trail.length - 1]) return;
   if (path === trail[trail.length - 2]) trail.pop(); // browser Back button
   else trail.push(path);
-  if (trail.length > 50) trail.shift();
+  if (trail.length > BACK_STEPS + 1) trail.shift();
 });
 
 export function useRoute() {
@@ -42,13 +46,20 @@ export function useRoute() {
 }
 export const navigate = (path) => { if (location.hash !== `#${path}`) location.hash = path; };
 export const replace = (path) => { replacing = true; history.replaceState(null, '', `#${path}`); dispatchEvent(new HashChangeEvent('hashchange')); };
-// One page back; with no earlier page, go to the fallback. Returns false when already on Home with nowhere to go.
-export function goBack(fallback = '/home') {
+// One page back; with no earlier page left, the tab's start page (from a tab's start page: Home).
+// Returns false when already on Home with nowhere to go.
+export function goBack() {
   if (trail.length > 1) { trail.pop(); navigate(trail[trail.length - 1]); return true; }
-  if (readPath() === '/home') return false;
-  trail.length = 0; navigate(fallback); trail.length = 0; trail.push(fallback);
+  const path = readPath();
+  if (path === '/home') return false;
+  const to = path === tabRoot ? '/home' : tabRoot;
+  trail.length = 0; trail.push(to); navigate(to);
   return true;
 }
+// A bottom tab: its page with a fresh Back list.
+export const startTab = (path) => { trail.length = 0; trail.push(path); navigate(path); };
+// True when there is an earlier page to go back to (e.g. Profile opened from the payment screen).
+export const canGoBack = () => trail.length > 1;
 // The phone's own Back button (mobile/App.js) calls this; it closes the app when there is nowhere to go.
 window.cradlewellBack = () => goBack();
 

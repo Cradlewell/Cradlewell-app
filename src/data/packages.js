@@ -3,122 +3,136 @@ export default {
   "_note": "All prices are demonstration values. Change them here; no screen hard-codes a price.",
   "consultation": {
     "lactation": [
-      { "id": "lac-single", "label": "Individual consultation", "sessions": 1, "duration": 45, "price": 10 },
-      { "id": "lac-followup", "label": "Follow-up consultation", "sessions": 1, "duration": 30, "price": 10 },
-      { "id": "lac-3", "label": "Three-session package", "sessions": 3, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 45 }
+      { "id": "lac-single", "label": "Individual consultation", "sessions": 1, "duration": 45, "price": 1000 },
+      { "id": "lac-3", "label": "Three-session package", "sessions": 3, "duration": 45, "price": 3000, "frequencyDays": 7, "validityDays": 45 }
     ],
     "lactation-prep": [
-      { "id": "lacp-single", "label": "Individual session", "sessions": 1, "duration": 45, "price": 10 }
+      { "id": "lacp-single", "label": "Individual session", "sessions": 1, "duration": 45, "price": 1000 }
     ],
     "prenatal-yoga": [
-      { "id": "pyoga-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 10 },
-      { "id": "pyoga-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 45 },
-      { "id": "pyoga-12", "label": "Twelve-session package", "sessions": 12, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 120 }
+      { "id": "pyoga-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 70 },
+      { "id": "pyoga-12", "label": "Twelve classes", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 100 },
+      { "id": "pyoga-20", "label": "Twenty classes", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 160 }
     ],
     "postnatal-yoga": [
-      { "id": "nyoga-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 10 },
-      { "id": "nyoga-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 45 },
-      { "id": "nyoga-12", "label": "Twelve-session package", "sessions": 12, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 120 }
+      { "id": "nyoga-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 300 },
+      { "id": "nyoga-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 1200, "frequencyDays": 7, "validityDays": 45 },
+      { "id": "nyoga-12", "label": "Twelve-session package", "sessions": 12, "duration": 45, "price": 3600, "frequencyDays": 7, "validityDays": 120 }
     ],
     "mental-wellness": [
-      { "id": "mw-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 10 },
-      { "id": "mw-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 60 }
+      { "id": "mw-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 4500 },
+      { "id": "mw-2", "label": "Two-session package", "sessions": 2, "duration": 45, "price": 9000, "frequencyDays": 7, "validityDays": 30 },
+      { "id": "mw-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 18000, "frequencyDays": 7, "validityDays": 60 }
     ],
     "nutrition": [
-      { "id": "nut-single", "label": "Single consultation", "sessions": 1, "duration": 30, "price": 10 },
-      { "id": "nut-4", "label": "Four-session package", "sessions": 4, "duration": 30, "price": 10, "frequencyDays": 14, "validityDays": 90 }
+      { "id": "nut-single", "label": "Single consultation", "sessions": 1, "duration": 30, "price": 5000 },
+      { "id": "nut-2", "label": "Two-session package", "sessions": 2, "duration": 30, "price": 10000, "frequencyDays": 14, "validityDays": 45 },
+      { "id": "nut-4", "label": "Four-session package", "sessions": 4, "duration": 30, "price": 20000, "frequencyDays": 14, "validityDays": 90 }
     ],
     "garbha-samskar": [
-      { "id": "gs-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 10 },
-      { "id": "gs-8", "label": "Eight-session programme", "sessions": 8, "duration": 45, "price": 10, "frequencyDays": 7, "validityDays": 90 }
+      { "id": "gs-4", "label": "Four classes", "sessions": 4, "duration": 45, "price": 1700, "frequencyDays": 7, "validityDays": 35 },
+      { "id": "gs-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 3500, "frequencyDays": 7, "validityDays": 63 }
     ],
     "birth-prep": [
-      { "id": "bp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 10 },
-      { "id": "bp-4", "label": "Four-session course", "sessions": 4, "duration": 60, "price": 10, "frequencyDays": 7, "validityDays": 60 }
+      { "id": "bp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 1000 },
+      { "id": "bp-2", "label": "Two-session course", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 },
+      { "id": "bp-4", "label": "Four-session course", "sessions": 4, "duration": 60, "price": 4000, "frequencyDays": 7, "validityDays": 60 }
     ],
     "labour-prep": [
-      { "id": "lp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 10 }
+      { "id": "lp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 1000 },
+      { "id": "lp-2", "label": "Two-session course", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 }
     ],
     "starting-solids": [
-      { "id": "ss-single", "label": "Guidance session", "sessions": 1, "duration": 30, "price": 10 }
+      { "id": "ss-single", "label": "Guidance session", "sessions": 1, "duration": 30, "price": 700 }
     ],
     "free-consult": [
       { "id": "free-20", "label": "Free care consultation", "sessions": 1, "duration": 20, "price": 0 }
     ]
   },
+  "_pregnancyChoicesNote": "How many sessions the family can choose for each service in a pregnancy package. 0 = leave the service out. \"month\" = 0 or the number set for that month in the package (e.g. Garbha Samskar: 8 in month 3, 4 in month 4). Each session costs the service's single-session price (consultation section).",
+  "_garbhaClassNote": "Garbha Samskar is one group class a week at a fixed time (days: 0 = Sunday … 6 = Saturday). In a pregnancy package the family picks the first class and the rest follow on the next class days; the teacher's calendar is closed to other bookings at that time.",
+  "garbhaClass": { "days": [1], "start": "11:00", "end": "11:45", "label": "Mondays, 11:00 – 11:45 AM" },
+  "_pregnancyPricesNote": "Prices in pregnancy packages. A number list (e.g. yoga \"8\": 4200) is the price for that many sessions; \"each\" is per session (all one-to-one).",
+  "pregnancyPrices": {
+    "prenatal-yoga": { "8": 4200, "12": 5400, "20": 6400 },
+    "garbha-samskar": { "4": 1700, "8": 3500 },
+    "nutrition": { "each": 5000 },
+    "birth-prep": { "each": 1000 },
+    "labour-prep": { "each": 1000 },
+    "mental-wellness": { "each": 4500 }
+  },
+  "pregnancyChoices": { "prenatal-yoga": [0, 8, 12, 20], "garbha-samskar": "month", "default": [0, 1, 2, 3, 4, 5, 6] },
   "_pregnancyNote": "Pregnancy care is sold only as combination packages, one per month of pregnancy. months: [first, last] month the package can be bought in; label: what the card shows (default: Month N). includes: service id + number of sessions (+ optional note shown after the name, e.g. yoga 'with labour preparation' from month 7). Services with 1 session are one-to-one; multi-session yoga and Garbha Samskar are classes. The customer (or care team, for yoga) schedules each session after payment.",
   "pregnancy": [
     {"id": "preg-m3", "name": "Month 3 Pregnancy Care", "price": 10, "months": [3, 3], "label": "Month 3–4", "validityDays": 60, "enabled": true, "about": "Settle into pregnancy with Garbha Samskar, gentle yoga and good food.", "includes": [{"serviceId": "garbha-samskar", "sessions": 8}, {"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}]},
     {"id": "preg-m4", "name": "Month 4 Pregnancy Care", "price": 10, "months": [4, 4], "validityDays": 30, "enabled": true, "about": "Garbha Samskar and yoga, with nutrition and emotional support.", "includes": [{"serviceId": "garbha-samskar", "sessions": 4}, {"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
     {"id": "preg-m5", "name": "Month 5 Pregnancy Care", "price": 10, "months": [5, 5], "validityDays": 30, "enabled": true, "about": "Stay strong and comfortable as your baby grows.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
     {"id": "preg-m6", "name": "Month 6 Pregnancy Care", "price": 10, "months": [6, 6], "validityDays": 30, "enabled": true, "about": "Keep moving, eat well and look after your mind.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
-    {"id": "preg-m7", "name": "Month 7 Pregnancy Care", "price": 10, "months": [7, 7], "validityDays": 30, "enabled": true, "about": "Yoga that prepares you for labour, with nutrition and emotional support.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8, "note": "with labour preparation"}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
+    {"id": "preg-m7", "name": "Month 7 Pregnancy Care", "price": 10, "months": [7, 7], "validityDays": 30, "enabled": true, "about": "Yoga that prepares you for labour, with nutrition and emotional support.", "includes": [{"serviceId": "prenatal-yoga", "sessions": 8}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
     {"id": "preg-m8", "name": "Month 8 Pregnancy Care", "price": 10, "months": [8, 8], "validityDays": 30, "enabled": true, "about": "One-to-one childbirth education, labour preparation, nutrition and emotional support.", "includes": [{"serviceId": "birth-prep", "sessions": 1}, {"serviceId": "labour-prep", "sessions": 1}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]},
     {"id": "preg-m9", "name": "Month 9 Pregnancy Care", "price": 10, "months": [9, 9], "validityDays": 30, "enabled": true, "about": "Final one-to-one childbirth education and labour preparation, with nutrition and emotional support.", "includes": [{"serviceId": "birth-prep", "sessions": 1}, {"serviceId": "labour-prep", "sessions": 1}, {"serviceId": "nutrition", "sessions": 1}, {"serviceId": "mental-wellness", "sessions": 1}]}
   ],
-  "_nursingNote": "Nurse packages: 3, 15, 30 and 45 service days (working days: Sundays are off and are added at the end); extensions 3 days, 1 week = 7, 2 weeks = 14, 1 month = 30 working days; day or night shift (nightPrice). The 15/30/45-day packages also come with expert sessions. Yoga classes are group classes on Tuesdays and Fridays, 7:00-8:30 AM (YOGA_CLASS in src/lib/bookings.js); the family picks the first class; yogaSwap lists what a family can take instead of all its yoga classes (once, before the first class). A rescue night is one night shift by a nurse at home. SAMPLE PRICES: replace with the real ones.",
+  "_nursingNote": "Nurse packages: 3, 15, 30 and 45 service days (working days: Sundays are off and are added at the end). Nurse-only per day / per night: 3 days 2500/3000, 15 days 1900/2200, 30 and 45 days 1700/2000; extensions 3 days, 1 week = 7, 2 weeks = 14, 1 month = 30 working days; day or night shift (nightPrice). The 15/30/45-day packages also come with expert sessions. Yoga classes are group classes on Tuesdays and Fridays, 7:00-8:30 AM (YOGA_CLASS in src/lib/bookings.js); the family picks the first class; yogaSwap lists what a family can take instead of all its yoga classes (once, before the first class). A rescue night is one night shift by a nurse at home: day-service families choose the nights (any time, during or after care) and a free nurse in the app; night-service families arrange theirs with the care team. An extra night (extraShifts) is one more shift of the family's kind (day or night): the family chooses the date (any time) and a free nurse. The nurse-only and Nurse + Expert packages have their real prices; care extensions are still test values.",
   "nursing": [
     {
-      "id": "trial-3", "name": "3-Day Trial", "price": 10, "serviceDays": 3, "durationLabel": "3 service days",
+      "id": "trial-3", "name": "3-Day Trial", "price": 7500, "nightPrice": 9000, "serviceDays": 3, "durationLabel": "3 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true
     },
     {
-      "id": "care-15", "name": "15-Day Care", "price": 10, "nightPrice": 10, "serviceDays": 15, "durationLabel": "15 service days",
+      "id": "care-15", "name": "15-Day Care", "price": 28500, "nightPrice": 33000, "serviceDays": 15, "durationLabel": "15 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true
     },
     {
-      "id": "care-30", "name": "30-Day Care", "price": 10, "nightPrice": 10, "serviceDays": 30, "durationLabel": "30 service days",
+      "id": "care-30", "name": "30-Day Care", "badge": "Most recommended", "price": 51000, "nightPrice": 60000, "serviceDays": 30, "durationLabel": "30 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true
     },
     {
-      "id": "care-45", "name": "45-Day Care", "price": 10, "nightPrice": 10, "serviceDays": 45, "durationLabel": "45 service days",
+      "id": "care-45", "name": "45-Day Care", "price": 76500, "nightPrice": 90000, "serviceDays": 45, "durationLabel": "45 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true
     },
     {
-      "id": "care-15-expert", "name": "15-Day Care + Expert", "price": 10, "nightPrice": 10, "serviceDays": 15, "durationLabel": "15 service days",
+      "id": "care-15-expert", "name": "15-Day Care + Expert", "price": 36000, "nightPrice": 42000, "serviceDays": 15, "durationLabel": "15 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true,
       "withExpert": true, "includes": ["1 online lactation session", "4 postnatal yoga classes"],
       "yogaSwap": [
-        { "id": "rescue-nights", "label": "2 rescue nights", "about": "A nurse at your home for 2 nights, so you can sleep.", "rescueNights": 2 },
-        { "id": "breastfeeding", "label": "2 breastfeeding sessions", "about": "Online sessions with our lactation consultant.", "add": [{ "serviceId": "lactation", "sessions": 2, "label": "breastfeeding" }] },
-        { "id": "private-yoga", "label": "1 private yoga session", "about": "A one-to-one online yoga session, arranged by our care team.", "add": [{ "serviceId": "postnatal-yoga", "sessions": 1, "label": "private yoga" }] }
+        { "id": "breastfeeding", "label": "2 lactation sessions", "about": "Online sessions with our lactation consultant. Book the second after the first is done.", "add": [{ "serviceId": "lactation", "sessions": 2, "label": "lactation" }] },
+        { "id": "extra-night", "label": "1 extra night", "about": "One more shift whenever you like, during or after your care: you choose the date and a nurse who is free then.", "extraShifts": 1 }
       ]
     },
     {
-      "id": "care-30-expert", "name": "30-Day Care + Expert", "price": 10, "nightPrice": 10, "serviceDays": 30, "durationLabel": "30 service days",
+      "id": "care-30-expert", "name": "30-Day Care + Expert", "badge": "Most recommended", "price": 63000, "nightPrice": 75000, "serviceDays": 30, "durationLabel": "30 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true,
-      "withExpert": true, "includes": ["1 online lactation session", "8 postnatal yoga classes", "1 online mental health session"],
+      "withExpert": true, "includes": ["1 online lactation session", "1 online mental health session", "1 rescue night", "8 postnatal yoga classes"],
       "yogaSwap": [
-        { "id": "rescue-nights", "label": "3 rescue nights", "about": "A nurse at your home for 3 nights, so you can sleep.", "rescueNights": 3 },
-        { "id": "breastfeeding", "label": "3 breastfeeding sessions", "about": "Online sessions with our lactation consultant.", "add": [{ "serviceId": "lactation", "sessions": 3, "label": "breastfeeding" }] },
-        { "id": "private-yoga-bf", "label": "1 private yoga session + 1 breastfeeding session", "about": "A one-to-one online yoga session and an online session with our lactation consultant.", "add": [{ "serviceId": "postnatal-yoga", "sessions": 1, "label": "private yoga" }, { "serviceId": "lactation", "sessions": 1, "label": "breastfeeding" }] }
+        { "id": "breastfeeding", "label": "3 lactation sessions", "about": "Online sessions with our lactation consultant, one after the other.", "add": [{ "serviceId": "lactation", "sessions": 3, "label": "lactation" }] },
+        { "id": "rescue-nights", "label": "2 rescue nights", "about": "A nurse at your home for 2 nights, so you can sleep.", "rescueNights": 2 }
       ]
     },
     {
-      "id": "care-45-expert", "name": "45-Day Care + Expert", "price": 10, "nightPrice": 10, "serviceDays": 45, "durationLabel": "45 service days",
+      "id": "care-45-expert", "name": "45-Day Care + Expert", "price": 94500, "nightPrice": 112500, "serviceDays": 45, "durationLabel": "45 service days",
       "shiftTypes": ["day", "night"], "hoursLabel": "8-hour day shift or 9-hour night shift", "weeklyOff": [0], "enabled": true,
-      "withExpert": true, "includes": ["1 online lactation session", "1 online mental health session", "1 online nutrition session", "12 postnatal yoga classes"],
+      "withExpert": true, "includes": ["1 online lactation session", "1 online mental health session", "1 online nutrition session", "2 rescue nights", "12 postnatal yoga classes"],
       "yogaSwap": [
-        { "id": "rescue-nights", "label": "4 rescue nights", "about": "A nurse at your home for 4 nights, so you can sleep.", "rescueNights": 4 },
-        { "id": "breastfeeding", "label": "4 breastfeeding sessions", "about": "Online sessions with our lactation consultant.", "add": [{ "serviceId": "lactation", "sessions": 4, "label": "breastfeeding" }] },
-        { "id": "mental-health", "label": "1 extra mental health session", "about": "One more online session with our mental health therapist.", "add": [{ "serviceId": "mental-wellness", "sessions": 1 }] }
+        { "id": "mental-health", "label": "1 extra mental health session", "about": "One more online session with our mental health therapist.", "add": [{ "serviceId": "mental-wellness", "sessions": 1 }] },
+        { "id": "breastfeeding", "label": "4 lactation sessions", "about": "Online sessions with our lactation consultant, one after the other.", "add": [{ "serviceId": "lactation", "sessions": 4, "label": "lactation" }] },
+        { "id": "rescue-nights", "label": "3 rescue nights", "about": "A nurse at your home for 3 nights, so you can sleep.", "rescueNights": 3 }
       ]
     },
     {
       "id": "ext-3", "name": "Care extension · 3 days", "short": "3 additional days", "price": 10, "serviceDays": 3,
-      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": false, "extension": true
     },
     {
       "id": "ext-1w", "name": "Care extension · 1 week", "short": "1 week", "price": 10, "nightPrice": 10, "serviceDays": 7,
-      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": false, "extension": true
     },
     {
       "id": "ext-2w", "name": "Care extension · 2 weeks", "short": "2 weeks", "price": 10, "nightPrice": 10, "serviceDays": 14,
-      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": false, "extension": true
     },
     {
       "id": "ext-1m", "name": "Care extension · 1 month", "short": "1 month", "price": 10, "nightPrice": 10, "serviceDays": 30,
-      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": true, "extension": true
+      "shiftTypes": ["day", "night"], "weeklyOff": [0], "enabled": false, "extension": true
     }
   ]
 }

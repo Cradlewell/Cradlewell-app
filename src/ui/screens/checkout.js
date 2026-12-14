@@ -1,8 +1,9 @@
-import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
+import { html, useState, useEffect, Icon, navigate, replace, rupees, goBack } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
-import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, bookingTitle } from '../../lib/catalog.js';
+import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, pregnancySelection, bookingTitle } from '../../lib/catalog.js';
 import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID, nursingDatesError } from '../../lib/bookings.js';
+import { withOffer, nursingTarget } from '../../lib/offers.js';
 import { validateNurseBooking } from '../../lib/nursing.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { setBookingsTab } from './bookings.js';
@@ -11,25 +12,28 @@ import { invoiceHtml, invoiceDocument, INVOICE_CSS } from '../../lib/invoice.js'
 import { COMPANY } from '../../config.js';
 
 export function Review() {
-  const { db, now, nowMs, draft, pay, releaseHold, apiBase, setDb } = useStore();
+  const { db, now, nowMs, draft, pay, releaseHold, apiBase, setDb, setDraft } = useStore();
   const [addr, setAddr] = useState({ label: 'Home', line1: '', line2: '', area: '', pincode: '' });
   const [real, setReal] = useState(false); // Razorpay is set up on the server: a real payment, no demo choices
   useEffect(() => { if (apiBase) authConfig(apiBase).then((c) => setReal(!!c.razorpay)).catch(() => {}); }, []);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false); // the new billing address form, when the family already has addresses
   const [error, setError] = useState(null);
 
   const isNursing = draft.kind === 'nursing';
   const isPackage = draft.kind === 'package';
   const pkg = isPackage ? getPregnancyPackage(draft.packageId) : null;
-  const ready = isPackage ? !!pkg : isNursing ? draft.nursing && draft.nurseId : draft.proId && draft.optionId && draft.time;
+  const sel = pkg ? pregnancySelection(pkg, draft.picks) : null; // the sessions the family chose
+  const ready = isPackage ? !!pkg && !sel.error : isNursing ? draft.nursing && draft.nurseId : draft.proId && draft.optionId && draft.time;
   useEffect(() => { if (!ready) replace('/book'); }, []);
   if (!ready) return null;
 
   const pro = getPerson(isPackage ? COORDINATOR_ID : isNursing ? draft.nurseId : draft.proId);
-  let amount; let summary; let checks = null; let expired = false; let secondsLeft = 0;
+  let amount; let summary; let checks = null; let expired = false; let secondsLeft = 0; let deal = null;
 
   if (isPackage) {
-    amount = pkg.price;
+    amount = sel.amount;
+    deal = withOffer(db, now.date, 'pregnancy-care', sel.amount);
     summary = html`<div class="pkg-card">
       <div class="pkg-head">
         <span class="pkg-icon"><${Icon} name="heart-handshake" size=${26} /></span>
@@ -37,9 +41,9 @@ export function Review() {
       </div>
       <div class="pkg-body">
         <div class="strong">What's included</div>
-        ${pkg.includes.map((i) => { const sv = getService(i.serviceId); return html`<div class="pkg-item">
+        ${sel.includes.map((i) => { const sv = getService(i.serviceId); return html`<div class="pkg-item">
           <span class="pkg-item-icon"><${Icon} name=${sv?.icon ?? 'check'} size=${18} /></span>
-          <span class="grow">${sv?.name ?? i.serviceId}${i.note ? ` ${i.note}` : ''}</span>
+          <span class="grow">${sv?.name ?? i.serviceId}</span>
           <span class="pkg-count">${i.sessions} session${i.sessions === 1 ? '' : 's'}</span>
         </div>`; })}
         <div class="pkg-tile"><${Icon} name="calendar" size=${20} /><div class="pkg-tile-num">${pkg.validityDays} days</div><div class="small muted">Package validity</div></div>
@@ -53,6 +57,7 @@ export function Review() {
     secondsLeft = hold ? Math.max(0, Math.round((hold.expiresAt - nowMs) / 1000)) : 0;
     checks = validateNurseBooking(pro, req, nurseCtx(db, nowMs, draft.reservationId));
     amount = req.price;
+    deal = draft.extendsBookingId ? null : withOffer(db, now.date, nursingTarget(pkg), req.price, req.shiftType);
     summary = html`<dl class="kv">
       <dt>Package</dt><dd>${pkg.name}</dd>
       <dt>Care start</dt><dd>${fmtDate(req.start, 'full')}</dd>
@@ -62,9 +67,10 @@ export function Review() {
       <dt>Care address</dt><dd>${req.address.line1}, ${req.address.line2 ? `${req.address.line2}, ` : ''}${req.address.area}, ${req.address.city} ${req.address.pincode}</dd>
     </dl>`;
   } else {
-    const option = getConsultOption(draft.serviceId, draft.optionId);
+    const option = getConsultOption(draft.serviceId, draft.optionId, getPerson(draft.proId));
     const service = getService(draft.serviceId);
     amount = option.price;
+    deal = withOffer(db, now.date, draft.serviceId, option.price);
     const sessions = draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time }];
     summary = html`<dl class="kv">
       <dt>Service</dt><dd>${service.name}</dd>
@@ -78,15 +84,25 @@ export function Review() {
     </dl>`;
   }
 
-  const price = priceSummary(amount);
+  const price = priceSummary(amount, deal?.discount ?? 0);
   // The care dates are checked again: the first shift may have started while the family was paying.
   const datesError = isNursing ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : null;
-  // The invoice is billed to an address: nurse care uses its care address; anything else paid needs one saved.
-  const needAddress = !isNursing && price.total > 0 && !db.addresses.length;
+  // The invoice is billed to an address: nurse care uses its care address; anything else paid needs one. The family picks
+  // one of their saved addresses (draft.billingAddressId, default the first) or adds a new one here.
+  const billing = !isNursing && price.total > 0;
+  const needAddress = billing && !db.addresses.length;
+  const billTo = db.addresses.find((a) => a.id === draft.billingAddressId) ?? db.addresses[0];
   const addrOk = addr.line1.trim() && addr.line2.trim() && addr.area.trim() && /^\d{6}$/.test(addr.pincode.trim());
-  const saveAddress = () => { if (addrOk) setDb((d) => ({ ...d, addresses: [...d.addresses, { id: `A-${Date.now()}`, city: 'Bengaluru', ...addr }] })); };
+  const saveAddress = () => {
+    if (!addrOk) return;
+    const id = `A-${Date.now()}`;
+    setDb((d) => ({ ...d, addresses: [...d.addresses, { id, city: 'Bengaluru', ...addr }] }));
+    setDraft({ billingAddressId: id });
+    setAdding(false); setAddr({ label: 'Home', line1: '', line2: '', area: '', pincode: '' });
+  };
+  const addrLine = (a) => [a.line1, a.line2, a.area, a.city, a.pincode].filter(Boolean).join(', ');
   const blocked = (isNursing && (!!datesError || checks.some((c) => !c.ok))) || needAddress;
-  const back = () => { if (isNursing) { releaseHold(); navigate('/book/nursing/nurses'); } else history.back(); };
+  const back = () => { if (isNursing) { releaseHold(); navigate('/book/nursing/nurses'); } else goBack(); };
 
   const submit = (outcome) => {
     setError(null);
@@ -111,7 +127,6 @@ export function Review() {
         </div>
         ${summary}
       </div>`}
-      ${isPackage && html`<div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>After payment, choose a date and time for each consultation from Home or My Bookings.</span></div>`}
 
       ${datesError && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} />
         <span>${datesError} <button class="link-btn" style="padding:0;min-height:0" onClick=${() => { releaseHold(); navigate('/book/nursing/dates'); }}>Change the dates</button></span></div>`}
@@ -119,8 +134,16 @@ export function Review() {
         <div class="check-list">${checks.map((c) => html`<div style=${`color:${c.ok ? 'var(--ok)' : 'var(--bad)'}`}><${Icon} name=${c.ok ? 'check' : 'x'} size=${16} />${c.label}</div>`)}</div></div>`}
       ${isNursing && !checks.some((c) => !c.ok) && html`<div class="row small" style="color:var(--ok);gap:6px"><${Icon} name="shield-check" size=${18} />Availability verified for all ${nursingRequest(db, draft.nursing).dates.length} shifts.</div>`}
 
-      ${needAddress && html`<div class="card stack">
-        <div><div class="section-title">Billing address <span class="req" aria-label="required">*</span></div>
+      ${billing && !needAddress && html`<div class="card stack-sm">
+        <div class="section-title">Billing address</div>
+        <div class="stack-sm" role="radiogroup" aria-label="Billing address">${db.addresses.map((a) => html`<button role="radio" aria-checked=${a.id === billTo.id}
+          class=${`opt ${a.id === billTo.id ? 'selected' : ''}`} onClick=${() => setDraft({ billingAddressId: a.id })}>
+          <${Icon} name="map-pin" size=${18} /><span class="grow"><span class="strong small">${a.label || 'Address'}</span><br/><span class="small muted">${addrLine(a)}</span></span>
+          ${a.id === billTo.id && html`<${Icon} name="check" size=${18} />`}</button>`)}</div>
+        ${!adding && html`<button class="link-btn small" style="align-self:flex-start" onClick=${() => setAdding(true)}><${Icon} name="plus" size=${16} />Add a new address</button>`}
+      </div>`}
+      ${(needAddress || adding) && html`<div class="card stack">
+        <div><div class="section-title">${adding ? 'New billing address' : 'Billing address'} <span class="req" aria-label="required">*</span></div>
         <p class="small muted">Shown on your invoice and saved to your profile.</p></div>
         <${LocateButton} setForm=${setAddr} />
         <div class="field"><label for="bl1">Flat / house, building *</label><input id="bl1" class="input" value=${addr.line1} onInput=${(e) => setAddr({ ...addr, line1: e.target.value })} /></div>
@@ -129,17 +152,14 @@ export function Review() {
           <div class="field"><label for="bar">Area *</label><input id="bar" class="input" placeholder="e.g. Whitefield" value=${addr.area} onInput=${(e) => setAddr({ ...addr, area: e.target.value })} /></div>
           <div class="field"><label for="bpc">Pincode *</label><input id="bpc" class="input" inputmode="numeric" maxlength="6" value=${addr.pincode} onInput=${(e) => setAddr({ ...addr, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></div>
         </div>
-        <button class="btn primary" disabled=${!addrOk} onClick=${saveAddress}>Save address</button>
+        <div class="row" style="gap:8px">${adding && html`<button class="btn" onClick=${() => setAdding(false)}>Cancel</button>`}<button class="btn primary grow" disabled=${!addrOk} onClick=${saveAddress}>Save address</button></div>
       </div>`}
-      ${!isNursing && price.total > 0 && !needAddress && html`<div class="card row" style="gap:10px"><${Icon} name="map-pin" size=${20} />
-        <span class="grow"><span class="strong small">Billing address</span><br/><span class="small muted">${[db.addresses[0].line1, db.addresses[0].line2, db.addresses[0].area, db.addresses[0].city, db.addresses[0].pincode].filter(Boolean).join(', ')}</span></span>
-        <button class="link-btn small" onClick=${() => navigate('/profile/addresses')}>Change</button></div>`}
 
       ${amount > 0 && html`<div class="card stack">
         <div class="section-title">Payment summary</div>
         <dl class="kv">
           <dt>Service fee</dt><dd>${rupees(price.fee)}</dd>
-          <dt>Discounts</dt><dd>${price.discount ? `– ${rupees(price.discount)}` : '—'}</dd>
+          <dt>Discounts</dt><dd>${price.discount ? html`<span class="offer-text">– ${rupees(price.discount)}</span><br/><span class="small muted">${deal.offer.title}</span>` : '—'}</dd>
           <dt>Taxes</dt><dd>${COMPANY.gstRate ? `Included (GST ${COMPANY.gstRate}%)` : 'Not applicable'}</dd>
           <dt>Other charges</dt><dd>${price.other ? rupees(price.other) : '—'}</dd>
         </dl>
@@ -270,13 +290,13 @@ export function Receipt({ id }) {
   const { db } = useStore();
   const p = db.payments.find((x) => x.id === id);
   const b = p && db.bookings.find((x) => x.id === p.bookingId);
-  if (!b) return html`<div><${TopBar} title="Invoice" back="/profile/payments" /><div class="page"><${Empty} title="Invoice not found." /></div></div>`;
+  if (!b) return html`<div><${TopBar} title="Invoice" /><div class="page"><${Empty} title="Invoice not found." /></div></div>`;
   // As saved when paid (see the pay action on the server); older bookings fall back to today's details.
   const ba = b.billingAddress;
   const data = { p, title: ba?.title || bookingTitle(b), customer: { ...db.customer, ...(ba?.name && { name: ba.name }) },
     address: ba?.line1 || ba?.area ? ba : b.address ?? db.addresses?.[0] };
   return html`<div>
-    <${TopBar} title="Invoice" back="/profile/payments" />
+    <${TopBar} title="Invoice" />
     <div class="page">
       <div class="card" dangerouslySetInnerHTML=${{ __html: `<style>${INVOICE_CSS}</style>${invoiceHtml(data)}` }}></div>
       <button class="btn secondary block" onClick=${() => printReceipt(data)}><${Icon} name="file-text" /> Print / save as PDF</button>

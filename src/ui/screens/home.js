@@ -2,11 +2,12 @@ import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
-import { getPerson, getService } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, currentNotifications, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
+import { getPerson, getService, bookingTitle } from '../../lib/catalog.js';
+import { displayStatus, canReschedule, currentNotifications, shortNotification, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
 import { backupFor } from '../../lib/cover.js';
+import { liveOffers, offerLabel, PACKAGE_TARGETS } from '../../lib/offers.js';
 
 // Cradlewell logo: the heart icon and the name ("Cradle" bold, "well" light), as in assets/brand/.
 export const Logo = () => html`<div class="logo" role="img" aria-label="Cradlewell">
@@ -51,7 +52,7 @@ function nurseVisits(db, now) {
 }
 
 // "Today", "Tonight", "Tomorrow", "Tomorrow night", and how the visit stands right now.
-export function visitInfo(db, s, now) {
+function visitInfo(db, s, now) {
   const night = toMin(s.end) <= toMin(s.start);
   const today = s.date === now.date;
   const over = today && !night && now.time >= s.end;
@@ -205,7 +206,8 @@ const BANNERS = [
 ];
 const AUTO_MS = 5000;
 
-function Banners({ actions }) {
+// slides: the offers on today (from the admin dashboard) first, then BANNERS.
+function Banners({ slides, actions }) {
   const ref = useRef(null);
   const [at, setAt] = useState(0);
   const hold = useRef(0); // paused until this time (after a touch), or while hovered/focused (Infinity)
@@ -215,23 +217,43 @@ function Banners({ actions }) {
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ left: i * step(), behavior: calm ? 'auto' : 'smooth' });
   };
+  // The carousel is as tall as the banner on screen (a wide image banner is shorter than the others, with no gap
+  // below it). Headline banners all share the tallest one's height. Measured unstretched, so the current height never skews it.
+  useEffect(() => {
+    const fit = () => {
+      const el = ref.current; if (!el || !el.children.length) return;
+      const kids = [...el.children];
+      kids.forEach((k) => { k.style.alignSelf = 'flex-start'; });
+      const hs = kids.map((k) => k.offsetHeight);
+      kids.forEach((k) => { k.style.alignSelf = ''; });
+      const img = (i) => kids[i].classList.contains('banner-image');
+      const textH = Math.max(0, ...hs.filter((_, i) => !img(i)));
+      const i = Math.min(at, kids.length - 1);
+      el.style.height = `${img(i) || !textH ? hs[i] : textH}px`;
+    };
+    fit();
+    addEventListener('resize', fit);
+    return () => removeEventListener('resize', fit);
+  }, [at, slides.length]);
   useEffect(() => {
     const t = setInterval(() => {
       const el = ref.current;
       if (!el || document.hidden || Date.now() < hold.current) return;
       const i = Math.round(el.scrollLeft / step());
-      show(i >= BANNERS.length - 1 ? 0 : i + 1); // after the last banner, back to the first
+      show(i >= slides.length - 1 ? 0 : i + 1); // after the last banner, back to the first
     }, AUTO_MS);
     return () => clearInterval(t);
-  }, []);
+  }, [slides.length]);
   const pause = () => { hold.current = Infinity; };
   const resume = (ms = 0) => { hold.current = Date.now() + ms; };
   return html`<section class="banners" aria-roledescription="carousel" aria-label="Cradlewell care">
     <div class="banner-track" ref=${ref} onScroll=${(e) => setAt(Math.round(e.currentTarget.scrollLeft / step()))}
       onMouseEnter=${pause} onMouseLeave=${() => resume()} onFocusIn=${pause} onFocusOut=${() => resume()}
       onTouchStart=${pause} onTouchEnd=${() => resume(AUTO_MS)}>
-      ${BANNERS.map((b, i) => html`<div class=${`banner tone-${b.tone}`} role="group" aria-roledescription="slide" aria-label=${`${i + 1} of ${BANNERS.length}`}>
+      ${slides.map((b, i) => b.image ? html`<button class="banner banner-image" style=${`aspect-ratio:${(b.ratio || '3:2').replace(':', ' / ')}`} tabindex=${i === at ? 0 : -1} aria-roledescription="slide" aria-label=${`${i + 1} of ${slides.length}${b.title ? `: ${b.title}` : ''}`} onClick=${actions[b.id]}>
+        <img src=${b.image} alt=${b.title || 'Cradlewell'} /></button>` : html`<div class=${`banner tone-${b.tone}`} role="group" aria-roledescription="slide" aria-label=${`${i + 1} of ${slides.length}`}>
         <div class="hero-body">
+          ${b.tag && html`<span class="offer-tag">${b.tag}</span>`}
           <h2>${b.title}</h2>
           <p>${b.sub}</p>
           <button class="btn dark block" tabindex=${i === at ? 0 : -1} onClick=${actions[b.id]}>${b.cta}</button>
@@ -239,13 +261,13 @@ function Banners({ actions }) {
         <${Photo} src=${b.photo} alt=${b.alt} icon=${b.icon} cls="hero-photo" />
       </div>`)}
     </div>
-    <div class="banner-dots">${BANNERS.map((b, i) => html`<button class=${i === at ? 'on' : ''} aria-label=${`Show banner ${i + 1}: ${b.title}`} aria-current=${i === at ? 'true' : null} onClick=${() => { show(i); resume(AUTO_MS * 2); }}></button>`)}</div>
+    <div class="banner-dots">${slides.map((b, i) => html`<button class=${i === at ? 'on' : ''} aria-label=${`Show banner ${i + 1}: ${b.title}`} aria-current=${i === at ? 'true' : null} onClick=${() => { show(i); resume(AUTO_MS * 2); }}></button>`)}</div>
   </section>`;
 }
 
 // One Home for every customer, new or returning. Bookings and sessions live in the My Bookings tab.
 export function Home() {
-  const { db, setDraft, now } = useStore();
+  const { db, draft, setDraft, now } = useStore();
   const unread = currentNotifications(db.notifications, now).filter((n) => !n.read).length;
   const first = db.customer.name.split(' ')[0];
   const newFamily = !db.bookings.some((b) => b.status !== 'cancelled'); // no bookings yet: show the care options
@@ -258,6 +280,26 @@ export function Home() {
     setDraft({ stage });
     navigate('/book/care/pregnancy');
   };
+  // Offers on today: a banner each, before the others. Book now opens the service (or Book Care for several).
+  const offerSlides = liveOffers(db, now.date).map((o) => ({
+    tone: 'offer', id: `offer-${o.id}`, image: o.image, ratio: o.ratio, tag: o.kind === 'none' ? '' : `${offerLabel(o)} · till ${fmtDate(o.to, 'short')}`, title: o.title,
+    sub: o.text || `On ${o.services.map((id) => PACKAGE_TARGETS.find((t) => t.id === id)?.name ?? getService(id)?.name).filter(Boolean).join(', ')}.`, cta: 'Book now',
+    photo: o.photo?.includes('/') ? o.photo : `assets/home/banners/${o.photo || 'care'}.jpg`, alt: '', icon: 'gift', // uploaded, or a built-in banner photo
+    go: () => {
+      const [only, more] = o.services;
+      const nurseKinds = o.services.length > 0 && o.services.every((t) => t === 'nurse-expert' || t === 'nurse-only');
+      // A day-only or night-only offer opens on that shift's packages.
+      const shift = o.shift === 'day' || o.shift === 'night' ? { nursing: { ...(draft.nursing ?? {}), shiftType: o.shift } } : {};
+      if (nurseKinds && !more) { // straight to the packages on offer: with an expert, or nurse only
+        setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', nurseType: only === 'nurse-expert' ? 'expert' : 'nurse', extendsBookingId: null, ...shift });
+        return navigate('/book/nursing');
+      }
+      if (nurseKinds) { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing', extendsBookingId: null, ...shift }); return navigate('/book/nurse-type'); }
+      if (more || !only) return navigate('/book');
+      if (only === 'pregnancy-care') return exploreCare('pregnancy');
+      navigate(`/book/service/${only}`);
+    },
+  }));
   const viewPlans = () => { setDraft({ kind: 'nursing', serviceId: 'newborn-nursing' }); navigate('/book/nurse-type'); };
 
   return html`<div class="home">
@@ -271,7 +313,8 @@ export function Home() {
     </header>
 
     <div class="page">
-      <${Banners} actions=${{
+      <${Banners} slides=${[...offerSlides, ...BANNERS]} actions=${{
+        ...Object.fromEntries(offerSlides.map((b) => [b.id, b.go])),
         expert: () => navigate('/book/service/free-consult'),
         care: () => navigate('/book'),
         pregnancy: () => exploreCare('pregnancy'),
@@ -319,11 +362,24 @@ export function AllExperts() {
   </div>`;
 }
 
-const notifIcon = {
-  booking: 'circle-check', payment: 'receipt', reminder: 'calendar-clock', session_30: 'bell', session_10: 'bell-ring',
-  nurse_assigned: 'heart-handshake', nurse_changed: 'heart-handshake', nurse_arriving: 'navigation', rescheduled: 'calendar', schedule: 'calendar-plus', cancelled: 'circle-x',
-  feedback: 'message-circle-heart', welcome: 'sparkles', enquiry: 'clipboard-list',
-};
+// How each notification looks: an icon and its colour (blue, green, amber, red, violet), from its type and title.
+function notifLook(n) {
+  const t = n.title ?? '';
+  if (n.type === 'payment') return ['wallet', 'green'];
+  if (n.type === 'cancelled') return ['circle-x', 'red'];
+  if (n.type === 'nurse_changed' || /backup|replace/i.test(t)) return ['refresh-cw', 'amber'];
+  if (n.type === 'nurse_arriving') return ['navigation', 'green'];
+  if (n.type === 'nurse_assigned') return ['heart-handshake', 'green'];
+  if (n.type === 'rescheduled') return ['calendar', 'amber'];
+  if (n.type === 'schedule') return ['calendar-clock', 'blue'];
+  if (n.type === 'feedback') return ['message-circle-heart', 'violet'];
+  if (n.type === 'welcome') return ['sparkles', 'violet'];
+  if (n.type === 'enquiry') return ['clipboard-list', 'blue'];
+  if (/^session|reminder/.test(n.type)) return ['bell', 'blue'];
+  if (/swapped|updated|extended/i.test(t)) return ['arrow-left-right', 'blue'];
+  if (/scheduled/i.test(t)) return ['calendar-check', 'blue'];
+  return ['calendar-plus', 'blue'];
+}
 
 export function Notifications() {
   const { db, now, markRead, markAllRead } = useStore();
@@ -334,16 +390,19 @@ export function Notifications() {
     <div class="page">
       ${list.length === 0
         ? html`<${Empty} icon="bell" title="No new notifications." />`
-        : html`<div class="list">
-          ${list.map((n) => html`<button class=${`notif ${n.read ? '' : 'unread'}`} onClick=${() => open(n)}>
-            <span class="ic"><${Icon} name=${notifIcon[n.type] || 'bell'} /></span>
-            <span class="grow stack-sm" style="gap:2px">
-              <span class="strong">${n.title}</span>
-              <span class="small">${n.body}</span>
-              <span class="tiny muted">${fmtDate(n.date, 'short')} · ${fmtTime(n.time)}</span>
-            </span>
-            ${!n.read && html`<span class="unread-dot" aria-label="Unread"></span>`}
-          </button>`)}
+        : html`<div class="notif-list">
+          ${list.map((n) => {
+            const [icon, tone] = notifLook(n);
+            return html`<button class=${`notif ${n.read ? '' : 'unread'}`} onClick=${() => open(n)}>
+              <span class=${`ic tone-${tone}`}><${Icon} name=${icon} size=${20} /></span>
+              <span class="notif-body">
+                <span class="notif-top"><span class="notif-title">${n.title}</span>
+                  <span class="notif-time">${n.date === now.date ? fmtTime(n.time) : `${fmtDate(n.date, 'short')}, ${fmtTime(n.time)}`}</span>
+                  ${!n.read && html`<span class="unread-dot" aria-label="Unread"></span>`}</span>
+                <span class="notif-text">${shortNotification(n)}</span>
+              </span>
+            </button>`;
+          })}
         </div>`}
     </div>
   </div>`;
@@ -355,7 +414,7 @@ export function MeetingView({ id }) {
   const { db } = useStore();
   const s = db.sessions.find((x) => x.id === id);
   const back = `/appointment/${id}`;
-  if (!s?.meetUrl) return html`<div><${TopBar} title="Session" back=${back} /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
+  if (!s?.meetUrl) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
   return html`<div class="meeting">
     <div class="meeting-bar">
       <span class="strong grow">${s.title}</span>
@@ -374,7 +433,7 @@ export function AppointmentDetail({ id }) {
   // Opening the schedule scrolls the page up to it.
   useEffect(() => { if (showAll) schedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [showAll]);
   const s = db.sessions.find((x) => x.id === id);
-  if (!s) return html`<div><${TopBar} title="Appointment" back="/bookings" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
+  if (!s) return html`<div><${TopBar} title="Appointment" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
   const pro = getPerson(s.proId);
   const booking = db.bookings.find((b) => b.id === s.bookingId);
   const payment = db.payments.find((p) => p.bookingId === booking?.id);
@@ -388,7 +447,7 @@ export function AppointmentDetail({ id }) {
   const withPro = booking ? db.sessions.filter((x) => x.bookingId === booking.id && x.proId === s.proId && x.mode === 'online' && x.status !== 'cancelled')
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)) : [];
   return html`<div>
-    <${TopBar} title="Appointment details" back="/bookings" />
+    <${TopBar} title="Appointment details" />
     <div class="page">
       <div class="card stack">
         <div class="row between"><span class="strong">${s.title}</span><${StatusChip} status=${status} /></div>
@@ -402,11 +461,11 @@ export function AppointmentDetail({ id }) {
         <dl class="kv">
           <dt>Date</dt><dd>${fmtDate(s.date, 'long')}</dd>
           <dt>Time</dt><dd>${fmtTimeRange(s.start, s.end)}</dd>
-          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : s.calUid ? 'Online consultation · link also emailed' : 'Online consultation · Google Meet'}</dd>
+          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : s.calUid ? 'Google Meet · link also emailed' : 'Google Meet'}</dd>
           ${s.rescheduledFrom && html`<dt>Originally</dt><dd>${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}</dd>`}
           ${s.of > 1 && html`<dt>Session</dt><dd>${s.seq} of ${s.of}</dd>`}
           ${booking && html`<dt>Booking ID</dt><dd>${booking.id}</dd>`}
-          ${booking && html`<dt>Option</dt><dd>${booking.optionLabel}</dd>`}
+          ${booking && html`<dt>${booking.type === 'consult' ? 'Option' : 'Package'}</dt><dd>${booking.optionLabel}</dd>`}
         </dl>
         ${service?.note && html`<div class="alert info small">${service.note}</div>`}
         ${online && html`<div class=${left > 0 ? 'btn-pair' : ''}>

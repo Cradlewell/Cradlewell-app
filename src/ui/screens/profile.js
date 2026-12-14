@@ -1,4 +1,4 @@
-import { html, useState, Icon, navigate, rupees } from '../core.js';
+import { html, useState, Icon, navigate, rupees, canGoBack } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
 import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
@@ -38,7 +38,8 @@ const Row = ({ id }) => {
 export function Profile() {
   const { db, logout } = useStore();
   const c = db.customer;
-  return html`<div class="page profile" style="padding-top:20px">
+  // Opened from another page (e.g. the payment screen): Back returns there.
+  return html`<div>${canGoBack() && html`<${TopBar} title="Profile" />`}<div class="page profile" style="padding-top:20px">
     <div class="row profile-head">
       <${Avatar} name=${c.name} size=${64} />
       <div class="grow">
@@ -60,7 +61,7 @@ export function Profile() {
     <div class="card row help-card">
       <span class="ic"><${Icon} name="headset" size=${22} /></span>
       <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">${SUPPORT.hours}</span></span>
-      <a class="btn dark sm" href=${SUPPORT.url}>Contact us</a>
+      <a class="btn primary sm" style="border-radius:999px" href=${SUPPORT.url}>Contact us</a>
     </div>
 
     <footer class="profile-foot">
@@ -68,14 +69,14 @@ export function Profile() {
       <span>Version ${APP_VERSION}</span>
       <span>Made with care ♡</span>
     </footer>
-  </div>`;
+  </div></div>`;
 }
 
 export function ProfileSection({ section }) {
   const pages = { personal: Personal, family: Family, journey: Journey, history: History, payments: Payments, addresses: Addresses, notifications: NotifSettings, help: Help, privacy: Privacy, terms: Terms, refunds: Refunds, delete: DeleteAccount };
   const Page = pages[section];
   const title = SECTIONS.find((s) => s[0] === section)?.[2] ?? 'Profile';
-  return html`<div><${TopBar} title=${title} back="/profile" /><div class="page">${Page ? html`<${Page} />` : html`<${Empty} title="Not found." />`}</div></div>`;
+  return html`<div><${TopBar} title=${title} /><div class="page">${Page ? html`<${Page} />` : html`<${Empty} title="Not found." />`}</div></div>`;
 }
 
 // Only the name can be changed here. Phone number and email are the account's sign-in and contact details:
