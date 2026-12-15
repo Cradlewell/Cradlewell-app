@@ -1,10 +1,11 @@
 import { html, navigate, replace, Icon } from '../core.js';
 import { useStore } from '../../store.js';
 import { TopBar, Empty, StatusChip, ProLine, Avatar, DateStrip } from '../components.js';
-import { getPerson, getService, getNursingPackage, bookingTitle, expertIncludes, expertsForService } from '../../lib/catalog.js';
+import { getPerson, getService, getNursingPackage, bookingTitle, expertIncludes, expertsForService, classAt, classTimes } from '../../lib/catalog.js';
 import { useState } from '../core.js';
-import { fmtDate, fmtTime, fmtTimeRange, fmtRange, fmtDateRuns, addDays, dow } from '../../lib/dates.js';
+import { fmtDate, fmtTime, fmtTimeRange, fmtRange, fmtDateRuns, dow } from '../../lib/dates.js';
 import { SUPPORT } from '../../config.js';
+import { useCalSlots } from '../cal.js';
 import { AppointmentList } from './bookings.js';
 import { visitPhase } from './visit.js';
 import { backupFor } from '../../lib/cover.js';
@@ -189,6 +190,9 @@ export function PlanExperts({ id }) {
     .map((i) => ({ ...i, left: i.sessions - mine.filter((s) => s.serviceId === i.serviceId).length, expert: i.serviceId ? expertsForService(i.serviceId)[0] : null, waiting: waitingOn(db, root, i.serviceId, now) }))
     .filter((i) => i.left > 0);
   const yoga = yogaSwapState(db, root, now);
+  // The yoga card: with its swap when the swap is of the yoga classes; otherwise the classes alone.
+  const yogaShown = yoga.isClass ? yoga
+    : { classes: expertIncludes(getNursingPackage(root.packageId)).find((i) => i.serviceId === 'postnatal-yoga')?.sessions ?? 0, options: [], swapped: null, canSwap: false };
   return html`<div>
     <${TopBar} title="Expert sessions" />
     <div class="page">
@@ -209,8 +213,9 @@ export function PlanExperts({ id }) {
           ${!i.waiting && html`<${Icon} name="chevron-right" size=${18} />`}
         </button>`)}</div>
       </section>`}
-      ${yoga.classes > 0 && html`<${YogaCard} root=${root} yoga=${yoga} />`}
-      ${!mine.length && !toSchedule.length && !yoga.classes && html`<${Empty} title="No expert sessions yet." />`}
+      ${yogaShown.classes > 0 && html`<${YogaCard} root=${root} yoga=${yogaShown} />`}
+      ${!yoga.isClass && (yoga.canSwap || yoga.swapped) && html`<${SwapCard} root=${root} swap=${yoga} />`}
+      ${!mine.length && !toSchedule.length && !yogaShown.classes && !yoga.swapped && html`<${Empty} title="No expert sessions yet." />`}
     </div>
   </div>`;
 }
@@ -276,6 +281,20 @@ function YogaCard({ root, yoga }) {
   </section>`;
 }
 
+// A package whose swap is of one-to-one sessions (e.g. its lactation sessions): offer it, or say what it became.
+function SwapCard({ root, swap }) {
+  const { db, now } = useStore();
+  return html`<section class="stack-sm">
+    <h2 class="section-title">Swap</h2>
+    <div class="card stack-sm">
+      ${swap.swapped ? html`<span class="strong">${swap.what[0].toUpperCase()}${swap.what.slice(1)} swapped for ${swap.swapped.label}</span>
+        <span class="small muted">${swapNext(swap.swapped, null, !!nextSwapSession(db, root, now))}</span>`
+      : html`<p class="small" style="margin:0">Prefer something else? Swap your ${swap.classes} ${swap.what} for ${swap.options.map((o) => o.label).join(', or ')}.</p>
+        <button class="btn outline block" onClick=${() => navigate(`/care/plan/${root.id}/yoga-swap`)}><${Icon} name="repeat" size=${18} /> Swap ${swap.what}</button>`}
+    </div>
+  </section>`;
+}
+
 // What happens after a swap: rescue nights and private yoga are arranged by the care team; other sessions the family schedules.
 function swapNext(opt, added, pending) {
   if (added) return `${added.dates.length} ${added.shiftType === 'night' ? 'nights' : 'days'} with your nurse added after your care: ${fmtRange(added.start, added.end)}.`;
@@ -307,7 +326,7 @@ export function YogaChoice({ id }) {
       <div class="card"><${ProLine} person=${teacher} sub=${`${plan.sessions} group yoga classes · ${bookingTitle(booking)}`} /></div>
       <p class="sub">Would you like to keep your yoga classes, or swap them for something else?</p>
       ${card('flower-2', 'Keep my yoga classes', `Classes are on ${yogaClass()?.label}. Choose your first class; the next ${plan.left - 1} follow on the next class days.`, `/yoga/${id}/schedule`, 'Keep my yoga classes')}
-      ${yoga.canSwap && card('repeat', 'Swap yoga classes', `Instead of all ${yoga.classes} classes: ${yoga.options.map((o) => o.label).join(', or ')}.`, `/care/plan/${id}/yoga-swap`, 'Swap yoga classes')}
+      ${yoga.canSwap && yoga.isClass && card('repeat', 'Swap yoga classes', `Instead of all ${yoga.classes} classes: ${yoga.options.map((o) => o.label).join(', or ')}.`, `/care/plan/${id}/yoga-swap`, 'Swap yoga classes')}
     </div>
   </div>`;
 }
@@ -318,18 +337,25 @@ export function YogaChoice({ id }) {
 export function YogaSchedule({ id, serviceId }) {
   const { db, now, scheduleYoga } = useStore();
   const plan = classesToPlan(db, now).find((i) => i.booking.id === id && (serviceId ? i.serviceId === serviceId : i.serviceId === 'postnatal-yoga'));
-  const sid = plan?.serviceId ?? 'postnatal-yoga', cls = yogaClass(sid);
+  const sid = plan?.serviceId ?? 'postnatal-yoga', all = yogaClass(sid);
   const teacher = yogaTeacher(sid);
+  // A class with more than one time (prenatal yoga): the family picks one, and every class is at that time.
+  const times = classTimes(all);
+  const [start, setStart] = useState(times[0]?.start);
+  const cls = classAt(all, start);
   const [date, setDate] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  // A teacher with Cal.com: only class days her Cal.com still offers at the class time (the server checks the same).
+  const cal = useCalSlots(teacher, now.date, 200);
+  const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
   const top = html`<${TopBar} title="Choose first class" />`;
   if (!plan || !teacher || !cls) return html`<div>${top}<div class="page"><${Empty} title="These classes are all planned." /></div></div>`;
-  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid) ? 'off' : yogaDates(db, d, plan.left, now, sid).error ? 'full' : 'available');
-  const picked = date ? yogaDates(db, date, plan.left, now, sid) : null;
+  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid) ? 'off' : yogaDates(db, d, plan.left, now, sid, start, open).error ? 'full' : 'available');
+  const picked = date ? yogaDates(db, date, plan.left, now, sid, start, open) : null;
   const confirm = async () => {
     setBusy(true);
-    const out = await scheduleYoga({ bookingId: id, serviceId: sid, date });
+    const out = await scheduleYoga({ bookingId: id, serviceId: sid, date, start });
     setBusy(false);
     if (out.error) { setError(out.error); return; }
     replace(`/scheduled/${out.sessions[0].id}`);
@@ -338,7 +364,12 @@ export function YogaSchedule({ id, serviceId }) {
     ${top}
     <div class="page">
       <div class="card"><${ProLine} person=${teacher} sub=${`${plan.left} ${getService(sid)?.name ?? 'Yoga'} group class${plan.left === 1 ? '' : 'es'} · online`} /></div>
-      <div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>Classes are held on ${cls.label}. Everyone booked joins the same class.</span></div>
+      ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${teacher.name.split(' ')[0]}'s live calendar…</div>`}
+        ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
+      <div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>Classes are held on ${all.label}. Everyone booked joins the same class.</span></div>
+      ${times.length > 1 && html`<div class="section-title">Class time</div>
+        <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === start} class=${`chip-btn ${t.start === start ? 'on' : ''}`} onClick=${() => { setStart(t.start); setError(null); }}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>
+        <p class="tiny muted" style="margin:0">All your classes are at the time you choose.</p>`}
       <div class="section-title">Choose your first class</div>
       <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setError(null); }} statusOf=${statusOf} />
       ${!date && html`<p class="muted small">Pick a class day. The next classes follow on the next class days.</p>`}
@@ -364,14 +395,16 @@ export function YogaSwap({ id }) {
   const [pick, setPick] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const top = html`<${TopBar} title="Swap yoga classes" />`;
+  const what = yoga?.what ?? 'yoga classes';
+  const What = what[0].toUpperCase() + what.slice(1);
+  const top = html`<${TopBar} title=${`Swap ${what}`} />`;
   if (!root || !yoga.canSwap) return html`<div>${top}<div class="page"><${Empty} title=${yoga?.reason ?? 'Plan not found.'} /></div></div>`;
   const confirm = async () => {
     setBusy(true);
     const out = await swapYoga(root.id, pick);
     setBusy(false);
     if (out.error) { setError(out.error); return; }
-    toast(`Yoga classes swapped for ${out.option.label}.`);
+    toast(`${What} swapped for ${out.option.label}.`);
     // Sessions the family now books itself (private yoga, breastfeeding ...): ask the date and time of each, one by one.
     const after = out.db.bookings.find((b) => b.id === root.id);
     const next = nextSwapSession(out.db, after, now);
@@ -383,17 +416,17 @@ export function YogaSwap({ id }) {
   return html`<div>
     ${top}
     <div class="page">
-      <p class="sub">Your package has ${yoga.classes} group yoga classes. You can swap all of them for one of these.</p>
-      <div class="stack-sm" role="radiogroup" aria-label="Swap yoga classes for">
+      <p class="sub">Your package has ${yoga.classes} ${yoga.isClass ? 'group yoga classes' : what}. You can swap all of them for one of these.</p>
+      <div class="stack-sm" role="radiogroup" aria-label=${`Swap ${what} for`}>
         ${yoga.options.map((o) => html`<button class=${`opt swap-opt ${pick === o.id ? 'selected' : ''}`} role="radio" aria-checked=${pick === o.id} onClick=${() => { setPick(o.id); setError(null); }}>
           <span class="radio"></span>
           <span class="ic"><${Icon} name=${SWAP_ICON[o.id] ?? 'repeat'} size=${20} /></span>
           <span class="grow"><span class="strong">${o.label}</span><br/><span class="small muted">${o.about ?? ''}</span></span>
         </button>`)}
       </div>
-      <div class="alert info small"><${Icon} name="info" size=${18} /><span>You can swap once, before your first yoga class. It cannot be undone.</span></div>
+      <div class="alert info small"><${Icon} name="info" size=${18} /><span>You can swap once, before your first ${yoga.isClass ? 'yoga class' : 'session'}. ${yoga.isClass ? '' : 'Sessions already booked are cancelled. '}It cannot be undone.</span></div>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <div class="sticky-cta"><button class="btn primary block" disabled=${!pick || busy} onClick=${confirm}>Swap yoga classes</button></div>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!pick || busy} onClick=${confirm}>Swap ${what}</button></div>
     </div>
   </div>`;
 }

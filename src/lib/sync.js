@@ -2,7 +2,7 @@
 // - Web: the server that serves the app.  Expo: window.CRADLEWELL_API (set at build time).
 // - No server (or localStorage "cradlewell:api" = "off"): the app works on its own, as before.
 // The server only ever sends other families' bookings as busy dates and times.
-import { setCatalog, setRemoved, setCustomServices } from './catalog.js';
+import { setCatalog, setRemoved, setCustomServices, setPackageEdits } from './catalog.js';
 import { setOffers } from './offers.js';
 
 const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version', 'visitPins'];
@@ -24,6 +24,7 @@ export function adopt(local, server, base) {
   // or the photo cannot load (and the app would fall back to a demo photo of someone else).
   const pros = server.shared.pros.map((p) => (base && p.photo && !/^(https?:|data:)/.test(p.photo) ? { ...p, photo: `${base}/${p.photo}` } : p));
   setCustomServices(server.shared.services ?? []);
+  setPackageEdits(server.shared.packages ?? []); // packages edited or added in the dashboard
   // An offer photo uploaded in the dashboard lives on the server (built-in banner photos are in the app).
   const onServer = (p) => (base && p?.startsWith('assets/uploads/') ? `${base}/${p}` : p);
   setOffers((server.shared.offers ?? []).map((o) => ({ ...o, photo: onServer(o.photo), image: onServer(o.image) })));

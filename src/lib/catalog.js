@@ -71,7 +71,7 @@ export function setCustomServices(list) {
       continue;
     }
     services.push({ id: s.id, name: s.name, short: s.short, about: s.about, kind: 'expert', icon: s.icon || 'sparkles', custom: true, active: s.active,
-      removed: !!s.removed, group: s.group ? { ...s.group, label: classLabel(s.group) } : null });
+      removed: !!s.removed, group: withLabel(s.group) });
     packages.consultation[s.id] = s.options;
     if (!s.active || s.removed) continue;
     if (s.pregnancy) rules.pregnancy[s.id] = s.pregnancy;
@@ -87,13 +87,33 @@ export const getConsultOption = (serviceId, optionId, pro) => consultOptions(ser
 
 // Demo-only packages (e.g. Weekly Day Care) stay hidden in production until approved.
 // withExpert: true = the 'With expert' packages (nursing plus expert sessions), false = nurse only, undefined = all.
+// Shortest first (by service days), so a package added in the dashboard takes its place in the list.
 export const nursingPackages = (withExpert) => packages.nursing.filter((p) => p.enabled && !p.extension && (DEMO_MODE || !p.demoOnly)
-  && (withExpert === undefined || !!p.withExpert === withExpert));
+  && (withExpert === undefined || !!p.withExpert === withExpert)).sort((a, b) => a.serviceDays - b.serviceDays);
 // Extending care: the same packages as a new booking, of the plan's kind (nurse + expert packages have no 3-day trial).
 export const extensionPackages = (withExpert) => nursingPackages(!!withExpert);
 // Night care costs more (nightPrice); packages without one cost the same day or night.
 export const packagePrice = (pkg, shiftType) => (shiftType === 'night' && pkg.nightPrice) || pkg.price;
 export const getNursingPackage = (id) => packages.nursing.find((p) => p.id === id);
+
+// Packages edited or added in the admin dashboard (MySQL), merged in place into the built-in ones, so every screen
+// and the server's booking rules see the same names and prices. list: [{ id, kind: 'nursing' | 'pregnancy' |
+// 'pregnancy-prices', data }]. For a built-in package, data holds only the fields changed; for a new one, all of it.
+// Packages are never deleted (past bookings keep them): one taken off sale has enabled: false.
+const copy = (x) => JSON.parse(JSON.stringify(x));
+const BUILT_PACKAGES = { nursing: copy(packages.nursing), pregnancy: copy(packages.pregnancy), prices: copy(packages.pregnancyPrices) };
+export const isBuiltInPackage = (id) => BUILT_PACKAGES.nursing.some((p) => p.id === id) || BUILT_PACKAGES.pregnancy.some((p) => p.id === id);
+export function setPackageEdits(list) {
+  for (const kind of ['nursing', 'pregnancy']) {
+    const mine = list.filter((e) => e.kind === kind);
+    const merged = BUILT_PACKAGES[kind].map((p) => ({ ...copy(p), ...(mine.find((e) => e.id === p.id)?.data ?? {}) }));
+    for (const e of mine) if (!merged.some((p) => p.id === e.id)) merged.push({ ...copy(e.data), id: e.id, custom: true });
+    packages[kind].splice(0, packages[kind].length, ...merged);
+  }
+  const prices = packages.pregnancyPrices;
+  for (const k of Object.keys(prices)) delete prices[k];
+  Object.assign(prices, copy(BUILT_PACKAGES.prices), copy(list.find((e) => e.kind === 'pregnancy-prices')?.data ?? {}));
+}
 
 // Pregnancy care: combination packages only. For a month: the ones on sale now.
 const pregnancyOnSale = () => (packages.pregnancy ?? []).filter((p) => p.enabled && (DEMO_MODE || !p.demoOnly));
@@ -142,13 +162,28 @@ export const GARBHA_CLASS = packages.garbhaClass;
 // Families do not choose a time: everyone booked joins the same classes.
 export const groupClass = (serviceId) => getService(serviceId)?.group ?? null;
 const DAY_NAMES = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
-const classLabel = (c) => `${c.days.map((d) => DAY_NAMES[d]).join(', ').replace(/, ([^,]*)$/, ' and $1')}, ${fmtTimeRange(c.start, c.end)}`;
+// A class can run at more than one time on its days (prenatal yoga: a morning and an evening batch). The family picks
+// the time with the first class, and all its classes are at that time.
+export const classTimes = (c) => (c?.times?.length ? c.times : c ? [{ start: c.start, end: c.end }] : []);
+const ONE_DAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// "Monday to Friday" for 3 or more days in a row, else "Mondays and Thursdays".
+const dayLabel = (days) => (days.length >= 3 && days.every((d, i) => !i || d === days[i - 1] + 1)
+  ? `${ONE_DAY[days[0]]} to ${ONE_DAY[days.at(-1)]}` : days.map((d) => DAY_NAMES[d]).join(', ').replace(/, ([^,]*)$/, ' and $1'));
+const classLabel = (c) => `${dayLabel(c.days)}, ${classTimes(c).map((t) => fmtTimeRange(t.start, t.end)).join(' or ')}`;
 // Built-in services taught as group classes. The admin dashboard sets each one's class days and time; until it does,
 // they keep these. Families choose their first class; the others follow on the next class days at the same time.
 export const CLASS_SERVICES = ['garbha-samskar', 'prenatal-yoga', 'postnatal-yoga'];
 export const CLASS_REQUIRED = CLASS_SERVICES; // packages include these classes, so they always have a time
-const DEFAULT_CLASS = { 'garbha-samskar': GARBHA_CLASS, 'prenatal-yoga': { days: [1, 3, 5], start: '18:00', end: '19:00' }, 'postnatal-yoga': { days: [2, 5], start: '07:00', end: '08:30' } };
-const withLabel = (c) => (c ? { days: c.days, start: c.start, end: c.end, label: classLabel(c) } : null);
+const DEFAULT_CLASS = { 'garbha-samskar': GARBHA_CLASS,
+  'prenatal-yoga': { days: [1, 3], times: [{ start: '08:00', end: '09:00' }, { start: '18:30', end: '19:30' }] },
+  'postnatal-yoga': { days: [2, 5], times: [{ start: '07:00', end: '08:00' }] } };
+// start/end: the first time (the default when none is chosen); times: every time the class runs.
+const withLabel = (c) => { if (!c) return null; const times = classTimes(c); return { days: c.days, start: times[0].start, end: times[0].end, times, label: classLabel(c) }; };
+// The class at one of its times (start), or at its first time when start is not given; null when it does not run then.
+export function classAt(cls, start) {
+  const t = cls && (start ? classTimes(cls).find((x) => x.start === start) : classTimes(cls)[0]);
+  return t ? { ...cls, start: t.start, end: t.end, times: [t], label: classLabel({ days: cls.days, ...t }) } : null;
+}
 const defaultClass = (id) => withLabel(DEFAULT_CLASS[id]);
 for (const id of CLASS_SERVICES) { const s = getService(id); if (s) s.group = defaultClass(id); }
 // Length of one session of a service (its single-session option).
@@ -204,5 +239,9 @@ export function expertIncludes(pkg) {
 
 // What a family can take instead of all the yoga classes in a nurse + expert package.
 export const yogaSwapOptions = (pkg) => pkg?.yogaSwap ?? [];
+// The included sessions a package's swap replaces: its postnatal yoga classes, unless the package names another
+// included service (swapFrom: lactation, mental-wellness or nutrition). swapWhat: how families read it.
+export const swapFrom = (pkg) => pkg?.swapFrom ?? 'postnatal-yoga';
+export const swapWhat = (pkg) => (swapFrom(pkg) === 'postnatal-yoga' ? 'yoga classes' : `${(getService(swapFrom(pkg))?.short ?? swapFrom(pkg)).toLowerCase()} sessions`);
 
 export const expertsForService = (serviceId) => professionals.filter((p) => p.active !== false && p.services.includes(serviceId));

@@ -3,7 +3,7 @@
 // The family can send a photo, PDF or Word file (after choosing it: Delete or Send), and tap a message to edit or delete
 // it (their own) or pin it (any; one pinned message, shown at the top). A deleted message stays as "This message was deleted".
 // The latest messages are read again every 4 seconds while the chat is open, so the nurse's edits and deletes show too.
-// The nurse app's server deletes messages 48 hours after they were sent. Needs the server.
+// Messages and files are deleted by the server 48 hours after they were sent. Needs the server.
 import { html, useState, useEffect, useRef, Icon } from '../core.js';
 import { useStore } from '../../store.js';
 import { TopBar, Empty } from '../components.js';

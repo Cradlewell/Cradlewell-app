@@ -74,13 +74,12 @@ export function Review() {
     const sessions = draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time }];
     summary = html`<dl class="kv">
       <dt>Service</dt><dd>${service.name}</dd>
-      <dt>Booking</dt><dd>${option.sessions > 1 ? `${option.label}` : 'Individual session'}</dd>
       <dt>${option.sessions > 1 ? 'First session' : 'Date'}</dt><dd>${fmtDate(sessions[0].date, 'long')}</dd>
       <dt>Time</dt><dd>${fmtTime(sessions[0].start)}</dd>
       <dt>Duration</dt><dd>${option.duration} minutes${option.sessions > 1 ? ` × ${option.sessions}` : ''}</dd>
-      <dt>Mode</dt><dd>${pro.calUrl ? 'Online · link sent by email' : 'Online · Google Meet'}</dd>
-      ${option.sessions > 1 && html`<dt>Last session</dt><dd>${fmtDate(sessions[sessions.length - 1].date, 'long')}</dd>`}
-      ${pro.calUrl && html`<dt>Booked as</dt><dd>${[db.customer.name, db.customer.mobile, db.customer.email].filter(Boolean).join(' · ')}</dd>`}
+      <dt>Mode</dt><dd>Google Meet</dd>
+      ${option.sessions > 1 && (sessions.length > 1 ? html`<dt>Last session</dt><dd>${fmtDate(sessions[sessions.length - 1].date, 'long')}</dd>`
+        : html`<dt>Next ${option.sessions - 1} sessions</dt><dd>Booked one at a time in My Bookings</dd>`)}
     </dl>`;
   }
 
@@ -177,7 +176,6 @@ export function Review() {
         <button class="btn primary block" disabled=${busy || blocked} onClick=${() => submit('success')}>
           ${busy ? html`<span class="spin"></span> Processing…` : price.total > 0 ? `Pay ${rupees(price.total)}${real ? '' : ' (simulated)'}` : 'Confirm free consultation'}
         </button>
-        ${price.total > 0 && !real && html`<button class="link-btn tiny" style="align-self:center" disabled=${busy || blocked} onClick=${() => submit('fail')}>Test: simulate a failed payment</button>`}
       </div>`}
     </div>
   </div>`;

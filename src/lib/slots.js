@@ -1,17 +1,30 @@
 // Online consultation slot availability for experts.
 import { addDays, dow, toMin, fromMin, diffDays } from './dates.js';
-import { groupClass } from './catalog.js';
+import { groupClass, classTimes } from './catalog.js';
 
 // Group classes at fixed weekly times (e.g. Garbha Samskar): the teacher's calendar is closed then on class days.
 const inGroupClass = (pro, date, start, end) => (pro.services ?? []).some((id) => {
   const c = groupClass(id);
-  return !!c && c.days.includes(dow(date)) && overlaps(start, end, toMin(c.start), toMin(c.end));
+  return !!c && c.days.includes(dow(date)) && classTimes(c).some((t) => overlaps(start, end, toMin(t.start), toMin(t.end)));
 });
 
 // ctx = { now: {date,time}, sessions: customer's sessions, external: other customers' booked slots [{proId,date,time,duration}] }
 function overlaps(aStart, aEnd, bStart, bEnd) {
   return aStart < bEnd && bStart < aEnd;
 }
+
+// The family already has an online session overlapping this time (with any expert): she cannot be in two at once.
+export const clashesWithMine = (sessions, date, time, duration) => {
+  const start = toMin(time), end = start + duration;
+  return sessions.some((s) => s.date === date && s.status !== 'cancelled' && s.mode === 'online' && overlaps(start, end, toMin(s.start), toMin(s.end)));
+};
+
+// A day's Cal.com free times (cal.slots) for the slot buttons. A time that overlaps another of the family's own
+// sessions is shown but cannot be chosen.
+export const calTimes = (cal, date, duration, sessions) => (cal.slots[date] ?? []).map((time) => {
+  const clash = clashesWithMine(sessions, date, time, duration);
+  return { time, available: !clash, reason: clash ? 'You have another session' : null };
+});
 
 export function onLeave(pro, date) {
   return (pro.leave || []).some((l) => date >= l.from && date <= l.to);
@@ -32,8 +45,7 @@ export function slotState(pro, date, time, duration, ctx) {
       .map((s) => ({ time: s.start, duration: toMin(s.end) - toMin(s.start) })),
   ];
   if (proBusy.some((b) => overlaps(start, end, toMin(b.time), toMin(b.time) + b.duration))) return 'Booked';
-  const mine = ctx.sessions.filter((s) => s.date === date && s.status !== 'cancelled' && s.mode === 'online');
-  if (mine.some((s) => overlaps(start, end, toMin(s.start), toMin(s.end)))) return 'You have another session';
+  if (clashesWithMine(ctx.sessions, date, time, duration)) return 'You have another session';
   return null;
 }
 

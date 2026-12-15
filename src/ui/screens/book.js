@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine, OfferPrice } from '../components.js';
 import {
-  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass,
+  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
@@ -11,7 +11,7 @@ import { expertCtx, classDates } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays, toMin } from '../../lib/dates.js';
 import { EXPERT_AVAILABILITY_WINDOW_DAYS } from '../../config.js';
 import { useStartConsult } from './pro.js';
-import { useCalSlots, calDayStatus } from '../cal.js';
+import { useCalSlots, calDayStatus, calTimes } from '../cal.js';
 import { NursePackageList } from './nursing.js';
 
 // ---------- Book Care: one page ----------
@@ -208,13 +208,15 @@ export function ExpertList({ serviceId }) {
   const fee = (p) => html`<${OfferPrice} target=${serviceId} price=${Math.min(...consultOptions(serviceId, p).map((o) => o.price))} from />`;
   const ctx = expertCtx(db, now);
   const cls = groupClass(serviceId); // a group class: the next class, not the next free time
-  const nextClass = (p) => { const d = classDates(db, now, cls, p, 1, addDays(now.date, 60), service.name).dates[0]; return d && { date: d, time: cls.start }; };
-  const rows = expertsForService(serviceId).map((p) => ({ p, next: cls ? nextClass(p) : nextAvailableSlot(p, duration, ctx) }));
-  const soon = (r) => r.next && diffDays(now.date, r.next.date) < EXPERT_AVAILABILITY_WINDOW_DAYS;
-  const available = rows.filter(soon).sort((a, b) => (a.next.date + a.next.time).localeCompare(b.next.date + b.next.time));
+  const nextClass = (p) => classTimes(cls).map((t) => ({ date: classDates(db, now, classAt(cls, t.start), p, 1, addDays(now.date, 60), service.name).dates[0], time: t.start }))
+    .filter((x) => x.date).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0] ?? null;
+  // A class teacher on Cal.com: her free class times are only known once the family books, so no "Next class" date.
+  const rows = expertsForService(serviceId).map((p) => ({ p, cal: !!(cls && p.calUrl), next: cls ? nextClass(p) : nextAvailableSlot(p, duration, ctx) }));
+  const soon = (r) => r.cal || (r.next && diffDays(now.date, r.next.date) < EXPERT_AVAILABILITY_WINDOW_DAYS);
+  const available = rows.filter(soon).sort((a, b) => ((a.next?.date ?? '') + (a.next?.time ?? '')).localeCompare((b.next?.date ?? '') + (b.next?.time ?? '')));
   const later = rows.filter((r) => !soon(r));
 
-  const card = ({ p, next }, isLater) => html`<article class="card stack">
+  const card = ({ p, next, cal }, isLater) => html`<article class="card stack">
     <div class="row top">
       <${Avatar} person=${p} size=${64} onClick=${() => navigate(`/pro/${p.id}`)} />
       <div class="grow stack-sm" style="gap:2px">
@@ -228,12 +230,12 @@ export function ExpertList({ serviceId }) {
       <dt>Fee</dt><dd>${fee(p)}</dd>
       <dt>Duration</dt><dd>${cls ? toMin(cls.end) - toMin(cls.start) : [...new Set(options.map((o) => o.duration))].join(' / ')} min</dd>
       ${cls && html`<dt>Group class</dt><dd>${cls.label}</dd>`}
-      <dt>${cls ? 'Next class' : isLater ? 'Next available date' : 'Next available'}</dt>
-      <dd class=${isLater ? '' : ''} style=${isLater ? 'color:var(--warn)' : 'color:var(--ok)'}>${next ? `${fmtDate(next.date, 'short')}, ${fmtTime(next.time)}` : 'No availability'}</dd>
+      ${!cal && html`<dt>${cls ? 'Next class' : isLater ? 'Next available date' : 'Next available'}</dt>
+      <dd style=${isLater ? 'color:var(--warn)' : 'color:var(--ok)'}>${next ? `${fmtDate(next.date, 'short')}, ${fmtTime(next.time)}` : 'No availability'}</dd>`}
     </dl>
     <div class="btn-row">
       <button class="btn secondary sm" onClick=${() => navigate(`/pro/${p.id}`)}>View Profile</button>
-      <button class="btn primary sm" disabled=${!next} onClick=${() => startConsult(p, { serviceId })}>Book Session</button>
+      <button class="btn primary sm" disabled=${!next && !cal} onClick=${() => startConsult(p, { serviceId })}>Book Session</button>
     </div>
   </article>`;
 
@@ -257,9 +259,8 @@ export function ConsultOptions() {
   if (!draft.proId) return null;
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
-  const all = consultOptions(draft.serviceId, pro);
-  const single = all.filter((o) => o.sessions === 1);
-  const options = pro.calUrl && single.length ? single : all; // Cal.com: one booking per session
+  const options = consultOptions(draft.serviceId, pro);
+  const oneByOne = !!pro.calUrl && !groupClass(draft.serviceId); // Cal.com: the first session now, the others one at a time
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
   return html`<div>
     <${TopBar} title="Choose an option" />
@@ -273,11 +274,11 @@ export function ConsultOptions() {
           <span class="grow">
             <span class="strong">${o.label}</span><br/>
             <span class="small muted">${o.sessions > 1 ? `${o.sessions} sessions × ${o.duration} min · ${rupees(Math.round(o.price / o.sessions))}/session` : `${o.duration} minutes · Online`}</span>
+            ${o.sessions > 1 && oneByOne && html`<br/><span class="tiny muted">Book the first session now, then each next one after it${o.validityDays ? `, within ${o.validityDays} days` : ''}.</span>`}
           </span>
           <span class="price"><${OfferPrice} target=${draft.serviceId} price=${o.price} stack /></span>
         </button>`)}
       </div>
-      <p class="tiny muted">Demonstration prices.</p>
       <div class="sticky-cta"><button class="btn primary block" disabled=${!draft.optionId} onClick=${() => navigate('/book/slot')}>Continue</button></div>
     </div>
   </div>`;
@@ -296,11 +297,11 @@ export function SlotPicker() {
   const cls = groupClass(service.id);
   if (cls) return html`<${ClassDates} pro=${pro} service=${service} option=${option} cls=${cls} />`;
   const ctx = expertCtx(db, now);
-  const statusOf = (d) => (cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, option.duration, ctx));
+  const statusOf = (d) => (cal ? calDayStatus(cal, d, now.date, option.duration, db.sessions) : dayStatus(pro, d, option.duration, ctx));
   // Keep earlier selections when returning to this screen, if still valid.
   const date = draft.date && statusOf(draft.date) !== 'past' ? draft.date : null;
-  const time = date && draft.time && (cal ? cal.slots[date]?.includes(draft.time) : !slotState(pro, date, draft.time, option.duration, ctx)) ? draft.time : null;
-  const slots = !date ? [] : cal ? (cal.slots[date] ?? []).map((t) => ({ time: t, available: true })) : daySlots(pro, date, option.duration, ctx);
+  const time = date && draft.time && (cal ? calTimes(cal, date, option.duration, db.sessions).some((t) => t.time === draft.time && t.available) : !slotState(pro, date, draft.time, option.duration, ctx)) ? draft.time : null;
+  const slots = !date ? [] : cal ? calTimes(cal, date, option.duration, db.sessions) : daySlots(pro, date, option.duration, ctx);
   const isPackage = option.sessions > 1 && !cal;
   const plan = isPackage && date && time ? proposeProgramme(pro, option, date, time, ctx) : null;
 
@@ -325,6 +326,7 @@ export function SlotPicker() {
         ? html`<div class="card"><${MonthCalendar} initialMonth=${(date ?? now.date).slice(0, 7)} selectedDates=${date ? [date] : []} statusOf=${calStatus} onPick=${pickDate}
             legend=${[['available', 'Available'], ['booked', 'Fully booked'], ['off', 'Leave / not working']]} /></div>`
         : html`<${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${pickDate} statusOf=${statusOf} />`}
+      ${cal && option.sessions > 1 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Choose your first session. You book the other ${option.sessions - 1} one at a time in My Bookings, each after the one before.</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
         <div class="slots">
           ${slots.map((s) => html`<button class=${`slot ${time === s.time ? 'selected' : ''}`} disabled=${!s.available}
@@ -363,27 +365,37 @@ export function SlotPicker() {
 
 // A group class at fixed weekly times: no time to choose. The family picks the first class; the others follow on the
 // next class days. Everyone booked joins the same classes.
-function ClassDates({ pro, service, option, cls }) {
+function ClassDates({ pro, service, option, cls: all }) {
   const { db, now, draft, setDraft } = useStore();
-  const firsts = classDates(db, now, cls, pro, 6, addDays(now.date, 60), service.name).dates; // the next classes to start from
+  // A class with more than one time (prenatal yoga): the family picks one, and every class is at that time.
+  const times = classTimes(all);
+  const cls = classAt(all, times.some((t) => t.start === draft.time) ? draft.time : undefined);
+  // A teacher with Cal.com: only class days her Cal.com still offers at the class time (the server checks the same).
+  const cal = useCalSlots(pro, now.date, 200);
+  const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
+  const firsts = classDates(db, now, cls, pro, 6, addDays(now.date, 60), service.name, now.date, open).dates; // the next classes to start from
   const first = firsts.includes(draft.date) ? draft.date : firsts[0];
-  const r = classDates(db, now, cls, pro, option.sessions, addDays(first ?? now.date, 365), service.name, first);
+  const r = classDates(db, now, cls, pro, option.sessions, addDays(first ?? now.date, 365), service.name, first, open);
   const cont = () => { setDraft({ date: r.dates[0], time: cls.start, sessions: r.dates.map((d) => ({ date: d, start: cls.start })) }); navigate('/book/review'); };
   return html`<div>
     <${TopBar} title="Your class dates" />
     <div class="page">
       <div class="card"><${ProLine} person=${pro} sub=${`${service.name} · ${option.label}`} /></div>
+      ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
+        ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="card stack">
-        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${cls.label}</span></div>
+        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${all.label}</span></div>
         <p class="small muted" style="margin:0">A live online class with other mothers at a fixed time. Everyone booked joins the same class.</p>
+        ${times.length > 1 && html`<div class="f small strong" style="margin-top:4px">Class time</div>
+          <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === cls.start} class=${`chip-btn ${t.start === cls.start ? 'on' : ''}`} onClick=${() => setDraft({ time: t.start, date: null })}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>`}
         ${firsts.length > 1 && html`<div class="f small strong" style="margin-top:4px">${option.sessions > 1 ? 'Start from' : 'Choose your class'}</div>
           <div class="chips" role="radiogroup" aria-label="First class">${firsts.map((x) => html`<button role="radio" aria-checked=${x === first} class=${`chip-btn ${x === first ? 'on' : ''}`} onClick=${() => setDraft({ date: x })}>${fmtDate(x, 'short')}</button>`)}</div>`}
         ${option.sessions > 1 && html`<p class="small muted" style="margin:0">Your ${option.sessions} classes:</p>`}
         <div class="list">${r.dates.map((d, i) => html`<div class="list-row" style="min-height:44px"><span class="grow small"><span class="strong">Class ${i + 1}</span> · ${fmtDate(d)}</span></div>`)}</div>
-        ${r.error && html`<div class="alert bad small" role="alert">${r.error}</div>`}
+        ${r.error && cal?.status !== 'loading' && html`<div class="alert bad small" role="alert">${r.error}</div>`}
         <dl class="kv"><dt>Total</dt><dd class="strong"><${OfferPrice} target=${service.id} price=${option.price} /></dd></dl>
       </div>
-      <div class="sticky-cta"><button class="btn primary block" disabled=${!!r.error} onClick=${cont}>Continue to Payment</button></div>
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!!r.error || (cal && cal.status !== 'ready')} onClick=${cont}>Continue to Payment</button></div>
     </div>
   </div>`;
 }

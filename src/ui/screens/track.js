@@ -43,8 +43,8 @@ export function useTrip(s, on = true) {
 }
 
 // The live map (OpenStreetMap, calm colours): home, the nurse with her name (orange when she is off the route), the
-// route (solid, or faded while a new one is found), and a "Live" tag. The view fits both pins when what is shown
-// changes, not on every update, so the family can zoom and move the map.
+// route (solid, or faded while a new one is found), and a "Live" tag. The view follows her: it fits both pins and the road
+// still to go (closer as she gets near), until the family moves or zooms the map themselves.
 export function TripMap({ info, name, onError }) {
   const box = useRef(null);
   const map = useRef(null);
@@ -69,7 +69,7 @@ export function TripMap({ info, name, onError }) {
     m.pin('nurse', info.live, { kind: 'nurse', color: off ? OFF_ROUTE_COLOR : NURSE_COLOR, label: name });
     const shown = [info.home, info.live].filter(Boolean);
     const key = `${!!info.home}${!!info.live}`;
-    if (shown.length && fitted.current !== key) { m.fit(shown); fitted.current = key; }
+    if (shown.length && (fitted.current !== key || !m.touched())) { m.fit([...shown, ...(info.trip?.line ?? [])]); fitted.current = key; }
   }, [info, ready]);
   if (!where) return null;
   const live = info.live && info.live.agoSec <= 180;

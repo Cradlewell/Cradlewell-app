@@ -442,16 +442,6 @@ await step('payments', async () => {
   await p.evaluate('delete window.ReactNativeWebView');
 });
 
-await step('failed payment', async () => {
-  await p.hash('/book/nurse-type'); await sleep(250); await p.click('Without expert', '.nurse-type'); await sleep(250); await p.click('3-Day Trial');
-  await p.setInput('#start', '2026-12-21'); await findNurses();
-  await p.click('Select nurse');
-  check('    Hold created (amber on calendar)', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 1);
-  await p.click('Test: simulate a failed payment'); await sleep(1300);
-  check('    Failed payment message', (await t()).includes('hold has been released'));
-  check('    Reservation released', (await store('s.db.reservations.filter(r => r.status === "active").length')) === 0);
-});
-
 await step('nursing in my bookings', async () => {
   const cards = () => p.evaluate('document.querySelectorAll(".care-card-n").length');
   await p.hash('/bookings'); const b = await t();

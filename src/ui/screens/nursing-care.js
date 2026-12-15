@@ -70,7 +70,7 @@ export function ExtendCare({ id }) {
   const s = careSummary(db, plan, now);
   const nurse = getPerson(s.current.proId);
   const expert = !!getNursingPackage(plan.packageId)?.withExpert;
-  const options = extensionPackages(expert); // nurse only: 3, 15, 30, 45 days; nurse + expert: 15, 30, 45 days
+  const options = extensionPackages(expert).filter((o) => o.shiftTypes.includes(plan.shiftType)); // same kind and shift as the plan
   const earliest = extensionStart(db, plan, now);
   const resume = draft.extendsBookingId === id && draft.nursing;
   const [pkgId, setPkgId] = useState(resume && options.some((o) => o.id === draft.nursing.packageId) ? draft.nursing.packageId : (options.find((o) => o.serviceDays === 30) ?? options[0])?.id);
@@ -117,7 +117,7 @@ export function ExtendCare({ id }) {
       <div class="ext-grid" role="radiogroup" aria-label="Extension length">
         ${options.map((o) => html`<button class=${`ext-opt ${o.id === pkgId ? 'selected' : ''}`} role="radio" aria-checked=${o.id === pkgId} onClick=${() => setPkgId(o.id)}>
           <span class="row between"><span class="strong small">${o.serviceDays} days</span>${o.id === pkgId ? html`<${Icon} name="circle-check" size=${18} />` : html`<span class="ext-dot"></span>`}</span>
-          <span class="ext-price">${rupees(packagePrice(o, plan.shiftType))}</span>
+          <span class="ext-price">${rupees(Math.round(packagePrice(o, plan.shiftType) / o.serviceDays))}<span class="small muted" style="font-weight:500">/${plan.shiftType === 'night' ? 'night' : 'day'}</span></span>
           <span class="small muted">${o.serviceDays} service days</span>
           ${expert && (o.includes ?? []).length > 0 && html`<span class="ext-inc tiny">${o.includes.map((x) => html`<span>${x[0].toUpperCase() + x.slice(1)}</span>`)}</span>`}
         </button>`)}

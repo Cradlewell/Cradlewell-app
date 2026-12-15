@@ -1,6 +1,6 @@
 // Reads and writes the app's data shape (the same "db" object the phone app uses) from MySQL.
 import { db, rowToPro, insertBooking, insertSession, insertPayment, bumpVersion } from './db.mjs';
-import { setCatalog, setCustomServices } from '../src/lib/catalog.js';
+import { setCatalog, setCustomServices, setPackageEdits } from '../src/lib/catalog.js';
 import { setOffers } from '../src/lib/offers.js';
 
 const STATE_KEYS = ['schema', 'persona', 'loggedIn', 'demoClock', 'customer', 'addresses', 'family', 'notifications', 'careTeam', 'settings', 'counter'];
@@ -16,7 +16,17 @@ export async function loadServices() {
   const [rows] = await db().query('SELECT * FROM custom_services ORDER BY sort_order, created_at');
   customServices = rows.map((r) => ({ id: r.id, name: r.name, short: r.short, about: r.about, icon: 'sparkles', pregnancy: r.pregnancy, postpartum: r.postpartum ?? [], options: r.options, group: r.group_class ?? null, active: !!r.active, removed: !!r.removed }));
   setCustomServices(customServices); // the shared booking rules on the server see them too
+  await loadPackages();
   return customServices;
+}
+
+// --- packages edited or added in the dashboard -------------------------------------------------
+let packageEdits = [];
+export async function loadPackages() {
+  const [rows] = await db().query('SELECT id, kind, data FROM package_edits ORDER BY created_at, id');
+  packageEdits = rows.map((r) => ({ id: r.id, kind: r.kind, data: r.data }));
+  setPackageEdits(packageEdits); // the server prices bookings with the same packages the app shows
+  return packageEdits;
 }
 
 // --- offers made in the dashboard --------------------------------------------------------------
@@ -137,12 +147,13 @@ export async function saveProfile(conn, id, data, stored) {
 // Runs fn(conn) in a transaction. Duplicate-shift errors become a readable message.
 // Two families booking the same nurse at the same moment can make MySQL stop one of them ("deadlock"):
 // that one is simply run again, and then sees the other booking and gets the readable message.
+// CW_RETRY: the caller asks for a fresh run itself (another booking took the booking number meanwhile).
 export async function tx(fn, tries = 3) {
   for (let attempt = 1; ; attempt++) {
     try {
       return await txOnce(fn);
     } catch (e) {
-      if ((e.code === 'ER_LOCK_DEADLOCK' || e.code === 'ER_LOCK_WAIT_TIMEOUT') && attempt < tries) {
+      if ((e.code === 'ER_LOCK_DEADLOCK' || e.code === 'ER_LOCK_WAIT_TIMEOUT' || e.code === 'CW_RETRY') && attempt < tries) {
         await new Promise((r) => setTimeout(r, 20 + Math.random() * 80));
         continue;
       }
@@ -199,6 +210,7 @@ export async function sharedFor(customerId, from) {
     // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").
     pros: pros.map(({ phone, email, staffId: _s, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
     services: customServices,
+    packages: packageEdits,
     offers: allOffers.filter((o) => o.active && o.to >= from), // switched-off and ended offers stay in the dashboard
     nurseShifts: shifts,
     nurseLeaves: (await loadLeaves()).map(({ nurseId, from, to }) => ({ nurseId, from, to, reason: 'Away' })),

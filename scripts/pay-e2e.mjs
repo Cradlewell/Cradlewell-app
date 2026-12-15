@@ -18,6 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // --- the stand-in for Razorpay's API ---
 const orders = new Map(); const payments = new Map(); const refunds = []; const captures = [];
 let n = 0; let badAuth = 0;
+const RUN = Date.now().toString(36); // order IDs differ on every run, so the test can run again on the same database
 const stub = createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   const j = body ? JSON.parse(body) : {};
@@ -25,7 +26,7 @@ const stub = createServer(async (req, res) => {
   if (req.headers.authorization !== `Basic ${Buffer.from(`rzp_test_stub:${SECRET}`).toString('base64')}`) { badAuth += 1; return out(401, { error: { description: 'bad key' } }); }
   const u = new URL(req.url, 'http://x'); const p = u.pathname.replace(/^\/v1/, '');
   let m;
-  if (req.method === 'POST' && p === '/orders') { const o = { id: `order_T${++n}`, amount: j.amount, currency: j.currency, receipt: j.receipt, status: 'created' }; orders.set(o.id, o); return out(200, o); }
+  if (req.method === 'POST' && p === '/orders') { const o = { id: `order_T${RUN}${++n}`, amount: j.amount, currency: j.currency, receipt: j.receipt, status: 'created' }; orders.set(o.id, o); return out(200, o); }
   if (req.method === 'GET' && (m = /^\/payments\/([^/]+)$/.exec(p))) return payments.has(m[1]) ? out(200, payments.get(m[1])) : out(400, { error: { description: 'no such payment' } });
   if (req.method === 'GET' && (m = /^\/orders\/([^/]+)\/payments$/.exec(p))) return out(200, { items: [...payments.values()].filter((x) => x.order_id === m[1]) });
   if (req.method === 'POST' && (m = /^\/payments\/([^/]+)\/capture$/.exec(p))) { const x = payments.get(m[1]); x.status = 'captured'; captures.push(x.id); return out(200, x); }
@@ -169,6 +170,22 @@ try {
   await call('/api/app/state', { method: 'PUT', token: A.token, body: { db: { ...sA, customer: { ...sA.customer, name: 'Asha Renamed' } }, baseVersion: sA.version } });
   const ba = (await stateOf(A)).bookings.find((b) => b.id === b1.id)?.billingAddress;
   check('10 The invoice keeps the name and service from when it was paid', ba?.name === 'Asha Pay' && !!ba.title && ba.line1 === 'Flat 1', JSON.stringify(ba));
+
+  // Two families pay for the same expert time at the same moment: one is booked, one refunded. Every booking number
+  // of the two families is different.
+  let slot, oe, of;
+  for (let i = 0; i < 20 && !slot; i++) {
+    const date = new Date(Date.parse('2027-01-04T00:00:00Z') + i * 864e5).toISOString().slice(0, 10);
+    const x = { date, time: '11:30' };
+    [oe, of] = await Promise.all([order(A, consult({ ...x, payKey: `K-ea-${tag}` })), order(B, consult({ ...x, payKey: `K-eb-${tag}` }))]);
+    if (oe.status === 200 && of.status === 200) slot = x;
+  }
+  if (!slot) throw new Error(`no expert time free for both families: ${oe.data.error} | ${of.data.error}`);
+  const [pe, pf] = await Promise.all([pay(A, consult({ ...slot, payKey: `K-ea-${tag}` }), payFor(oe.data.orderId)), pay(B, consult({ ...slot, payKey: `K-eb-${tag}` }), payFor(of.data.orderId))]);
+  const ids = [...(await stateOf(A)).bookings, ...(await stateOf(B)).bookings].map((b) => b.id);
+  check('09b Two families pay for the same expert time at the same moment: one booked, one refunded; no booking number repeats',
+    [pe.status, pf.status].sort().join() === '200,409' && /refunded/.test((pe.status === 409 ? pe : pf).data.error) && new Set(ids).size === ids.length,
+    `${pe.status} ${pe.data.error ?? ''} | ${pf.status} ${pf.data.error ?? ''} | ${ids}`);
 
   // An expert with a Cal.com calendar: a pay request without a payment is refused before Cal.com is asked.
   const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ADMIN) });

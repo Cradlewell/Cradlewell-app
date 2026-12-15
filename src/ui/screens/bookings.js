@@ -5,10 +5,10 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, isYoga, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
-import { useCalSlots, calDayStatus } from '../cal.js';
+import { useCalSlots, calDayStatus, calTimes } from '../cal.js';
 
 // The selected tab and filter are kept while moving around the app.
 let bookingsTab = 'upcoming';
@@ -228,12 +228,15 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
   const booking = db.bookings.find((b) => b.id === bookingId);
   const item = booking && packageProgress(db, booking).items.find((i) => i.serviceId === serviceId);
   const service = getService(serviceId);
-  const experts = expertsForService(serviceId);
+  // A pack of sessions bought with one expert stays with her; package sessions can be with any expert who gives them.
+  const experts = item?.proId ? expertsForService(serviceId).filter((p) => p.id === item.proId) : expertsForService(serviceId);
   const [proId, setProId] = useState(() => (booking ? usualExpert(db, booking, serviceId)?.id : null));
   const [date, setDate] = useState(null);
   const [time, setTime] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  // An expert on Cal.com: her real free times (the server books the session there).
+  const cal = useCalSlots(experts.find((p) => p.id === proId) ?? experts[0] ?? null, now.date);
   const top = html`<${TopBar} title="Schedule session" />`;
   if (!booking || !item || !service) return html`<div>${top}<div class="page"><${Empty} title="Nothing to schedule." /></div></div>`;
   if (!bookedBySelf(item)) return html`<div>${top}<div class="page"><${Empty} title="These are group classes." body="Choose your first class from My Bookings; the others follow at the same time." /></div></div>`;
@@ -245,8 +248,8 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
   const duration = sessionMinutes(serviceId);
   const ctx = expertCtx(db, now);
   const last = booking.validUntil;
-  const statusOf = (d) => (last && d > last ? 'off' : dayStatus(pro, d, duration, ctx));
-  const slots = date ? daySlots(pro, date, duration, ctx) : [];
+  const statusOf = (d) => (last && d > last ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, db.sessions) : dayStatus(pro, d, duration, ctx));
+  const slots = !date ? [] : cal ? calTimes(cal, date, duration, db.sessions) : daySlots(pro, date, duration, ctx);
   const confirm = async () => {
     setBusy(true);
     const out = await scheduleSession({ bookingId, serviceId, proId: pro.id, date, start: time });
@@ -273,6 +276,8 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
       ${experts.length === 1 && html`<div class="card"><${ProLine} person=${pro} sub=${pro.designation} /></div>`}
       <div class="section-title">Choose a date</div>
       <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} />
+      ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
+      ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
         <div class="slots">
           ${slots.map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`} disabled=${!x.available}
@@ -305,7 +310,7 @@ export function Reschedule({ id }) {
   // Availability ignores this session itself, so its current slot can be chosen by others but not kept.
   const ctx = { ...expertCtx(db, now), sessions: db.sessions.filter((x) => x.id !== s.id) };
   const allowed = canReschedule(s, now);
-  const slots = !date ? [] : cal ? (cal.slots[date] ?? []).map((t) => ({ time: t, available: true })) : daySlots(pro, date, duration, ctx).map((x) => (x.time === s.start && date === s.date ? { ...x, available: false, reason: 'Current time' } : x));
+  const slots = !date ? [] : cal ? calTimes(cal, date, duration, ctx.sessions) : daySlots(pro, date, duration, ctx).map((x) => (x.time === s.start && date === s.date ? { ...x, available: false, reason: 'Current time' } : x));
 
   const done = (out) => {
     if (out.error) { setError(out.error); return; }
@@ -330,7 +335,7 @@ export function Reschedule({ id }) {
         : html`
           <div class="section-title">Choose a new date</div>
           <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }}
-            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date) : dayStatus(pro, d, duration, ctx))} />
+            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, ctx.sessions) : dayStatus(pro, d, duration, ctx))} />
           ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
           ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
           ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>

@@ -13,7 +13,7 @@ import {
 import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY } from '../src/config.js';
-import { addDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, shiftEndAbs } from '../src/lib/dates.js';
+import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, shiftEndAbs } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
 import rules from '../src/data/eligibility.js';
@@ -22,8 +22,8 @@ import {
   requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
   bookRescueNights, bookSelfShifts,
 } from '../src/lib/bookings.js';
-import { daySlots } from '../src/lib/slots.js';
-import { sessionMinutes, getNursingPackage, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED } from '../src/lib/catalog.js';
+import { daySlots, calTimes } from '../src/lib/slots.js';
+import { sessionMinutes, getNursingPackage, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
 import { placeParts, googleParts } from '../src/lib/place.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS } from '../src/lib/offers.js';
 import { trackOpen, startSaveOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
@@ -376,8 +376,8 @@ route('GET', '/api/app/track', async ({ req, query }) => {
 
 // ===== Chat: a family and the nurses who visit them (any time) =====================================================
 // Messages between a family and a nurse who has (or had) a shift with them, kept in chat_messages. Open 24/7.
-// Text, files (chat_files: photo, PDF or Word, up to 10 MB), edits, deletes and one pinned message per chat. The nurse
-// app writes the same tables through its own server, which also deletes messages 48 hours after they were sent.
+// Text, files (chat_files: photo, PDF or Word, up to 10 MB), edits, deletes and one pinned message per chat. Messages
+// and their files are deleted 48 hours after they were sent (sweepChats, every hour).
 // Each side reads the latest 200 messages every few seconds (so edits and deletes show); reading marks the other side's
 // messages read. The phone button calls the nurse's own number (decided 2026-12-12), given only to her families.
 const chatPair = async (customerId, nurseId) => (await db().query(
@@ -418,6 +418,17 @@ async function chatSend(customerId, nurseId, sender, text) {
   const [r] = await db().query('INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms) VALUES (?,?,?,?,?)', [customerId, nurseId, sender, text, at]);
   return { id: r.insertId, from: sender, text, atMs: at };
 }
+
+// Deletes chat messages (and their files) sent more than 48 hours ago. Runs every hour; without MySQL it tries again next time.
+const CHAT_KEEP_MS = 48 * 3600e3;
+async function sweepChats() {
+  const before = Date.now() - CHAT_KEEP_MS;
+  await tx(async (conn) => {
+    await conn.query('DELETE f FROM chat_files f JOIN chat_messages m ON m.id = f.message_id WHERE m.at_ms < ?', [before]);
+    await conn.query('DELETE FROM chat_messages WHERE at_ms < ?', [before]);
+  });
+}
+setInterval(() => connect().then(sweepChats).catch((e) => console.log('Chat clean-up failed:', e.message)), 3600e3).unref();
 
 // Family side. Query/body: customer, nurse.
 // GET /api/app/chat/contact -> { name, phone, unread }: the nurse's name and own number, unread messages from her.
@@ -629,10 +640,20 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
       return confirmNursingBooking(held.db, { ...draft, reservationId: held.reservation.id }, { ...ctx, method: m });
     }
     if (draft.kind === 'package') return confirmPackageBooking(d, draft, { ...ctx, method: m });
-    const { cal: _clientCal, ...plain } = draft; // a Cal.com booking is only ever made here, never taken from the app
+    // A Cal.com booking (and the teacher's free times) is only ever made or read here, never taken from the app.
+    const { cal: _clientCal, calOpen: _o, classCals: _c, ...plain } = draft;
     const pro = await calEventOf(plain.proId);
-    // A group class (fixed times set in the dashboard) is never booked on Cal.com: everyone joins the same class.
-    if (!pro || groupClass(plain.serviceId)) return confirmConsultBooking(d, plain, { ...ctx, method: m });
+    if (!pro) return confirmConsultBooking(d, plain, { ...ctx, method: m });
+    // A group class with a Cal.com teacher: only class days Cal.com still offers at the class time, and each class is a
+    // seat for this family on Cal.com (the event has seats on, so other families join the same class).
+    if (groupClass(plain.serviceId)) {
+      const calOpen = ctx.once.open ??= await calOpenTimes(pro, ctx.now.date, 200);
+      const trial = confirmConsultBooking(d, { ...plain, calOpen }, { ...ctx, method: m });
+      if (trial.error || ctx.trial) return trial;
+      if (ctx.unpaid && trial.booking.amount > 0) return { error: 'Please complete the payment first.' };
+      const classCals = await calSeats(pro, d.customer.id, trial.db.sessions.filter((s) => s.bookingId === trial.booking.id), ctx);
+      return confirmConsultBooking(d, { ...plain, calOpen, classCals }, { ...ctx, method: m });
+    }
     // Expert with a Cal.com calendar: every rule is checked first. Only a booking that would be paid and
     // saved is made on Cal.com, so a refused or failed payment never takes the expert's time.
     const trial = confirmConsultBooking(d, { ...plain, cal: { uid: 'pending', date: plain.date, start: plain.time, end: plain.time } }, { ...ctx, method: m });
@@ -701,11 +722,42 @@ const ACTIONS = {
     return { ...r, booking: { ...r.booking, payKey: key }, db: { ...db2, bookings: db2.bookings.map((b) => (b.id === r.booking.id ? { ...b, payKey: key } : b)) } };
   },
   replace: (d, { planId, data = {} }, ctx) => requestReplacement(d, planId, data, ctx.now),
-  scheduleSession: (d, input = {}, ctx) => schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true }),
-  swapYoga: (d, { bookingId, optionId }, ctx) => swapYoga(d, bookingId, optionId, ctx.now, ctx.nowMs),
+  // A package session with an expert on Cal.com: the app's rules first, then the booking on Cal.com (undone if not saved).
+  async scheduleSession(d, input = {}, ctx) {
+    const pro = await calEventOf(input.proId);
+    if (!pro) return schedulePackageSession(d, input, ctx.now, d.externalExpertSlots, { byCustomer: true });
+    const pending = { uid: 'pending', date: input.date, start: input.start, end: input.start };
+    const trial = schedulePackageSession(d, input, ctx.now, [], { byCustomer: true, cal: pending });
+    if (trial.error) return trial;
+    const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, input.date, input.start, trial.session.title);
+    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
+    return schedulePackageSession(d, { ...input, date: cal.date, start: cal.start }, ctx.now, [], { byCustomer: true, cal });
+  },
+  // Yoga classes already booked on Cal.com: the family's seat in each is cancelled there once the swap is saved.
+  swapYoga(d, { bookingId, optionId }, ctx) {
+    const r = swapYoga(d, bookingId, optionId, ctx.now, ctx.nowMs);
+    if (r.error) return r;
+    const was = new Map(d.sessions.map((s) => [s.id, s.status]));
+    for (const s of r.db.sessions) {
+      if (s.status === 'cancelled' && was.get(s.id) !== 'cancelled' && s.calUid) ctx.after.push(() => calCancel(s.calUid, 'Yoga classes swapped in the Cradlewell app', s.calSeatUid));
+    }
+    return r;
+  },
   rescue: (d, { bookingId, dates, nurseId }, ctx) => bookRescueNights(d, bookingId, dates, nurseId, ctx.now, ctx.nowMs),
   extraShift: (d, { bookingId, dates, nurseId }, ctx) => bookSelfShifts(d, bookingId, 'extra', dates, nurseId, ctx.now, ctx.nowMs),
-  scheduleYoga: (d, input = {}, ctx) => scheduleClasses(d, input, ctx.now), // any group class in a package (name kept for older apps)
+  // Any group class in a package (name kept for older apps). A teacher with Cal.com: as in payOnce, only class days
+  // Cal.com offers, and a seat on Cal.com for each class.
+  async scheduleYoga(d, input = {}, ctx) {
+    const { calOpen: _o, classCals: _c, ...plain } = input;
+    const first = scheduleClasses(d, plain, ctx.now);
+    const pro = !first.error && await calEventOf(first.sessions[0]?.proId);
+    if (!pro) return first;
+    const calOpen = ctx.once.open ??= await calOpenTimes(pro, ctx.now.date, 200);
+    const trial = scheduleClasses(d, { ...plain, calOpen }, ctx.now);
+    if (trial.error) return trial;
+    const classCals = await calSeats(pro, d.customer.id, trial.sessions, ctx);
+    return scheduleClasses(d, { ...plain, calOpen, classCals }, ctx.now);
+  },
   async reschedule(d, { sessionId, date, time }, ctx) {
     const s = d.sessions.find((x) => x.id === sessionId);
     if (!s?.calUid) return rescheduleSession(d, sessionId, date, time, ctx.now, null);
@@ -726,8 +778,9 @@ route('POST', '/api/app/act', async ({ req, body }) => {
   if (!act) throw fail(400, 'Unknown action.');
   const clock = testClock(body.clock);
   const shared = await sharedFor(id, addDays(clock.date, -1)); // also loads the team for the booking rules
-  // Cal.com changes made by the action: kept across a database retry (once), undone if nothing is saved (undo).
-  const calWork = { once: {}, undo: [] };
+  // Cal.com changes made by the action: kept across a database retry (once), undone if nothing is saved (undo),
+  // or made only once it is saved (after).
+  const calWork = { once: {}, undo: [], after: [] };
   const out = await tx(async (conn) => {
     const [[row]] = await conn.query('SELECT id FROM customers WHERE id = ? FOR UPDATE', [id]);
     if (!row) throw fail(404, 'Account not found. Please sign in again.');
@@ -738,19 +791,34 @@ route('POST', '/api/app/act', async ({ req, body }) => {
     // Booking a nurse (a nursing package, rescue nights or the extra shift) locks her first.
     const lockNurse = body.action === 'pay' && draft?.kind === 'nursing' ? draft.nurseId : ['rescue', 'extraShift'].includes(body.action) ? body.args?.nurseId : '';
     // Booking or moving an expert's session locks her too, so two families cannot take the same time at the same moment.
-    const lockExpert = body.action === 'pay' ? (!['nursing', 'package'].includes(draft?.kind) ? draft?.proId : '')
+    // Not for a group class: many families join the same class (seats), so they need not wait for each other.
+    const lockExpert = body.action === 'pay' ? (!['nursing', 'package'].includes(draft?.kind) && !groupClass(draft?.serviceId) ? draft?.proId : '')
       : body.action === 'scheduleSession' ? body.args?.proId
       : body.action === 'reschedule' ? (await conn.query('SELECT pro_id FROM sessions WHERE id = ? AND customer_id = ?', [String(body.args?.sessionId ?? ''), id]))[0][0]?.pro_id : '';
     const d = await familyData(conn, id, clock, shared, String(lockNurse ?? ''), true, String(lockExpert ?? ''));
-    calWork.undo.length = 0;
+    // Booking numbers: one sequence for all families (CW-BK-0001 ...). Only booking actions take the next one. The
+    // counter is read first and locked only after the action (which may wait on Cal.com), so one slow booking never holds
+    // up everyone else's. If another booking took the number meanwhile, this is run again: Cal.com answers are kept
+    // (once), so the second run is quick. A failed booking uses no number.
+    const books = ['pay', 'rescue', 'extraShift'].includes(body.action);
+    if (books) {
+      d.bookingSeq = Number((await conn.query(`SELECT v FROM meta WHERE k = 'booking-seq'`))[0][0].v);
+    } else d.bookingSeq = null;
+    calWork.undo.length = 0; calWork.after.length = 0;
     const r = await act(d, { ...(body.args ?? {}), ...(ordered && { draft }) }, { now: clock, nowMs: Date.now(), ...calWork, conn, customerId: id, order: ordered });
     if (r.error) throw fail(409, r.error);
+    if (books) {
+      const seq = Number((await conn.query(`SELECT v FROM meta WHERE k = 'booking-seq' FOR UPDATE`))[0][0].v);
+      if (seq !== d.bookingSeq) throw Object.assign(new Error('Another booking took this booking number. Please try again.'), { code: 'CW_RETRY', status: 409 });
+      if (r.db.bookingSeq > seq) await conn.query(`UPDATE meta SET v = ? WHERE k = 'booking-seq'`, [r.db.bookingSeq]);
+    }
     await saveCustomer(conn, id, r.db);
     return r;
-  }).catch((e) => {
+  }, 5).catch((e) => { // 5 tries: a busy moment can move the booking number more than once
     for (const undo of calWork.undo) undo(); // not saved: the expert's Cal.com calendar goes back as it was
     throw e;
   });
+  for (const then of calWork.after) then(); // saved: Cal.com follows
   const { db: _ignored, ...result } = out;
   return { result, version: await appVersion(id), customer: await loadCustomer(id), shared: await sharedOut(id) };
 }, { admin: false });
@@ -1128,15 +1196,45 @@ async function calAttendee(customerId) {
   return { name: me.name, timeZone: IST, language: 'en', ...(email && { email }), ...(phone && { phoneNumber: phone }) };
 }
 
-function calCancel(uid, reason) {
-  calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', body: { cancellationReason: reason } })
+// seatUid: a seat in a group class: only that family's seat is cancelled, never the class for everyone.
+function calCancel(uid, reason, seatUid) {
+  calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', body: seatUid ? { seatUid, cancellationReason: reason } : { cancellationReason: reason } })
     .catch((e) => console.log('Cal.com cancel failed:', e.message));
 }
 
 const calBookingOut = (b) => {
   const s = istParts(b.start); const e = istParts(b.end);
-  return { uid: b.uid, date: s.date, start: s.time, end: e.time, status: b.status, location: typeof b.location === 'string' ? b.location : null };
+  return { uid: b.uid, date: s.date, start: s.time, end: e.time, status: b.status, location: typeof b.location === 'string' ? b.location : null,
+    ...(b.seatUid && { seatUid: b.seatUid }) };
 };
+
+// The expert's free Cal.com times from `from` for `days` days, in India time: { 'YYYY-MM-DD': ['08:00', ...] }.
+async function calOpenTimes(pro, from, days) {
+  const qs = new URLSearchParams({ eventTypeSlug: pro.slug, username: pro.username, start: from, end: addDays(from, days), timeZone: IST });
+  const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04' });
+  const slots = {};
+  for (const list of Object.values(data ?? {})) for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
+  return slots;
+}
+
+// A seat for the family in each class (sessions: the classes worked out by the booking rules). Kept across a database
+// retry (ctx.once); if the booking is not saved, every seat is cancelled again (ctx.undo). The teacher's Cal.com event
+// must have seats on: without them the first family would take the whole class time.
+async function calSeats(pro, customerId, sessions, ctx) {
+  const done = ctx.once.seats ??= [];
+  try {
+    for (const s of sessions.slice(done.length)) {
+      const c = await calBook(pro, customerId, s.date, s.start, s.title);
+      if (!c.seatUid) { calCancel(c.uid, 'Group class booked without seats'); throw fail(409, `${pro.name}'s Cal.com event has no seats, so only one family could join a class. Please call us.`); }
+      done.push(c);
+    }
+  } catch (e) {
+    for (const c of done.splice(0)) calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid);
+    throw e;
+  }
+  for (const c of done) ctx.undo.push(() => calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid));
+  return done;
+}
 
 // Books the expert's Cal.com time for a family. Called only from the pay action, after every rule passed,
 // so nothing unpaid is ever on the expert's calendar. Cal.com emails the customer and the expert.
@@ -1162,11 +1260,9 @@ route('GET', '/api/app/cal/slots', async ({ req, query }) => {
   const pro = await calExpert(query.get('pro'));
   const start = query.get('start'); const end = query.get('end');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(end ?? '')) throw fail(400, 'start and end dates are required.');
-  const qs = new URLSearchParams({ eventTypeSlug: pro.slug, username: pro.username, start, end, timeZone: IST });
-  const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04' });
-  const slots = {};
-  for (const list of Object.values(data ?? {})) for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
-  return { slots };
+  const days = diffDays(start, end);
+  if (!(days >= 0 && days <= 200)) throw fail(400, 'Ask for at most 200 days of times.');
+  return { slots: await calOpenTimes(pro, start, days) };
 }, { admin: false });
 
 // ===== Admin: login ============================================================================
@@ -1188,6 +1284,16 @@ route('POST', '/api/admin/logout', noDb(async ({ req, res }) => {
 }), { admin: false });
 
 route('GET', '/api/admin/me', noDb(async ({ req }) => ({ signedIn: isAdmin(req), now: now() })), { admin: false });
+
+// The nurse app's admin dashboard (nurse server at NURSE_ADMIN_URL) shown inside this one, with this sign-in only:
+// a pass signed with NURSE_SSO_SECRET (the same in the nurse server's .env.local), good for 60 seconds and once.
+route('GET', '/api/admin/nurse-pass', noDb(async () => {
+  const secret = process.env.NURSE_SSO_SECRET ?? '';
+  if (secret.length < 16) throw fail(503, 'Set NURSE_SSO_SECRET in .env.local (the same value as in nurse-server/.env.local).');
+  const body = `${Math.floor(Date.now() / 1000) + 60}.${randomBytes(9).toString('base64url')}`;
+  return { url: (process.env.NURSE_ADMIN_URL || 'http://localhost:5180').replace(/\/$/, ''),
+    pass: `${body}.${createHmac('sha256', secret).update(`nurse-admin.${body}`).digest('base64url')}` };
+}));
 
 // ===== Admin: shared lookups =====================================================================
 async function lookups() {
@@ -1456,21 +1562,22 @@ async function packagesSold(bookings, month, toSchedule, activePlans) {
       { label: 'Care extensions', count: care.filter((b) => b.extends_booking_id).length }],
   };
 
-  // Consultation options with more than one session, e.g. "Postnatal Yoga · 4 sessions".
-  const multi = sold.filter((b) => b.type === 'consult' && (b.data?.sessionsTotal ?? 1) > 1);
+  // Expert sessions sold: single sessions and packs of sessions, e.g. "Nutrition · 1 session", "Postnatal Yoga · 4 sessions".
+  // The free care consultation is not a sale. Sessions to schedule: only packs have sessions left to book.
+  const expertSold = sold.filter((b) => b.type === 'consult' && b.service_id !== 'free-consult');
   const allMulti = bookings.filter((b) => b.type === 'consult' && b.status !== 'cancelled' && (b.data?.sessionsTotal ?? 1) > 1);
   let left = 0;
   if (allMulti.length) {
     const [sess] = await db().query(`SELECT booking_id, COUNT(*) AS n FROM sessions WHERE status <> 'cancelled' AND booking_id IN (?) GROUP BY booking_id`, [allMulti.map((b) => b.id)]);
     left = allMulti.reduce((a, b) => a + Math.max(0, b.data.sessionsTotal - (sess.find((x) => x.booking_id === b.id)?.n ?? 0)), 0);
   }
-  const expertRows = Object.entries(packageData.consultation).flatMap(([serviceId, opts]) => opts.filter((o) => o.sessions > 1).map((o) => ({
-    label: `${(services.find((x) => x.id === serviceId)?.name ?? serviceId).replace(/ Consultation$/, '')} · ${o.sessions} sessions`,
-    count: multi.filter((b) => b.service_id === serviceId && b.data?.optionId === o.id).length,
+  const expertRows = Object.entries(packageData.consultation).flatMap(([serviceId, opts]) => opts.filter((o) => o.price > 0).map((o) => ({
+    label: `${(services.find((x) => x.id === serviceId)?.name ?? serviceId).replace(/ Consultation$/, '')} · ${o.sessions} session${o.sessions > 1 ? 's' : ''}`,
+    count: expertSold.filter((b) => b.service_id === serviceId && b.data?.optionId === o.id).length,
   })));
   // Packages no longer on sale (or renamed) still count: shown as "Other".
   const withOther = (x) => { const rest = x.count - x.rows.reduce((n, r) => n + r.count, 0); return rest > 0 ? { ...x, rows: [...x.rows, { label: 'Other', count: rest }] } : x; };
-  return { pregnancy: withOther(pregnancy), nursing: withOther(nursing), expert: withOther({ ...total(multi), toSchedule: left, rows: expertRows }) };
+  return { pregnancy: withOther(pregnancy), nursing: withOther(nursing), expert: withOther({ ...total(expertSold), toSchedule: left, rows: expertRows }) };
 }
 
 // ===== Admin: pregnancy combination packages (paid in the app; the care team schedules each session) ====
@@ -1519,17 +1626,38 @@ route('GET', '/api/admin/packages/:id/slots', async ({ params, query }) => {
   const serviceId = query.get('serviceId'); const date = query.get('date');
   if (!pro || !serviceId || !/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) throw fail(400, 'Choose a service, an expert and a date.');
   const data = await loadCustomer(b.customer_id);
+  const duration = sessionMinutes(serviceId);
+  // An expert on Cal.com: her real free times that day (not the family's other sessions).
+  const cal = await calEventOf(pro.id);
+  if (cal) {
+    const open = { slots: await calOpenTimes(cal, date, 1) };
+    return { slots: calTimes(open, date, duration, data.sessions).map((t) => ({ ...t, end: fromMin(toMin(t.time) + duration) })) };
+  }
   const ctx = { now: now(), sessions: data.sessions, external: await othersBusy(pro.id, b.customer_id) };
-  return { slots: daySlots(pro, date, sessionMinutes(serviceId), ctx) };
+  return { slots: daySlots(pro, date, duration, ctx) };
 });
 
 route('POST', '/api/admin/packages/:id/sessions', async ({ params, body }) => {
   await loadPros(); // the shared booking rules see the current team
   const b = await loadPackage(params.id);
-  const out = await changeCustomer(b.customer_id, async (data, conn) => schedulePackageSession(data, {
-    bookingId: b.id, serviceId: String(body.serviceId ?? ''), proId: String(body.proId ?? ''), date: String(body.date ?? ''), start: String(body.start ?? ''),
-  }, now(), body.proId ? await expertBusy(conn, String(body.proId), b.customer_id, addDays(now().date, -1)) : []));
-  return { ok: true, session: out.session };
+  const input = { bookingId: b.id, serviceId: String(body.serviceId ?? ''), proId: String(body.proId ?? ''), date: String(body.date ?? ''), start: String(body.start ?? '') };
+  // An expert on Cal.com: booked there too, after the app's rules passed; cancelled again if it is not saved.
+  const calPro = await calEventOf(input.proId);
+  let cal = null;
+  try {
+    const out = await changeCustomer(b.customer_id, async (data, conn) => {
+      const busy = input.proId ? await expertBusy(conn, input.proId, b.customer_id, addDays(now().date, -1)) : [];
+      if (!calPro) return schedulePackageSession(data, input, now(), busy);
+      const trial = schedulePackageSession(data, input, now(), [], { cal: { uid: 'pending', date: input.date, start: input.start, end: input.start } });
+      if (trial.error) return trial;
+      cal ??= await calBook(calPro, b.customer_id, input.date, input.start, trial.session.title);
+      return schedulePackageSession(data, { ...input, date: cal.date, start: cal.start }, now(), [], { cal });
+    });
+    return { ok: true, session: out.session };
+  } catch (e) {
+    if (cal) calCancel(cal.uid, 'Booking not completed in the Cradlewell dashboard');
+    throw e;
+  }
 });
 
 // ===== Admin: families and payments ==============================================================
@@ -1554,7 +1682,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
   const [[c]] = await db().query('SELECT id, mobile FROM customers WHERE id = ?', [id]);
   if (!c) throw fail(404, 'Account not found.');
   const t = now();
-  const [cal] = await db().query(`SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS uid FROM sessions
+  const [cal] = await db().query(`SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS uid, JSON_UNQUOTE(JSON_EXTRACT(data, '$.calSeatUid')) AS seat FROM sessions
     WHERE customer_id = ? AND status = 'confirmed' AND date >= ? AND JSON_EXTRACT(data, '$.calUid') IS NOT NULL`, [id, t.date]);
   await tx(async (conn) => {
     const [bk] = await conn.query('SELECT id FROM bookings WHERE customer_id = ?', [id]);
@@ -1578,7 +1706,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
     await conn.query('DELETE FROM customers WHERE id = ?', [id]);
     await bumpVersion(conn);
   });
-  for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted');
+  for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted', s.seat && s.seat !== 'null' ? s.seat : undefined);
   return { ok: true };
 });
 
@@ -1777,7 +1905,12 @@ function cleanGroup(g) {
   if (!days.length) throw fail(400, 'Choose the day or days of the group class.');
   if (!TIME.test(start)) throw fail(400, 'Enter the class start time, e.g. 11:00.');
   if (!Number.isInteger(minutes) || minutes < 15 || minutes > 180 || toMin(start) + minutes > 24 * 60) throw fail(400, 'The class must be 15 to 180 minutes long and end the same day.');
-  return { days, start, end: fromMin(toMin(start) + minutes) };
+  // A second time on the same days (optional): the family picks one of the two.
+  const start2 = String(g.start2 ?? '');
+  if (start2 && (!TIME.test(start2) || toMin(start2) + minutes > 24 * 60)) throw fail(400, 'Enter the second start time, e.g. 18:30, or leave it empty.');
+  if (start2 && Math.abs(toMin(start2) - toMin(start)) < minutes) throw fail(400, 'The two class times overlap. Choose a second start time after the first class ends.');
+  const times = [start, ...(start2 ? [start2] : [])].sort().map((s) => ({ start: s, end: fromMin(toMin(s) + minutes) }));
+  return { days, start: times[0].start, end: times[0].end, ...(times.length > 1 && { times }) };
 }
 function newServiceId(name) {
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'service';
@@ -1842,7 +1975,172 @@ async function setRemoved(id, removed) {
   return { id, removed };
 }
 route('DELETE', '/api/admin/services/:id', ({ params }) => setRemoved(params.id, true));
-route('POST', '/api/admin/services/:id/restore', ({ params }) => setRemoved(params.id, false));
+
+// --- packages: nursing care and pregnancy care, edited or added in the dashboard -----------------------------
+// Saved in package_edits on top of the built-in packages (src/data/packages.js). Never deleted: past bookings keep
+// them; one taken off sale is hidden from families. Bookings already made keep the price they paid.
+// A nursing package's service days and included sessions are fixed once it exists (nurse + expert bookings read
+// their sessions from it); its name, prices, badge and sale can change. Pregnancy bookings keep their own copy of the
+// sessions, so everything in a pregnancy package can change.
+const pkText = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+function rupeesIn(v, what, optional = false) {
+  if (optional && (v === '' || v == null)) return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 1000000) throw fail(400, `Enter ${what} in whole rupees, from ₹1 to ₹10,00,000.`);
+  return n;
+}
+function packageName(b, id) {
+  const name = pkText(b.name, 60);
+  if (name.length < 3) throw fail(400, 'Enter the package name (3 to 60 letters).');
+  const key = (x) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if ([...packageData.nursing, ...packageData.pregnancy].some((p) => p.id !== id && !p.removed && key(p.name) === key(name))) throw fail(400, `There is already a package called ${name}.`);
+  return name;
+}
+const pregnancyServices = () => services.filter((s) => s.kind === 'expert' && s.id !== 'free-consult' && !s.removed && s.active !== false);
+
+// Shifts a nursing package is sold for. Night only: its price is the night price. Day and night: night empty = same as day.
+const SHIFT_SETS = { both: ['day', 'night'], day: ['day'], night: ['night'] };
+const HOURS_LABELS = { both: '8-hour day shift or 9-hour night shift', day: '8-hour day shift', night: '9-hour night shift' };
+function cleanNursingPackage(b, old) {
+  const shifts = SHIFT_SETS[b.shifts] ? b.shifts : !old ? 'both' : old.shiftTypes.length > 1 ? 'both' : old.shiftTypes[0];
+  const night = shifts === 'night' ? rupeesIn(b.nightPrice, 'the night shift price') : null;
+  const out = { name: packageName(b, old?.id), price: night ?? rupeesIn(b.price, 'the day shift price'),
+    nightPrice: shifts === 'both' ? rupeesIn(b.nightPrice, 'the night shift price', true) : night,
+    shiftTypes: SHIFT_SETS[shifts], hoursLabel: HOURS_LABELS[shifts], badge: pkText(b.badge, 24) || null, enabled: !!b.enabled };
+  if (old) return out;
+  const serviceDays = Number(b.serviceDays);
+  if (!Number.isInteger(serviceDays) || serviceDays < 1 || serviceDays > 90) throw fail(400, 'Service days must be a whole number from 1 to 90.');
+  const withExpert = !!b.withExpert;
+  const includes = (Array.isArray(b.includes) ? b.includes : []).map((x) => pkText(x, 60).replace(/[\s,;.]+$/, '')).filter(Boolean).slice(0, 8);
+  if (withExpert && !includes.length) throw fail(400, 'List what comes with the nurse, one per line, e.g. 1 online lactation session.');
+  // The swap replaces all of one kind of online session the package comes with: its yoga classes unless swapFrom says.
+  const yogaSwap = swapOptions(b.yogaSwap);
+  const swapFrom = ['postnatal-yoga', 'lactation', 'mental-wellness', 'nutrition'].includes(b.swapFrom) ? b.swapFrom : 'postnatal-yoga';
+  if (yogaSwap.length && !(withExpert && expertIncludes({ withExpert: true, includes }).some((i) => i.serviceId === swapFrom))) throw fail(400, 'The package must come with the sessions the swap replaces.');
+  if (yogaSwap.some((o) => o.add?.some((a) => a.serviceId === swapFrom))) throw fail(400, 'A swap option cannot give the same sessions it replaces.');
+  return { ...out, serviceDays, durationLabel: `${serviceDays} service day${serviceDays === 1 ? '' : 's'}`, weeklyOff: [0], ...(withExpert ? { withExpert: true, includes } : {}), ...(yogaSwap.length ? { yogaSwap, ...(swapFrom !== 'postnatal-yoga' && { swapFrom }) } : {}) };
+}
+// What a family can take instead of all the yoga classes of a new Nurse + Expert package (at most 3 choices).
+// Body: [{ type, count }]. Fixed once the package exists: bookings that swapped point at these options.
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const SWAP_TYPES = {
+  lactation: (n) => ({ label: plural(n, 'lactation session'), about: 'Online sessions with our lactation consultant, one after the other.', add: [{ serviceId: 'lactation', sessions: n, label: 'lactation' }] }),
+  'mental-health': (n) => ({ label: plural(n, 'mental health session'), about: 'Online sessions with our mental health therapist, one after the other.', add: [{ serviceId: 'mental-wellness', sessions: n, label: 'mental health' }] }),
+  nutrition: (n) => ({ label: plural(n, 'nutrition session'), about: 'Online sessions with our nutritionist, one after the other.', add: [{ serviceId: 'nutrition', sessions: n, label: 'nutrition' }] }),
+  'rescue-nights': (n) => ({ label: plural(n, 'rescue night'), about: `A nurse at your home for ${plural(n, 'night')}, so you can sleep.`, rescueNights: n }),
+  'extra-shifts': (n) => ({ label: plural(n, 'extra shift'), about: 'More shifts of your care whenever you like, during or after it: you choose the dates and a nurse who is free then.', extraShifts: n }),
+};
+function swapOptions(list) {
+  const out = [];
+  for (const o of (Array.isArray(list) ? list : []).slice(0, 3)) {
+    const make = SWAP_TYPES[o?.type];
+    const n = Number(o?.count);
+    if (!make) throw fail(400, 'Choose what each swap option gives.');
+    if (!Number.isInteger(n) || n < 1 || n > 10) throw fail(400, 'Each swap option needs a number from 1 to 10.');
+    if (out.some((x) => x.id === o.type)) throw fail(400, 'Each swap option must be different.');
+    out.push({ id: o.type, ...make(n) });
+  }
+  return out;
+}
+
+function cleanPregnancyPackage(b, old) {
+  const from = Number(b.months?.[0]), to = Number(b.months?.[1]);
+  if (![from, to].every((m) => Number.isInteger(m) && m >= 1 && m <= 9) || from > to) throw fail(400, 'Choose the months of pregnancy it is for (1 to 9).');
+  const validityDays = Number(b.validityDays);
+  if (!Number.isInteger(validityDays) || validityDays < 7 || validityDays > 365) throw fail(400, 'Valid for must be from 7 to 365 days.');
+  const allowed = new Set(pregnancyServices().map((s) => s.id));
+  const includes = (Array.isArray(b.includes) ? b.includes : []).map((i) => ({ serviceId: String(i?.serviceId ?? ''), sessions: Number(i?.sessions) }));
+  if (!includes.length || includes.length > 8) throw fail(400, 'Add 1 to 8 services to the package.');
+  for (const i of includes) {
+    const name = getService(i.serviceId)?.name ?? 'that service';
+    if (!allowed.has(i.serviceId)) throw fail(400, 'Choose each service from the list.');
+    if (includes.filter((x) => x.serviceId === i.serviceId).length > 1) throw fail(400, `${name} is in the package twice.`);
+    if (!Number.isInteger(i.sessions) || !pregnancyChoices(i).includes(i.sessions)) throw fail(400, `${name}: choose ${pregnancyChoices(i).filter(Boolean).join(', ')} sessions.`);
+    if (pregnancyPrice(i.serviceId, i.sessions) === null) throw fail(400, `${name} has no price for ${i.sessions} session${i.sessions === 1 ? '' : 's'} yet. Set it under Session prices in pregnancy packages first.`);
+  }
+  return { name: packageName(b, old?.id), about: pkText(b.about, 200), label: pkText(b.label, 20) || null, months: [from, to], validityDays, includes, enabled: !!b.enabled, price: old?.price ?? 0 };
+}
+
+// Session counts a pregnancy package can include of a service, and how it is priced: group classes are sold as a
+// number of classes (a price for each number), the rest per session (counts: null).
+function sessionCounts(serviceId) {
+  const c = packageData.pregnancyChoices?.[serviceId];
+  if (c === 'month') return Object.keys(packageData.pregnancyPrices[serviceId] ?? {}).filter((k) => k !== 'each').map(Number);
+  return Array.isArray(c) ? c.filter(Boolean) : null;
+}
+route('GET', '/api/admin/package-list', async () => {
+  await loadServices();
+  const pregnancy = packageData.pregnancy.filter((p) => !p.removed).map((p) => ({ ...p, builtIn: isBuiltInPackage(p.id), from: pregnancySelection(p, {}).amount ?? null }));
+  const used = new Set([...pregnancy.flatMap((p) => p.includes.map((i) => i.serviceId)), ...Object.keys(packageData.pregnancyPrices)]);
+  return {
+    nursing: packageData.nursing.filter((p) => !p.extension && !p.removed).map((p) => ({ ...p, builtIn: isBuiltInPackage(p.id) }))
+      .sort((a, b) => !!a.withExpert - !!b.withExpert || a.serviceDays - b.serviceDays),
+    pregnancy, prices: packageData.pregnancyPrices,
+    services: pregnancyServices().map((s) => { const counts = sessionCounts(s.id); return { id: s.id, name: s.name, counts, inUse: used.has(s.id) }; }),
+  };
+});
+
+async function savePackage(id, kind, data) {
+  await db().query('INSERT INTO package_edits (id, kind, data) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data)', [id, kind, JSON.stringify(data)]);
+  await bumpVersion();
+  await loadServices(); // reloads the packages: the server's booking rules see the change at once
+}
+const KINDS = { nursing: [cleanNursingPackage, 'nursing'], pregnancy: [cleanPregnancyPackage, 'pregnancy'] };
+route('POST', '/api/admin/package-list', async ({ body }) => {
+  await loadServices();
+  const [clean, kind] = KINDS[body?.kind] ?? [];
+  if (!clean) throw fail(400, 'Choose nursing care or pregnancy care.');
+  const data = clean(body);
+  const base = `${kind === 'nursing' ? 'care' : 'preg'}-${data.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'package'}`;
+  let id = base;
+  for (let i = 2; packageData[kind].some((p) => p.id === id); i++) id = `${base}-${i}`;
+  await savePackage(id, kind, data);
+  return { id };
+});
+route('PUT', '/api/admin/package-list/:id', async ({ params, body }) => {
+  await loadServices();
+  const kind = packageData.nursing.some((p) => p.id === params.id && !p.extension) ? 'nursing' : packageData.pregnancy.some((p) => p.id === params.id) ? 'pregnancy' : null;
+  if (!kind) throw fail(404, 'There is no such package.');
+  const old = packageData[kind].find((p) => p.id === params.id);
+  const data = KINDS[kind][0](body, old);
+  // A built-in package keeps only what changed; one added here is saved whole.
+  const [[row]] = await db().query('SELECT data FROM package_edits WHERE id = ?', [params.id]);
+  await savePackage(params.id, kind, isBuiltInPackage(params.id) ? data : { ...(row?.data ?? {}), ...data });
+  return { id: params.id };
+});
+// Deleting a package takes it off the dashboard and off sale for good. It stays saved (removed: true) because bookings
+// already made with it still read its details (days, what comes with it).
+route('DELETE', '/api/admin/package-list/:id', async ({ params }) => {
+  await loadServices();
+  const kind = packageData.nursing.some((p) => p.id === params.id && !p.extension) ? 'nursing' : packageData.pregnancy.some((p) => p.id === params.id) ? 'pregnancy' : null;
+  if (!kind) throw fail(404, 'There is no such package.');
+  const [[row]] = await db().query('SELECT data FROM package_edits WHERE id = ?', [params.id]);
+  await savePackage(params.id, kind, { ...(row?.data ?? {}), removed: true, enabled: false });
+  return { ok: true };
+});
+// Prices of sessions inside pregnancy packages: { serviceId: { each } } for one-to-one services, or
+// { serviceId: { '8': price, '12': price } } for group classes sold as a number of classes.
+route('PUT', '/api/admin/pregnancy-prices', async ({ body }) => {
+  await loadServices();
+  const prices = {};
+  for (const s of pregnancyServices()) {
+    const p = body?.prices?.[s.id];
+    if (!p || typeof p !== 'object') continue;
+    const out = {};
+    for (const [k, v] of Object.entries(p)) {
+      if (v === '' || v == null || (k !== 'each' && !/^\d{1,2}$/.test(k))) continue;
+      out[k] = rupeesIn(v, k === 'each' ? `the ${s.name} price per session` : `the ${s.name} price for ${k} classes`);
+    }
+    prices[s.id] = out; // all boxes empty: no price
+  }
+  const merged = { ...packageData.pregnancyPrices, ...prices };
+  const priceOf = (id, n) => (merged[id]?.each ? n * merged[id].each : merged[id]?.[String(n)] ?? null);
+  // Every service in a package on sale must still have a price for its sessions.
+  const missing = packageData.pregnancy.filter((p) => p.enabled).flatMap((p) => p.includes).find((i) => priceOf(i.serviceId, i.sessions) === null);
+  if (missing) throw fail(400, `${getService(missing.serviceId)?.name ?? missing.serviceId} needs a price for ${missing.sessions} sessions.`);
+  await savePackage('pregnancy-prices', 'pregnancy-prices', merged);
+  return { ok: true };
+});
 
 // --- offers: money off expert services between two dates, shown as the first Home banner in the app ---------
 const OFFER_PHOTOS = ['care', 'feeding', 'pregnancy', 'nursing', 'wellness']; // assets/home/banners/<name>.jpg
@@ -2097,7 +2395,8 @@ route('GET', '/api/admin/experts/stats', async ({ query }) => {
   const L = await lookups();
   const nurseIds = new Set(L.pros.filter((p) => p.role === 'nurse').map((p) => p.id));
   const isExpert = (proId, serviceId) => !nurseIds.has(proId) && serviceId !== 'newborn-nursing';
-  const [sess] = await db().query('SELECT pro_id, customer_id, service_id, title, date, start, end, status FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date, start', [from, to]);
+  const [sess] = await db().query(`SELECT pro_id, customer_id, booking_id, service_id, title, date, start, end, status,
+    JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS cal_uid FROM sessions WHERE date BETWEEN ? AND ? ORDER BY date, start`, [from, to]);
   const [made] = await db().query(`SELECT pro_id, service_id, customer_id, created_at FROM bookings WHERE type <> 'nursing' AND created_at BETWEEN ? AND ?`, [from, to]);
   const live = sess.filter((s) => isExpert(s.pro_id, s.service_id) && s.status !== 'cancelled');
   const cancelled = sess.filter((s) => isExpert(s.pro_id, s.service_id) && s.status === 'cancelled').length;
@@ -2106,8 +2405,10 @@ route('GET', '/api/admin/experts/stats', async ({ query }) => {
   const groups = new Map();
   for (const s of live) {
     const k = `${s.pro_id}|${s.date}|${s.start}`;
-    const g = groups.get(k) ?? { proId: s.pro_id, date: s.date, start: s.start, end: s.end, title: s.title, service: L.serviceName(s.service_id), customers: new Set(), done: true };
+    const g = groups.get(k) ?? { proId: s.pro_id, date: s.date, start: s.start, end: s.end, title: s.title, service: L.serviceName(s.service_id), customers: new Set(), refs: [], done: true };
     g.customers.add(s.customer_id);
+    // Each family's booking number, and the Cal.com booking (only for an expert whose calendar is on Cal.com).
+    g.refs.push({ booking: s.booking_id, who: L.customers[s.customer_id]?.name ?? s.customer_id, cal: s.cal_uid && s.cal_uid !== 'null' ? s.cal_uid : null });
     if (s.status !== 'completed' && !sessionEnded(s, t)) g.done = false;
     groups.set(k, g);
   }

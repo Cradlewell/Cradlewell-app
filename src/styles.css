@@ -149,7 +149,8 @@ h1, h2, h3, h4, p { margin: 0; }
   background: none; border: 0; border-bottom: 1px solid var(--border); text-align: left;
   transition: background-color .18s var(--ease);
 }
-button.list-row:hover { background: #F7F8FC; }
+button.list-row:hover, a.list-row:hover { background: #F7F8FC; }
+a.list-row { color: var(--text); text-decoration: none; }
 .list-row:last-child { border-bottom: 0; }
 .list-row .ic { color: var(--primary); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--lavender); flex: none; }
 .list-row.danger { color: var(--bad); }
@@ -278,6 +279,9 @@ button.avatar { cursor: pointer; }
 .alert.warn { background: var(--warn-bg); color: #7A5016; }
 .alert.ok { background: var(--ok-bg); color: #1B6A3C; }
 .alert.info { background: var(--lavender); color: var(--primary-dark); }
+.limit-note { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: var(--radius); background: #FFF6E5; border: 1px solid #F5DAAE; color: #7A5A2E; font-size: 14px; line-height: 1.5; }
+.limit-note svg { color: var(--warn); flex: none; margin-top: 1px; }
+.limit-note .strong { color: var(--text); font-size: 15px; margin-bottom: 4px; }
 .switch { position: relative; width: 48px; height: 28px; border-radius: 999px; border: 0; background: #D4D7DE; flex: none; }
 .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch.on { background: var(--primary); }
@@ -532,11 +536,6 @@ textarea.input { min-height: 88px; padding-top: 12px; resize: vertical; font: in
   .banner .hero-body h2 { font-size: 36px; }
 }
 
-/* In-app meeting page (Join session on the web) */
-.meeting { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: #fff; }
-.meeting-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
-.meeting iframe { flex: 1; width: 100%; border: 0; }
-.meeting > a { padding: 8px; }
 
 /* ---------- Wide layouts: cards side by side ---------- */
 .card-grid { display: grid; gap: 12px; align-items: start; }
@@ -574,7 +573,6 @@ textarea.input { min-height: 88px; padding-top: 12px; resize: vertical; font: in
   .card-grid, .info-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .info-grid > .card { height: 100%; }
   .topbar { min-height: 48px; padding-top: 4px; padding-bottom: 4px; }
-  .meeting-bar { padding-top: 6px; padding-bottom: 6px; }
 }
 
 /* Expert and nurse profile header: photo with a soft ring; smaller when the phone is sideways. */
@@ -655,8 +653,6 @@ button.visit { cursor: pointer; }
 .cp-title { font-size: 19px; font-weight: 600; color: var(--primary-dark); letter-spacing: -0.01em; margin-top: -4px; }
 .care-panel .shift-progress { display: flex; flex-direction: column; gap: 8px; padding: 0; background: none; border: 0; }
 .care-panel .progress { height: 6px; background: rgba(88, 120, 223, 0.18); }
-.cp-foot { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; border-top: 1px solid rgba(88, 120, 223, 0.18); }
-.cp-foot .link-btn { display: inline-flex; align-items: center; gap: 4px; padding-left: 0; }
 
 /* Appointments: a list, not cards */
 

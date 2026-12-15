@@ -21,6 +21,7 @@ const SECTIONS = [
   ['terms', 'file-text', 'Terms & Conditions'],
   ['refunds', 'file-check', 'Cancellation & Refund Policy'],
   ['delete', 'user-x', 'Delete Account'],
+  ['contact', 'headset', 'Contact us'],
 ];
 const GROUPS = [
   ['My account', ['personal', 'addresses', 'payments']],
@@ -61,7 +62,7 @@ export function Profile() {
     <div class="card row help-card">
       <span class="ic"><${Icon} name="headset" size=${22} /></span>
       <span class="grow"><span class="strong">Need help?</span><br /><span class="small muted">${SUPPORT.hours}</span></span>
-      <a class="btn primary sm" style="border-radius:999px" href=${SUPPORT.url}>Contact us</a>
+      <button class="btn primary sm" style="border-radius:999px" onClick=${() => navigate('/profile/contact')}>Contact us</button>
     </div>
 
     <footer class="profile-foot">
@@ -73,7 +74,7 @@ export function Profile() {
 }
 
 export function ProfileSection({ section }) {
-  const pages = { personal: Personal, family: Family, journey: Journey, history: History, payments: Payments, addresses: Addresses, notifications: NotifSettings, help: Help, privacy: Privacy, terms: Terms, refunds: Refunds, delete: DeleteAccount };
+  const pages = { personal: Personal, family: Family, journey: Journey, history: History, payments: Payments, addresses: Addresses, notifications: NotifSettings, help: Help, contact: Contact, privacy: Privacy, terms: Terms, refunds: Refunds, delete: DeleteAccount };
   const Page = pages[section];
   const title = SECTIONS.find((s) => s[0] === section)?.[2] ?? 'Profile';
   return html`<div><${TopBar} title=${title} /><div class="page">${Page ? html`<${Page} />` : html`<${Empty} title="Not found." />`}</div></div>`;
@@ -164,7 +165,6 @@ function Payments() {
         <span class="stack-sm" style="align-items:flex-end;gap:2px"><span class="strong">${rupees(p.amount)}</span><${StatusChip} status=${p.status} /></span>
       </button>`;
     })}</div>
-    <p class="tiny muted">All payments are simulated demo records.</p>
   </div>`;
 }
 
@@ -214,13 +214,31 @@ function NotifSettings() {
   </div>`)}</div>`;
 }
 
+// Contact us: tap the number to call, or the email to write (the phone opens its dialler or mail app).
+function Contact() {
+  const tel = SUPPORT.phone.replace(/[^\d+]/g, '');
+  return html`<div class="stack">
+    <div class="list">
+      ${tel && html`<a class="list-row" href=${`tel:${tel}`}>
+        <span class="ic"><${Icon} name="phone" size=${18} /></span>
+        <span class="grow"><span class="strong">Call us</span><br /><span class="small muted">${SUPPORT.phone}</span></span>
+        <${Icon} name="chevron-right" size=${18} /></a>`}
+      <a class="list-row" href=${SUPPORT.url}>
+        <span class="ic"><${Icon} name="mail" size=${18} /></span>
+        <span class="grow"><span class="strong">Email us</span><br /><span class="small muted">${SUPPORT.email}</span></span>
+        <${Icon} name="chevron-right" size=${18} /></a>
+    </div>
+    <p class="tiny muted center">${SUPPORT.hours}</p>
+  </div>`;
+}
+
 function Help() {
   const coordinator = getPerson('CW-E-001');
   return html`<div class="stack">
     <div class="card stack">
       <div class="row"><${Avatar} person=${coordinator} size=${48} /><div class="grow"><div class="strong">${coordinator.name}</div><div class="small muted">Your care coordinator</div></div></div>
       <a class="btn primary block" href=${SUPPORT.url}><${Icon} name="mail" /> Contact Care Team</a>
-      <p class="tiny muted center">${SUPPORT.hours} · demo support channel</p>
+      <p class="tiny muted center">${SUPPORT.hours}</p>
     </div>
     <div class="card stack-sm small">
       <div class="strong">Common questions</div>

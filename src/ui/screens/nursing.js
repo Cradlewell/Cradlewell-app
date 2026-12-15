@@ -2,9 +2,9 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
 import { nursingTarget } from '../../lib/offers.js';
-import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice } from '../../lib/catalog.js';
+import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
-import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, nurseLimitMessage } from '../../lib/bookings.js';
+import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, NURSE_LIMIT_MESSAGE } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange, fmtRange } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
 
@@ -104,7 +104,7 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
         <span class="row" style="gap:8px"><${Icon} name=${shift === 'night' ? 'moon' : 'sun'} size=${16} />${shift === 'night' ? '9 hrs/night' : '8 hrs/day'}</span>
         ${(p.includes ?? []).map((x) => html`<span class="row" style="gap:8px;color:var(--primary)"><${Icon} name=${/yoga/i.test(x) ? 'flower-2' : /night/i.test(x) ? 'moon-star' : 'video'} size=${16} />${x}</span>`)}
       </div>
-      ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the yoga classes for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
+      ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the ${swapWhat(p)} for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
       ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
     </button>`)}
   `;
@@ -265,7 +265,7 @@ export function NurseList() {
         <span><${Icon} name="clock" size=${16} />${fmtTimeRange(req.shiftStart, req.shiftEnd)}</span>
       </div>
 
-      ${full && html`<div class="card small" role="alert" style="background:#FFF6E5;border-color:#F5DAAE"><span class="strong">Nurse limit reached</span><br />${nurseLimitMessage(full)}</div>`}
+      ${full && html`<div class="limit-note" role="alert"><${Icon} name="info" size=${20} /><div><div class="strong">Nurse limit reached</div><div>${NURSE_LIMIT_MESSAGE}</div></div></div>`}
       ${prefBusy && html`<div class="section-title">Your current nurse</div>${busyCard(prefBusy, true)}`}
       ${shown.length > 0 && html`<div class="section-title" style=${prefBusy ? 'margin-top:8px' : ''}>${choice === 'same' && current ? 'Your nurse is available' : prefBusy ? `Other available nurses (${shown.length})` : `Available nurses (${shown.length})`}</div>`}
       ${shown.length === 0 && !full && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}

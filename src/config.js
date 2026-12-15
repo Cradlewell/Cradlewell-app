@@ -36,10 +36,13 @@ export const EXPERT_AVAILABILITY_WINDOW_DAYS = 7;
 // Demo test link only. Real meeting links come from Google Calendar / Meet in production.
 export const DEMO_MEET_URL = 'https://meet.google.com/';
 
-// Configured support channel (demo placeholder on the reserved example.com domain).
+// The care team's contact details (Profile > Contact us). phone: with country code, e.g. '+91 98765 43210';
+// empty = no Call row.
 export const SUPPORT = {
   label: 'Email the Cradlewell care team',
-  url: 'mailto:care@example.com?subject=Help%20with%20my%20care',
+  email: 'care@cradlewell.com',
+  phone: '+91 93638 93639',
+  url: 'mailto:care@cradlewell.com?subject=Help%20with%20my%20care',
   hours: 'Mon–Sat, 9:00 AM – 7:00 PM',
 };
 
@@ -47,7 +50,7 @@ export const SUPPORT = {
 // gstRate: GST in percent, already included in every price (half CGST, half SGST: supply within Karnataka).
 // 0 = no GST: the invoice becomes a "Bill of Supply".
 export const COMPANY = {
-  brand: 'cradlewell',
+  brand: 'Cradlewell',
   legalName: 'TENDERKIN WELLNESS PRIVATE LIMITED',
   address: ['Site No. 26, Laskar Hosur', 'Adugodi, Koramangala', 'Bengaluru, Karnataka 560030', 'India'],
   gstin: '29AALCT8756G1ZL',

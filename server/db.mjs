@@ -62,6 +62,16 @@ const SCHEMA = [
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   )`,
+  // Packages edited or added in the admin dashboard, on top of the built-in ones in src/data/packages.js. kind:
+  // 'nursing' or 'pregnancy' (data: the changed fields of a built-in package, or all of a new one), or
+  // 'pregnancy-prices' (the session prices inside pregnancy packages). Never deleted: past bookings keep them.
+  `CREATE TABLE IF NOT EXISTS package_edits (
+    id VARCHAR(40) PRIMARY KEY,
+    kind VARCHAR(20) NOT NULL,
+    data JSON NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  )`,
   // Expert services added in the admin dashboard (the built-in ones are in src/data). Never deleted: past
   // bookings keep their name; an inactive one cannot be booked.
   `CREATE TABLE IF NOT EXISTS custom_services (
@@ -171,8 +181,8 @@ const SCHEMA = [
     id INT AUTO_INCREMENT PRIMARY KEY, customer_id VARCHAR(20) NOT NULL, nurse_id VARCHAR(20) NOT NULL, sender VARCHAR(6) NOT NULL,
     body VARCHAR(1000) NOT NULL, at_ms BIGINT NOT NULL, read_ms BIGINT NULL, INDEX chat_pair (customer_id, nurse_id, id)
   )`,
-  // A file sent in a chat (photo, PDF or Word file, up to 10 MB); its message's body is the file name. The nurse app's
-  // server writes the same table (and deletes chat messages and files 48 hours after they were sent).
+  // A file sent in a chat (photo, PDF or Word file, up to 10 MB); its message's body is the file name. This server
+  // deletes chat messages and their files 48 hours after they were sent (see sweepChats in api.mjs).
   `CREATE TABLE IF NOT EXISTS chat_files (
     message_id INT PRIMARY KEY, name VARCHAR(160) NOT NULL, type VARCHAR(120) NOT NULL, size INT NOT NULL, data MEDIUMBLOB NOT NULL
   )`,
@@ -255,9 +265,12 @@ async function open() {
   const admin = await mysql.createConnection({ host: config.host, port: config.port, user: config.user, password: config.password });
   await admin.query(`CREATE DATABASE IF NOT EXISTS \`${config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await admin.end();
-  const p = mysql.createPool({ ...config, dateStrings: true, connectionLimit: 8, multipleStatements: false });
+  const p = mysql.createPool({ ...config, dateStrings: true, connectionLimit: 30, multipleStatements: false });
   for (const sql of SCHEMA) await p.query(sql);
   await p.query(`INSERT IGNORE INTO meta (k, v) VALUES ('version', 1)`);
+  // The booking-number counter (see /api/app/act). Made here, not inside a booking: an INSERT IGNORE of a row that is
+  // already there keeps a lock on it until the booking ends, which would make every other booking wait.
+  await p.query(`INSERT IGNORE INTO meta (k, v) VALUES ('booking-seq', 0)`);
   // Nurses no longer have service areas (they work anywhere in Bengaluru): drop the old column.
   const [[old]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'service_areas'`, [config.database]);
   if (old.n) await p.query('ALTER TABLE professionals DROP COLUMN service_areas');

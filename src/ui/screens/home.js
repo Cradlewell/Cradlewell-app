@@ -2,7 +2,7 @@ import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
-import { getPerson, getService, bookingTitle } from '../../lib/catalog.js';
+import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, shortNotification, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
@@ -408,20 +408,21 @@ export function Notifications() {
   </div>`;
 }
 
-// The meeting, inside the app (web). Some meeting sites refuse to show inside another page, so a
-// plain link to open it in a browser tab is kept underneath.
+// The meeting on the web, when the browser blocked the new tab. Google Meet refuses to show inside another page,
+// so it is opened in its own tab from here.
 export function MeetingView({ id }) {
   const { db } = useStore();
   const s = db.sessions.find((x) => x.id === id);
   const back = `/appointment/${id}`;
   if (!s?.meetUrl) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
-  return html`<div class="meeting">
-    <div class="meeting-bar">
-      <span class="strong grow">${s.title}</span>
-      <button class="btn secondary" onClick=${() => navigate(back)}>Close</button>
+  return html`<div>
+    <${TopBar} title=${s.title} />
+    <div class="page">
+      <${Empty} icon="video" title="Your session opens in Google Meet" body="Google Meet opens in a new browser tab. Come back to this tab when the session ends.">
+        <a class="btn primary" href=${s.meetUrl} target="_blank" rel="noopener noreferrer">Open Google Meet</a>
+        <button class="btn secondary" onClick=${() => navigate(back)}>Back to the session</button>
+      <//>
     </div>
-    <iframe src=${s.meetUrl} title=${s.title} allow="camera; microphone; fullscreen; display-capture; autoplay"></iframe>
-    <a class="tiny muted center" href=${s.meetUrl} target="_blank" rel="noopener noreferrer">Not loading? Open in a browser tab</a>
   </div>`;
 }
 
@@ -461,11 +462,11 @@ export function AppointmentDetail({ id }) {
         <dl class="kv">
           <dt>Date</dt><dd>${fmtDate(s.date, 'long')}</dd>
           <dt>Time</dt><dd>${fmtTimeRange(s.start, s.end)}</dd>
-          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : s.calUid ? 'Google Meet · link also emailed' : 'Google Meet'}</dd>
+          <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : 'Google Meet'}</dd>
           ${s.rescheduledFrom && html`<dt>Originally</dt><dd>${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}</dd>`}
           ${s.of > 1 && html`<dt>Session</dt><dd>${s.seq} of ${s.of}</dd>`}
           ${booking && html`<dt>Booking ID</dt><dd>${booking.id}</dd>`}
-          ${booking && html`<dt>${booking.type === 'consult' ? 'Option' : 'Package'}</dt><dd>${booking.optionLabel}</dd>`}
+          ${booking && booking.type !== 'consult' && html`<dt>Package</dt><dd>${booking.optionLabel}</dd>`}
         </dl>
         ${service?.note && html`<div class="alert info small">${service.note}</div>`}
         ${online && html`<div class=${left > 0 ? 'btn-pair' : ''}>

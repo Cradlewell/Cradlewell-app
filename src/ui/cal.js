@@ -4,6 +4,8 @@
 import { useState, useEffect } from './core.js';
 import { apiBase, calSlots } from '../lib/sync.js';
 import { addDays } from '../lib/dates.js';
+import { calTimes } from '../lib/slots.js';
+export { calTimes };
 
 const OFFLINE = 'Live times need the Cradlewell server. Check that it is running and that you are online.';
 
@@ -27,4 +29,4 @@ export function useCalSlots(pro, start, days = 21) {
 }
 
 // Day state for DateStrip / MonthCalendar from Cal.com free times.
-export const calDayStatus = (cal, date, today) => (date < today ? 'past' : cal.slots[date]?.length ? 'available' : 'full');
+export const calDayStatus = (cal, date, today, duration, sessions) => (date < today ? 'past' : calTimes(cal, date, duration, sessions).some((t) => t.available) ? 'available' : 'full');

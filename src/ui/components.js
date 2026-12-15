@@ -29,8 +29,7 @@ const DEMO_PHOTOS = {
   nurse: ['assets/profiles/nurse-001.jpg', 'assets/profiles/nurse-002.jpg', 'assets/profiles/nurse-003.jpg', 'assets/profiles/nurse-004.jpg',
     'assets/profiles/nurse-005.jpg', 'assets/profiles/nurse-006.jpg', 'assets/profiles/nurse-007.jpg'],
   expert: ['assets/profiles/expert-001.jpg', 'assets/profiles/expert-002.jpg', 'assets/profiles/expert-003.jpg', 'assets/profiles/expert-004.jpg',
-    'assets/profiles/expert-005.jpg', 'assets/profiles/expert-006.jpg', 'assets/profiles/expert-007.jpg', 'assets/profiles/expert-008.jpg',
-    'assets/profiles/expert-009.jpg'],
+    'assets/profiles/expert-006.jpg', 'assets/profiles/expert-007.jpg'],
 };
 // Same demo photo for the same person every time (picked from their id). Customers and removed people get initials.
 function demoPhoto(person) {
@@ -89,7 +88,11 @@ export function joinState(session, now) {
 function openMeeting(session) {
   if (window.ReactNativeWebView) {
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open', url: session.meetUrl, back: `/appointment/${session.id}` }));
-  } else navigate(`/appointment/${session.id}/join`);
+  } else {
+    // Web: a new tab (Google Meet refuses to show inside another page). Blocked by the browser: a page with the link.
+    const tab = window.open(session.meetUrl, '_blank');
+    if (tab) tab.opener = null; else navigate(`/appointment/${session.id}/join`);
+  }
 }
 
 export function JoinButton({ session, block = true, note = true }) {
@@ -250,6 +253,11 @@ export async function openMap(el, start, onMoved, onRefused, { google = true } =
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(m);
   L.control.zoom({ position: 'bottomright' }).addTo(m);
   m.on('moveend', onMoved);
+  // The family moved or zoomed the map themselves (not our own fit): the map then stops following on its own.
+  let fitting = false, touched = false;
+  m.on('dragstart', () => { touched = true; });
+  m.on('zoomstart', () => { if (!fitting) touched = true; });
+  m.on('moveend', () => { fitting = false; });
   const lines = {};
   return {
     center: () => m.getCenter(), go: (p) => m.setView([p.lat, p.lng], 18),
@@ -269,7 +277,8 @@ export async function openMap(el, start, onMoved, onRefused, { google = true } =
       if (lines[name]) lines[name].setLatLngs(ps.map((p) => [p.lat, p.lng])).setStyle(style);
       else lines[name] = L.polyline(ps.map((p) => [p.lat, p.lng]), style).addTo(m);
     },
-    fit: (ps) => (ps.length === 1 ? m.setView([ps[0].lat, ps[0].lng], 16) : m.fitBounds(ps.map((p) => [p.lat, p.lng]), { padding: [60, 60], maxZoom: 17 })),
+    fit: (ps) => { fitting = true; if (ps.length === 1) m.setView([ps[0].lat, ps[0].lng], 16); else m.fitBounds(ps.map((p) => [p.lat, p.lng]), { padding: [60, 60], maxZoom: 17 }); },
+    touched: () => touched,
     remove: () => m.remove(),
   };
 }

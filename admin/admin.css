@@ -205,8 +205,6 @@ textarea.input { height: auto; min-height: 84px; padding: 9px 11px; resize: vert
 .stat-sess { display: flex; align-items: center; gap: 10px; }
 .stat-sess .when { min-width: 120px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 tr.quiet td { color: var(--muted); }
-table.daily tr.today td { background: var(--lavender); }
-table.daily tfoot th { border-top: 1px solid var(--line); }
 details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
 details[open] summary { margin-bottom: 8px; }
 
@@ -323,3 +321,32 @@ details[open] summary { margin-bottom: 8px; }
 .pp-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }
 .pp-row i { height: 54px; border-radius: 12px; background: #fff; border: 1px solid #E5E8F2; }
 .pp-card { height: 60px; border-radius: 14px; background: #fff; border: 1px solid #E5E8F2; }
+.who-list { list-style: none; margin: 6px 0 0; padding: 0; columns: 2; column-gap: 24px; }
+.who-list li { padding: 2px 0; break-inside: avoid; }
+
+/* Package preview: the family app's package card, inside the admin package form */
+.pv { background: var(--grey-bg); }
+.pv legend { display: inline-flex; align-items: center; gap: 6px; }
+.pv-screen { max-width: 360px; margin: 0 auto; }
+.pv-seg { display: flex; background: #fff; border: 1px solid var(--border); border-radius: 99px; padding: 3px; margin-bottom: 10px; }
+.pv-seg button { flex: 1; display: inline-flex; justify-content: center; align-items: center; gap: 6px; border: 0; background: none; border-radius: 99px; padding: 7px; font: inherit; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.pv-seg button.on { background: var(--primary); color: #fff; }
+.pv-card { background: #fff; border: 1px solid var(--border); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow); }
+.pv-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.pv-name { font-size: 17px; font-weight: 600; color: var(--text); }
+.pv-badge { display: inline-flex; align-items: center; gap: 4px; background: var(--primary); color: #fff; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 99px; white-space: nowrap; }
+.pv-sub { font-size: 13px; color: var(--muted); }
+.pv-price { font-size: 18px; color: var(--text); }
+.pv-line { border-top: 1px solid var(--line); }
+.pv-list { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.pv-list span { display: flex; align-items: center; gap: 8px; }
+.pv-list .pv-inc { color: var(--primary); }
+.pv-preg { display: flex; flex-direction: column; gap: 8px; }
+.pv-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.pv-opts button { min-width: 36px; height: 36px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 13px; font-weight: 600; color: var(--text); cursor: pointer; }
+.pv-opts button.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.pv-btn { background: var(--primary); color: #fff; font-weight: 600; font-size: 14px; padding: 9px 18px; border-radius: 10px; }
+
+/* Nurse app: its pages under a heading in the sidebar, the nurse server's dashboard inside this page */
+.side-label { margin: 14px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.nurse-frame { display: block; width: 100%; height: calc(100vh - 150px); min-height: 520px; border: 0; border-radius: var(--radius); background: var(--bg); }

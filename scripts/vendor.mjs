@@ -41,7 +41,8 @@ const ADMIN_ICONS = [
   'chart-column', 'user-round', 'layout-dashboard', 'calendar-days', 'users', 'user-plus', 'baby', 'receipt', 'triangle-alert', 'upload', 'log-out', 'x', 'chevron-left',
   'chevron-right', 'refresh-cw', 'search', 'user-x', 'wand-sparkles', 'link', 'clock', 'phone', 'video', 'house', 'calendar-clock', 'calendar-x',
   'indian-rupee', 'info', 'trash-2', 'rotate-ccw', 'sun', 'calendar-plus', 'send', 'key-round',
-  'heart', 'stethoscope', 'briefcase-medical', 'calendar-check', 'chevron-down', 'calendar', 'badge-percent',
+  'heart', 'stethoscope', 'briefcase-medical', 'calendar-check', 'chevron-down', 'calendar', 'badge-percent', 'package', 'plus',
+  'thumbs-up', 'moon', 'moon-star', 'flower-2', 'smartphone', 'repeat',
 ];
 const adminPicked = {};
 for (const name of ADMIN_ICONS) {

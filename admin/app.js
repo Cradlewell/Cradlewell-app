@@ -68,11 +68,19 @@ const PAGES = [
   ['/nurses', 'Nurse availability', 'calendar-days'],
   ['/experts', 'Experts', 'calendar-clock'],
   ['/team', 'Nurses & experts', 'users'],
-  ['/services', 'Services', 'stethoscope'],
-  ['/offers', 'Offers', 'badge-percent'],
+  ['/services', 'Services & offers', 'stethoscope'],
   ['/payments', 'Payments', 'indian-rupee'],
   ['/families', 'Families', 'house'],
   ['/missed-pins', 'Missed PINs', 'key-round'],
+];
+// The nurse app's admin pages (nurse server), under 'Nurse app' in the sidebar: #/nurse-app/<tab>.
+const NURSE_PAGES = [
+  ['overview', 'Overview', 'layout-dashboard'],
+  ['nurses', 'Nurses', 'users'],
+  ['schedules', 'Schedules', 'calendar-days'],
+  ['attendance', 'Attendance', 'calendar-check'],
+  ['leave', 'Leave requests', 'calendar-x'],
+  ['edits', 'Profile edits', 'user-round'],
 ];
 
 function useHash() {
@@ -102,12 +110,15 @@ function App() {
   serverToday = useData(auth ? '/admin/me' : null).data?.now?.date; // pages re-render with App, so they see a new date
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
-  const page = PAGES.find(([p]) => p === ({ '/expert-bookings': '/experts', '/bookings': '/payments' }[path] ?? path)) ?? PAGES[0];
-  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': Experts, '/team': Team, '/services': ServicesPage, '/offers': OffersPage, '/payments': Payments, '/families': Families, '/missed-pins': MissedPins }[page[0]];
+  const nurseTab = path.startsWith('/nurse-app') ? (NURSE_PAGES.find(([t]) => path === '/nurse-app/' + t) ?? NURSE_PAGES[0])[0] : null;
+  const page = nurseTab ? ['/nurse-app', 'Nurse app'] : PAGES.find(([p]) => p === ({ '/expert-bookings': '/experts', '/bookings': '/payments', '/packages': '/services', '/offers': '/services' }[path] ?? path)) ?? PAGES[0];
+  const View = { '/': Overview, '/nurses': NurseBoard, '/experts': Experts, '/team': Team, '/services': Catalog, '/payments': Payments, '/families': Families, '/missed-pins': MissedPins, '/nurse-app': NurseApp }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
       ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/missed-pins' && missed.data?.list?.length > 0 && html`<span class="count" aria-label=${`${missed.data.list.length} visits with missed PINs`}>${missed.data.list.length}</span>`}</a>`)}
+      <div class="side-label">Nurse app</div>
+      ${NURSE_PAGES.map(([t, label, icon]) => html`<a class=${`nav ${t === nurseTab ? 'on' : ''}`} href=${`#/nurse-app/${t}`} aria-current=${t === nurseTab ? 'page' : undefined}><${Icon} name=${icon} />${label}</a>`)}
       <div class="side-foot">
         <button class="nav" style="border:0;background:none;width:100%" onClick=${() => api('/admin/logout', { method: 'POST' }).finally(() => setAuth(false))}><${Icon} name="log-out" />Sign out</button>
       </div>
@@ -117,7 +128,7 @@ function App() {
         <div><h1>${page[1]}</h1>${page[0] === "/" && html`<div class="small muted">Manage your care operations and business performance.</div>`}</div>
         <${LiveClock} />
       </header>
-      <div class="content"><${View} path=${path} /></div>
+      <div class="content"><${View} path=${path} tab=${nurseTab} /></div>
     </main>
   </div>
   ${msg && html`<div class="toast" role="status">${msg}</div>`}`;
@@ -167,7 +178,7 @@ function Overview() {
     <div class="cols-3">
       <${PackageCard} title="Pregnancy packages" month=${pk.month} p=${pk.pregnancy} second=${['Sessions to schedule', pk.pregnancy.toSchedule, true]} color="var(--primary)" />
       <${PackageCard} title="Nursing care packages" month=${pk.month} p=${pk.nursing} second=${['Active plans now', pk.nursing.activePlans]} color="var(--teal)" />
-      <${PackageCard} title="Expert session packages" month=${pk.month} p=${pk.expert} second=${['Sessions to schedule', pk.expert.toSchedule, true]} color="#8B6BC7" />
+      <${PackageCard} title="Expert sessions" month=${pk.month} p=${pk.expert} second=${['Sessions to schedule', pk.expert.toSchedule, true]} color="#8B6BC7" />
     </div>`;
 }
 
@@ -209,7 +220,7 @@ function CareSchedule({ list }) {
 // Packages sold in the chosen month, one line per category.
 function PackageSales({ p, month, thisMonth, onMonth }) {
   const months = Array.from({ length: 12 }, (_, i) => { const [y, mo] = thisMonth.split('-').map(Number); const d = new Date(Date.UTC(y, mo - 1 - i, 1)); return d.toISOString().slice(0, 7); });
-  const rows = [['heart', 'Pregnancy care', p.pregnancy], ['briefcase-medical', 'Nursing care', p.nursing], ['stethoscope', 'Expert packages', p.expert]];
+  const rows = [['heart', 'Pregnancy care', p.pregnancy], ['briefcase-medical', 'Nursing care', p.nursing], ['stethoscope', 'Expert sessions', p.expert]];
   return html`<section class="card ov-card" aria-labelledby="ps-h">
     <div class="card-h ov-card-h"><h2 id="ps-h">Package sales</h2>
       <label class="ov-select"><span class="sr">Month</span><select value=${month} onChange=${(e) => onMonth(e.target.value === thisMonth ? null : e.target.value)}>
@@ -586,6 +597,16 @@ function Experts({ path }) {
     ${tab === 'calendar' ? html`<${ExpertCalendar} />` : html`<${ExpertBookings} />`}`;
 }
 
+// Services, packages and offers on one page. #/packages and #/offers open their tab.
+function Catalog({ path }) {
+  const [tab, setTab] = useState(path.slice(1));
+  useEffect(() => { if (['/services', '/packages', '/offers'].includes(path)) setTab(path.slice(1)); }, [path]);
+  return html`
+    <div class="seg page-tabs" role="tablist" aria-label="Services, packages and offers">${[['services', 'Services', 'stethoscope'], ['packages', 'Packages', 'package'], ['offers', 'Offers', 'badge-percent']].map(([k, l, i]) =>
+      html`<button role="tab" aria-selected=${tab === k} class=${tab === k ? 'on' : ''} onClick=${() => setTab(k)}><${Icon} name=${i} size=${15} />${l}</button>`)}</div>
+    ${tab === 'packages' ? html`<${PackagesPage} />` : tab === 'offers' ? html`<${OffersPage} />` : html`<${ServicesPage} />`}`;
+}
+
 // Expert calendar (demo calendar now; Cal.com later)
 function ExpertCalendar() {
   const [picked, setFrom] = useState(null); // null: today
@@ -625,8 +646,13 @@ const people = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
 function SessionLine({ s, showDate }) {
   return html`<li class="stat-sess">
     <span class="when">${showDate ? `${fmtDate(s.date, 'short')}, ` : ''}${fmtTimeRange(s.start, s.end)}</span>
-    <div class="grow"><div class="strong">${s.title}</div><div class="small muted">${s.people.join(', ')}</div></div>
-    <span class=${`chip ${s.count > 1 ? 'lav' : ''}`}>${people(s.count)}</span>
+    <div class="grow"><div class="strong">${s.title}</div>${s.people.length > 3 ? html`
+      <div class="small muted">${s.people.slice(0, 3).join(', ')} + ${s.people.length - 3} more</div>
+      <details class="small"><summary class="link">Show all</summary>
+        <ul class="who-list">${(s.refs ?? []).map((r) => html`<li>${r.who ?? ''} <span class="muted">· ${r.booking}</span></li>`)}</ul></details>` : html`
+      <div class="small muted">${s.people.join(', ')}</div>
+      <div class="tiny muted">${(s.refs ?? []).map((r) => r.booking).join(', ')}</div>`}</div>
+    ${s.count > 1 && html`<span class="chip lav">${people(s.count)}</span>`}
     ${s.done && html`<span class="chip ok">Done</span>`}
   </li>`;
 }
@@ -642,7 +668,6 @@ function ExpertBookings() {
   const curDay = day ?? today;
   const curMonth = month ?? (curDay ?? '').slice(0, 7);
   const go = (n) => (mode === 'day' ? setDay(addDays(curDay, n)) : setMonth(n < 0 ? addDays(`${curMonth}-01`, -1).slice(0, 7) : addDays(`${curMonth}-28`, 4).slice(0, 7)));
-  const openDay = (date) => { setDay(date); setMode('day'); };
   const tt = d?.totals;
   return html`
     <div class="toolbar">
@@ -666,29 +691,16 @@ function ExpertBookings() {
     </div>
     <section class="card" aria-labelledby="by-exp-h">
       <div class="card-h"><h2 id="by-exp-h">By expert</h2><span class="muted small">${mode === 'day' ? 'Every session and who is booked into it' : 'Open an expert to see every session this month'}</span></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Expert</th><th class="num">Sessions</th><th class="num">People scheduled</th><th class="num">Different families</th><th class="num">New bookings made</th><th>${mode === 'day' ? 'Sessions' : ''}</th></tr></thead>
-        <tbody>${d.experts.map((e) => html`<tr class=${e.sessions ? '' : 'quiet'}>
-          <td><div class="row"><${Avatar} person=${e} size=${32} /><div><div class="strong">${e.name}</div><div class="small muted">${e.designation}</div></div></div></td>
-          <td class="num strong">${e.sessions}</td><td class="num">${e.bookings}</td><td class="num">${e.people}</td><td class="num">${e.newBookings}</td>
-          <td style="min-width:340px">${e.list.length === 0 ? html`<span class="muted small">No sessions</span>`
-            : mode === 'day' ? html`<ul class="stat-list">${e.list.map((s) => html`<${SessionLine} s=${s} />`)}</ul>`
+      ${d.experts.some((e) => e.list.length) && html`<div class="table-wrap"><table>
+        <tbody>${d.experts.filter((e) => e.list.length).map((e) => html`<tr>
+          <td style="width:240px"><div class="row"><${Avatar} person=${e} size=${32} /><div><div class="strong">${e.name}</div><div class="small muted">${e.designation} · ${e.sessions} session${e.sessions === 1 ? '' : 's'}</div></div></div></td>
+          <td>${mode === 'day' ? html`<ul class="stat-list">${e.list.map((s) => html`<${SessionLine} s=${s} />`)}</ul>`
             : html`<details><summary class="small">Show ${e.list.length} session${e.list.length === 1 ? '' : 's'}</summary><ul class="stat-list">${e.list.map((s) => html`<${SessionLine} s=${s} showDate />`)}</ul></details>`}</td>
         </tr>`)}</tbody>
-      </table></div>
+      </table></div>`}
+      ${(() => { const idle = d.experts.filter((e) => !e.list.length); return idle.length > 0 && html`<p class="muted small" style="padding:12px 20px;margin:0">No sessions ${mode === 'day' ? 'this day' : 'this month'}: ${idle.map((e) => e.name).join(', ')}</p>`; })()}
     </section>
-    ${mode === 'month' && html`<section class="card" style="margin-top:20px" aria-labelledby="daily-h">
-      <div class="card-h"><h2 id="daily-h">Daily record</h2><span class="muted small">Sessions / people scheduled for each expert. Click a day to see its sessions.</span></div>
-      <div class="table-wrap"><table class="daily">
-        <thead><tr><th>Date</th><th class="num">Sessions</th><th class="num">People</th><th class="num">New bookings</th>${d.experts.map((e) => html`<th class="num">${e.name}</th>`)}</tr></thead>
-        <tbody>${d.days.map((x) => html`<tr class=${`${x.sessions || x.newBookings ? '' : 'quiet'} ${x.date === today ? 'today' : ''}`}>
-          <td><button class="link" onClick=${() => openDay(x.date)}>${DAYS[dow(x.date)]}, ${fmtDate(x.date, 'short')}</button></td>
-          <td class="num strong">${x.sessions}</td><td class="num">${x.bookings}</td><td class="num">${x.newBookings}</td>
-          ${d.experts.map((e) => { const c = x.byExpert[e.id]; return html`<td class="num">${c.sessions ? `${c.sessions} / ${c.bookings}` : html`<span class="muted">–</span>`}</td>`; })}
-        </tr>`)}</tbody>
-        <tfoot><tr><th>Total</th><th class="num">${tt.sessions}</th><th class="num">${tt.bookings}</th><th class="num">${tt.newBookings}</th>${d.experts.map((e) => html`<th class="num">${e.sessions} / ${e.bookings}</th>`)}</tr></tfoot>
-      </table></div>
-    </section>`}`}`;
+`}`;
 }
 
 // =================================================================================================
@@ -738,7 +750,6 @@ function ServicesPage() {
     s.pregnancy && `Pregnancy, month ${s.pregnancy[0]}–${s.pregnancy[1]}`,
     s.postpartum?.length && `Baby ${s.postpartum.length >= d.babyAges.length - 1 ? 'any age' : s.postpartum.map((a) => age[a]).join(', ')}`,
   ].filter(Boolean).join(' · ') || '—';
-  const removed = d.services.filter((s) => s.removed);
   const opts = (s) => s.options.map((o) => `${o.sessions > 1 ? `${o.sessions} × ` : ''}${o.duration} min ${rupees(o.price)}`).join(' · ');
   return html`
     <div class="toolbar">
@@ -752,32 +763,22 @@ function ServicesPage() {
         return html`<tr class="click" tabindex="0" onClick=${() => setEdit(s)} onKeyDown=${(e) => e.key === 'Enter' && setEdit(s)}>
           <td><div class="strong">${s.name}</div>${s.custom ? '' : html`<div class="small muted">Built-in · ${s.classTimes ? 'rename, class times' : 'rename only'}</div>`}</td>
           <td class="small">${who(s)}</td>
-          <td class="small">${s.group && html`<div class="strong">Group class · ${s.group.days.map((x) => DAYS[x]).join(', ')} ${fmtTime(s.group.start)} – ${fmtTime(s.group.end)}</div>`}${opts(s)}</td>
+          <td class="small">${s.group && html`<div class="strong">Group class · ${s.group.days.map((x) => DAYS[x]).join(', ')} ${(s.group.times ?? [s.group]).map((t) => `${fmtTime(t.start)} – ${fmtTime(t.end)}`).join(' or ')}</div>`}${opts(s)}</td>
           <td class="small">${experts.join(', ') || html`<span class="chip warn">No expert yet</span>`}</td>
           <td>${s.active ? html`<span class="chip ok">Active</span>` : html`<span class="chip">Inactive</span>`}</td>
           <td><button class="btn sm danger" title="Remove" aria-label=${`Remove ${s.name}`} onClick=${(e) => { e.stopPropagation(); removeService(s, d.packaged); }}><${Icon} name="trash-2" size=${15} /></button></td>
         </tr>`;
       })}</tbody></table></div>
-    ${removed.length > 0 && html`<h3 class="section-h" style="margin:22px 0 8px">Removed</h3>
-      <p class="muted small" style="margin:0 0 10px">Families cannot book these on their own. Past bookings keep them${removed.some((s) => d.packaged.includes(s.id)) ? ', and packages that include them still have them' : ''}.</p>
-      <div class="card table-wrap"><table><tbody>${removed.map((s) => html`<tr>
-        <td><div class="strong">${s.name}</div><div class="small muted">${s.custom ? 'Added here' : 'Built-in'}${d.packaged.includes(s.id) ? ' · still inside packages' : ''}</div></td>
-        <td style="text-align:right"><button class="btn sm" onClick=${() => restoreService(s)}><${Icon} name="rotate-ccw" size=${15} />Restore</button></td>
-      </tr>`)}</tbody></table></div>`}
     ${edit && html`<${ServiceForm} svc=${edit} all=${d.services} babyAges=${d.babyAges} onClose=${() => setEdit(null)} />`}`;
 }
 
 // Removing a service hides it from families (it can no longer be booked on its own). Nothing is deleted: past
-// bookings keep it, experts keep it ticked, and packages that include it still have it. Restore brings it back.
+// bookings keep it, experts keep it ticked, and packages that include it still have it.
 async function removeService(s, packaged) {
   const inPackages = packaged.includes(s.id) ? ' Packages that include it still have it.' : '';
-  if (!confirm(`Remove "${s.name}"? Families can no longer book it on its own.${inPackages} Bookings already made stay. You can restore it later.`)) return;
+  if (!confirm(`Remove "${s.name}"? Families can no longer book it on its own.${inPackages} Bookings already made stay.`)) return;
   try { await api(`/admin/services/${s.id}`, { method: 'DELETE' }); toast(`${s.name} removed.`); refreshAll(); } catch (e) { toast(e.message); }
 }
-async function restoreService(s) {
-  try { await api(`/admin/services/${s.id}/restore`, { method: 'POST' }); toast(`${s.name} restored. Families can book it again.`); refreshAll(); } catch (e) { toast(e.message); }
-}
-
 // Same rule as the server: names that differ only in capitals, spaces or punctuation are the same name.
 const nameKey = (x) => String(x ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const takenBy = (all, name, id) => nameKey(name) && all.find((s) => s.id !== id && (nameKey(s.name) === nameKey(name) || nameKey(s.short) === nameKey(name)));
@@ -789,7 +790,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
     name: svc.name ?? '', short: svc.short ?? '', about: svc.about ?? '', active: svc.active ?? true,
     preg: !!svc.pregnancy, from: svc.pregnancy?.[0] ?? 1, to: svc.pregnancy?.[1] ?? 9, postpartum: svc.postpartum ?? [],
     options: (svc.options ?? [{ label: 'Single session', sessions: 1, duration: 45, price: '' }]).map((o) => ({ ...o })),
-    isGroup: !!svc.group || svc.classTimes === 'required', days: svc.group?.days ?? [1], start: svc.group?.start ?? '11:00',
+    isGroup: !!svc.group || svc.classTimes === 'required', days: svc.group?.days ?? [1], start: svc.group?.start ?? '11:00', start2: svc.group?.times?.[1]?.start ?? '',
     minutes: svc.group ? toMin(svc.group.end) - toMin(svc.group.start) : 45,
   }));
   const toggleDay = (d) => setF((x) => ({ ...x, days: x.days.includes(d) ? x.days.filter((y) => y !== d) : [...x.days, d] }));
@@ -800,7 +801,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
   const toggleAge = (a) => setF((x) => ({ ...x, postpartum: x.postpartum.includes(a) ? x.postpartum.filter((y) => y !== a) : [...x.postpartum, a] }));
   const save = async () => {
     setBusy(true); setErr(null);
-    const group = f.isGroup ? { days: f.days, start: f.start, minutes: Number(f.minutes) } : null;
+    const group = f.isGroup ? { days: f.days, start: f.start, start2: f.start2, minutes: Number(f.minutes) } : null;
     const body = builtIn ? { name: f.name, short: f.short, about: f.about, ...(svc.classTimes && { group }) } : { name: f.name, short: f.short, about: f.about, active: f.active, postpartum: f.postpartum,
       pregnancy: f.preg ? [Number(f.from), Number(f.to)] : null, options: f.options,
       group };
@@ -829,9 +830,10 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
       ${svc.classTimes === 'optional'
         ? html`<label class=${`check ${f.isGroup ? 'on' : ''}`} style="align-self:flex-start"><input type="checkbox" checked=${f.isGroup} onChange=${set('isGroup')} />Group class at a fixed time</label>`
         : html`<p class="hint" style="margin:0">Packages book these classes, so they always have a day and time.</p>`}
-      ${f.isGroup ? html`<p class="hint" style="margin:0">Everyone who books joins the same class at this time: single bookings and packages. The family picks the first class and the others follow on the next class days. The expert's calendar is closed at this time for other sessions. Classes already booked keep their time.</p>
+      ${f.isGroup ? html`<p class="hint" style="margin:0">Everyone who books joins the same class at this time: single bookings and packages. With a second start time the family chooses one of the two, and all their classes are at that time. The family picks the first class and the others follow on the next class days. The expert's calendar is closed at this time for other sessions. Classes already booked keep their time.</p>
         <div class="checks">${DAYS.map((name, i) => html`<label class=${`check ${f.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>
         <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${f.start} onInput=${set('start')} /></label>
+          <label class="f">Second start time (optional)<input class="input" type="time" value=${f.start2} onInput=${set('start2')} /></label>
           <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${f.minutes} onInput=${set('minutes')} /></label></div>`
         : html`<p class="hint" style="margin:0">No fixed time yet: families pick a free time in the expert's calendar, and the care team arranges package classes. Tick the box to set the class days and time.</p>`}
     </div></fieldset>`}
@@ -848,6 +850,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
       ${f.isGroup ? html`<p class="hint" style="margin:0">Families do not choose a time: they join the next classes on these days. The expert's calendar is closed at this time for other sessions.</p>
         <div class="checks">${DAYS.map((name, i) => html`<label class=${`check ${f.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>
         <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${f.start} onInput=${set('start')} /></label>
+          <label class="f">Second start time (optional)<input class="input" type="time" value=${f.start2} onInput=${set('start2')} /></label>
           <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${f.minutes} onInput=${set('minutes')} /></label></div>`
         : html`<p class="hint" style="margin:0">One-to-one: families pick a free time in the expert's calendar.</p>`}
     </div></fieldset>
@@ -863,6 +866,262 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
       </div>`)}
       ${f.options.length < 8 && html`<button class="btn sm" style="margin-top:8px" onClick=${() => setF((x) => ({ ...x, options: [...x.options, { label: '', sessions: 1, duration: x.options[0]?.duration ?? 45, price: '' }] }))}>+ Add option</button>`}
     </fieldset>`}
+  <//>`;
+}
+
+// --- Packages: nursing care and pregnancy care. Change names and prices, take one off sale, or add a new one. ---
+// Packages are never deleted (past bookings keep them). Bookings already made keep the price they paid.
+const perDay = (price, days) => (price && days ? `${rupees(Math.round(price / days))}/day` : '');
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+// Price of n sessions of a service inside a pregnancy package (same rule as the app and the server).
+const pregPrice = (prices, id, n) => (prices[id]?.each ? n * prices[id].each : prices[id]?.[String(n)] ?? null);
+
+function PackagesPage() {
+  const state = useData('/admin/package-list');
+  const [tab, setTab] = useState('nursing');
+  const [edit, setEdit] = useState(null);
+  const [pricesOpen, setPricesOpen] = useState(false);
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const svc = Object.fromEntries(d.services.map((s) => [s.id, s.name]));
+  const delBtn = (p) => html`<button class="btn sm danger" title="Delete" aria-label=${`Delete ${p.name}`} onClick=${(e) => { e.stopPropagation(); deletePackage(p); }}><${Icon} name="trash-2" size=${15} /></button>`;
+  const status = (p) => (p.enabled ? html`<span class="chip ok">On sale</span>` : html`<span class="chip">Off sale</span>`);
+  return html`
+    <div class="toolbar">
+      <div class="seg" role="tablist">${[['nursing', 'Nursing care'], ['pregnancy', 'Pregnancy care']].map(([k, l]) =>
+        html`<button role="tab" aria-selected=${tab === k} class=${tab === k ? 'on' : ''} onClick=${() => setTab(k)}>${l}</button>`)}</div>
+      ${tab === 'pregnancy' && html`<button class="btn" style="margin-left:auto" onClick=${() => setPricesOpen(true)}><${Icon} name="indian-rupee" size=${16} />Session prices</button>`}
+      <button class="btn primary" style=${tab === 'nursing' ? 'margin-left:auto' : ''} onClick=${() => setEdit({ kind: tab })}><${Icon} name="plus" size=${16} />Add package</button>
+    </div>
+    <p class="muted small" style="margin:0 0 12px">Click a package to change it. New prices apply to new bookings; bookings already made keep the price they paid.</p>
+    ${tab === 'nursing' ? html`<div class="card table-wrap"><table>
+      <thead><tr><th>Package</th><th class="num">Service days</th><th style="text-align:right">Day shift</th><th style="text-align:right">Night shift</th><th>Comes with</th><th>Status</th><th><span class="sr">Delete</span></th></tr></thead>
+      <tbody>${d.nursing.map((p) => html`<tr class="click" tabindex="0" onClick=${() => setEdit({ kind: 'nursing', ...p })} onKeyDown=${(e) => e.key === 'Enter' && setEdit({ kind: 'nursing', ...p })}>
+        <td><div class="strong">${p.name}${p.badge && html` <span class="chip lav">${p.badge}</span>`}</div><div class="small muted">${p.withExpert ? 'Nurse + Expert' : 'Nurse only'}${p.builtIn ? '' : ' · added here'}</div></td>
+        <td class="num">${p.serviceDays}</td>
+        <td style="text-align:right">${!p.shiftTypes.includes('day') ? html`<span class="small muted">Not offered</span>` : html`<div class="strong">${rupees(p.price)}</div><div class="small muted">${perDay(p.price, p.serviceDays)}</div>`}</td>
+        <td style="text-align:right">${!p.shiftTypes.includes('night') ? html`<span class="small muted">Not offered</span>` : p.nightPrice ? html`<div class="strong">${rupees(p.nightPrice)}</div><div class="small muted">${perDay(p.nightPrice, p.serviceDays).replace('day', 'night')}</div>` : html`<span class="small muted">Same as day</span>`}</td>
+        <td class="small">${(p.includes ?? []).join(', ') || '—'}</td>
+        <td>${status(p)}</td>
+        <td>${delBtn(p)}</td>
+      </tr>`)}</tbody></table></div>`
+    : html`<div class="card table-wrap"><table>
+      <thead><tr><th>Package</th><th>Months</th><th>Includes</th><th style="text-align:right">Price (as suggested)</th><th>Status</th><th><span class="sr">Delete</span></th></tr></thead>
+      <tbody>${d.pregnancy.map((p) => html`<tr class="click" tabindex="0" onClick=${() => setEdit({ kind: 'pregnancy', ...p })} onKeyDown=${(e) => e.key === 'Enter' && setEdit({ kind: 'pregnancy', ...p })}>
+        <td><div class="strong">${p.name}</div><div class="small muted">${p.label ? `Card: ${p.label}` : ''}${p.builtIn ? '' : `${p.label ? ' · ' : ''}added here`}</div></td>
+        <td class="small">${p.months[0] === p.months[1] ? `Month ${p.months[0]}` : `Months ${p.months[0]}–${p.months[1]}`}</td>
+        <td class="small">${p.includes.map((i) => `${i.sessions} × ${svc[i.serviceId] ?? i.serviceId}`).join(', ')}</td>
+        <td class="strong" style="text-align:right">${p.from != null ? rupees(p.from) : '—'}</td>
+        <td>${status(p)}</td>
+        <td>${delBtn(p)}</td>
+      </tr>`)}</tbody></table></div>
+      <p class="hint" style="margin:10px 0 0">Families choose how many sessions of each service they want, so the price they pay is worked out from the session prices. The price shown is for the suggested sessions.</p>`}
+    ${edit?.kind === 'nursing' && html`<${NursingPackageForm} pkg=${edit} onClose=${() => setEdit(null)} />`}
+    ${edit?.kind === 'pregnancy' && html`<${PregnancyPackageForm} pkg=${edit} d=${d} onClose=${() => setEdit(null)} />`}
+    ${pricesOpen && html`<${PregnancyPricesForm} d=${d} onClose=${() => setPricesOpen(false)} />`}`;
+}
+
+// Deleting a package: families can no longer book it; bookings already made with it keep it.
+async function deletePackage(p) {
+  if (!confirm(`Delete "${p.name}"? Families can no longer book it. Bookings already made with it stay. This cannot be undone.`)) return;
+  try { await api(`/admin/package-list/${p.id}`, { method: 'DELETE' }); toast(`${p.name} deleted.`); refreshAll(); } catch (e) { toast(e.message); }
+}
+
+// Saves a package (new or changed) and closes the form; the error stays in the form.
+function usePackageSave(isNew, id, onClose) {
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (body, done) => {
+    setBusy(true); setErr(null);
+    try {
+      if (isNew) await api('/admin/package-list', { method: 'POST', body }); else await api(`/admin/package-list/${id}`, { method: 'PUT', body });
+      toast(done); refreshAll(); onClose();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return { err, busy, save };
+}
+const formFooter = (s, onClose, label) => html`${s.err && html`<div class="alert bad grow" role="alert" style="padding:8px 12px">${s.err}</div>`}<button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${s.busy} onClick=${label[1]}>${s.busy ? 'Saving…' : label[0]}</button>`;
+
+// How a package looks in the family app, built from the form as it is now (same layout as the app's card).
+function PreviewBox({ children }) {
+  return html`<fieldset class="pv"><legend><${Icon} name="smartphone" size=${15} /> Preview in the app</legend><div class="pv-screen">${children}</div></fieldset>`;
+}
+function NursingPreview({ f }) {
+  const offered = f.shifts === 'both' ? ['day', 'night'] : [f.shifts];
+  const [picked, setShift] = useState('day');
+  const shift = offered.includes(picked) ? picked : offered[0];
+  const days = Number(f.serviceDays) || 0;
+  const price = shift === 'night' && Number(f.nightPrice) ? Number(f.nightPrice) : Number(f.price);
+  const name = f.withExpert ? f.name.replace(/\s*\+\s*Expert$/, '') : f.name;
+  const includes = f.withExpert ? f.includes.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+  const swaps = f.swapLabels ?? [];
+  return html`<${PreviewBox}>
+    <div class="pv-seg">${[['day', 'Day', 'sun'], ['night', 'Night', 'moon']].filter(([k]) => offered.includes(k)).map(([k, l, i]) =>
+      html`<button class=${shift === k ? 'on' : ''} onClick=${() => setShift(k)}><${Icon} name=${i} size=${15} /> ${l}</button>`)}</div>
+    <div class="pv-card">
+      <div class="pv-row"><span class="pv-name">${name || 'Package name'}</span>${f.badge && html`<span class="pv-badge"><${Icon} name="thumbs-up" size=${12} /> ${f.badge}</span>`}</div>
+      <div class="pv-row"><span class="pv-sub">${f.withExpert ? '' : 'Trained newborn nurse at home'}</span>
+        <span><b class="pv-price">${price && days ? rupees(Math.round(price / days)) : '₹—'}</b><span class="pv-sub"> / ${shift === 'night' ? 'night' : 'day'}</span></span></div>
+      <div class="pv-line"></div>
+      <div class="pv-list"><span><${Icon} name=${shift === 'night' ? 'moon' : 'sun'} size=${15} />${shift === 'night' ? '9 hrs/night' : '8 hrs/day'}</span>
+        ${includes.map((x) => html`<span class="pv-inc"><${Icon} name=${/yoga/i.test(x) ? 'flower-2' : /night/i.test(x) ? 'moon-star' : 'video'} size=${15} />${x}</span>`)}</div>
+      ${swaps.length > 0 && html`<div class="pv-sub row" style="gap:6px"><${Icon} name="repeat" size=${13} /> Swap the ${f.swapWhat} for ${swaps.join(', or ')}</div>`}
+    </div>
+    ${!f.enabled && html`<p class="hint" style="margin:8px 0 0">Off sale: families do not see this package.</p>`}
+  <//>`;
+}
+function PregnancyPreview({ f, d, counts }) {
+  const name = (id) => d.services.find((s) => s.id === id)?.name ?? id;
+  const [picks, setPicks] = useState({});
+  useEffect(() => setPicks({}), [JSON.stringify(f.includes)]); // the form changed the suggested sessions
+  const pick = (i) => picks[i.serviceId] ?? Number(i.sessions);
+  const rows = f.includes.map((i) => ({ i, n: pick(i), price: pregPrice(d.prices, i.serviceId, pick(i)) }));
+  const total = rows.every((r) => r.price != null) ? rows.reduce((a, r) => a + r.price, 0) : null;
+  const sessions = rows.reduce((a, r) => a + r.n, 0);
+  return html`<${PreviewBox}>
+    <div class="pv-name" style="margin-bottom:8px">${f.name || 'Package name'}</div>
+    <div class="pv-card">
+      <div class="pv-sub strong" style="text-align:center">Choose your sessions</div>
+      ${rows.map(({ i, n, price }) => html`<div class="pv-preg">
+        <div class="pv-row"><span class="strong small">${name(i.serviceId)}</span><span class="pv-sub">${price != null ? rupees(price) : 'No price'}</span></div>
+        <div class="pv-opts">${counts(i.serviceId).map((c) => html`<button class=${c === n ? 'on' : ''} onClick=${() => setPicks((p) => ({ ...p, [i.serviceId]: c }))}>${c}</button>`)}</div>
+      </div>`)}
+      <div class="pv-line"></div>
+      <div class="pv-row"><div><b class="pv-price">${total != null ? rupees(total) : '—'}</b>
+        <div class="pv-sub tiny">${sessions} online session${sessions === 1 ? '' : 's'} · use within ${f.validityDays || '—'} days</div></div>
+        <span class="pv-btn">Continue</span></div>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Shown to families in pregnancy month ${f.from === f.to ? f.from : `${f.from}–${f.to}`}.${f.enabled ? '' : ' Off sale: families do not see it.'} Tap the numbers to try it.</p>
+  <//>`;
+}
+
+const SWAP_CHOICES = [['lactation', 'lactation sessions'], ['mental-health', 'mental health sessions'], ['nutrition', 'nutrition sessions'], ['rescue-nights', 'rescue nights'], ['extra-shifts', 'extra shifts (days or nights, like the plan)']];
+// What a package's swap can replace: one of the online sessions it comes with (same words as the app).
+const SWAP_FROM = [['postnatal-yoga', 'yoga classes', /yoga/i, null], ['lactation', 'lactation sessions', /lactation/i, 'lactation'],
+  ['mental-wellness', 'mental wellness sessions', /wellness|mental/i, 'mental-health'], ['nutrition', 'nutrition sessions', /nutrition/i, 'nutrition']];
+// The ones this "Comes with" text has (rescue nights are nurse visits, not sessions).
+const swapFroms = (includes) => SWAP_FROM.filter(([, , re]) => includes.split('\n').some((x) => !/rescue night/i.test(x) && re.test(x)));
+const swapFromLabel = (id) => SWAP_FROM.find(([v]) => v === (id ?? 'postnatal-yoga'))?.[1] ?? 'yoga classes';
+const swapLabel = (o) => { const n = Number(o.count) || 0; const w = SWAP_CHOICES.find(([v]) => v === o.type)?.[1].split(' (')[0] ?? ''; return `${n} ${n === 1 ? w.replace(/s$/, '') : w}`; };
+
+function NursingPackageForm({ pkg, onClose }) {
+  const isNew = !pkg.id;
+  const shifts0 = !pkg.shiftTypes || pkg.shiftTypes.length > 1 ? 'both' : pkg.shiftTypes[0];
+  const [f, setF] = useState({ name: pkg.name ?? '', badge: pkg.badge ?? '', price: shifts0 === 'night' ? '' : pkg.price ?? '', enabled: pkg.enabled ?? true, shifts: shifts0,
+    nightPrice: pkg.nightPrice ?? (shifts0 === 'night' ? pkg.price : '') ?? '',
+    serviceDays: pkg.serviceDays ?? 30, withExpert: !!pkg.withExpert, includes: (pkg.includes ?? []).join('\n'), swaps: [], swapFrom: 'postnatal-yoga' });
+  // What the swap can replace, and what it gives (not the same sessions it replaces).
+  const froms = f.withExpert ? swapFroms(f.includes) : [];
+  const from = froms.find(([v]) => v === f.swapFrom) ?? froms[0];
+  const choices = SWAP_CHOICES.filter(([v]) => v !== from?.[3]);
+  const swaps = from ? f.swaps.filter((o) => choices.some(([v]) => v === o.type)) : [];
+  const setSwap = (i, k, v) => setF((x) => ({ ...x, swaps: x.swaps.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const s = usePackageSave(isNew, pkg.id, onClose);
+  const go = () => s.save({ kind: 'nursing', ...f, includes: f.includes.split('\n'), yogaSwap: swaps, swapFrom: from?.[0] }, isNew ? `${f.name} added. Families can book it now.` : 'Saved. The app updates within a few seconds.');
+  const days = Number(f.serviceDays) || 0;
+  return html`<${Modal} drawer title=${isNew ? 'Add nursing package' : `Edit ${pkg.name}`} onClose=${onClose} footer=${formFooter(s, onClose, [isNew ? 'Add package' : 'Save changes', go])}>
+    <${NursingPreview} f=${{ ...f, swapLabels: isNew ? swaps.map(swapLabel) : pkg.yogaSwap?.map((o) => o.label) ?? [], swapWhat: swapFromLabel(isNew ? from?.[0] : pkg.swapFrom) }} />
+    <fieldset><legend>Package</legend><div class="fgrid">
+      <label class="f">Name<input class="input" value=${f.name} maxlength="60" onInput=${set('name')} placeholder="e.g. 60-Day Care" /></label>
+      <label class="f">Badge <span class="hint">optional, e.g. Most recommended</span><input class="input" value=${f.badge} maxlength="24" onInput=${set('badge')} /></label>
+      ${isNew ? html`<div class="f full">Type<div class="checks" style="margin-top:6px">${[[false, 'Nurse only'], [true, 'Nurse + Expert']].map(([v, l]) =>
+          html`<label class=${`check ${f.withExpert === v ? 'on' : ''}`}><input type="radio" name="pk-type" checked=${f.withExpert === v} onChange=${() => setF((x) => ({ ...x, withExpert: v }))} />${l}</label>`)}</div></div>
+        <label class="f">Service days <span class="hint">Sundays off, added at the end</span><input class="input" type="number" min="1" max="90" value=${f.serviceDays} onInput=${set('serviceDays')} /></label>`
+      : html`<p class="hint full" style="margin:0">${pkg.withExpert ? 'Nurse + Expert' : 'Nurse only'} · ${pkg.serviceDays} service days${pkg.withExpert ? ` · comes with ${(pkg.includes ?? []).join(', ')}` : ''}. The days and what comes with it are fixed, because families who booked it use them.</p>`}
+      ${isNew && f.withExpert && html`<label class="f full">Comes with <span class="hint">one per line, e.g. 1 online lactation session, 4 postnatal yoga classes, 1 rescue night</span>
+        <textarea class="input" rows="4" value=${f.includes} onInput=${set('includes')}></textarea>
+        <span class="hint">Start each line with the number. Lactation, mental health, nutrition and postnatal yoga become online sessions the family books; "rescue night" becomes a night nurse visit.</span></label>`}
+      ${isNew && from && html`<div class="f full">Swap <span class="hint">optional: a family may take one of these instead of all of those sessions, once, before the first one.</span>
+        <div class="row" style="gap:8px;margin-top:8px"><span class="small">Swap the</span>
+          <select class="input" style="width:auto" aria-label="What can be swapped" value=${from[0]} onChange=${(e) => setF((x) => ({ ...x, swapFrom: e.target.value }))}>${froms.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
+          <span class="small">for one of:</span></div>
+        ${swaps.map((o) => { const i = f.swaps.indexOf(o); return html`<div class="row" style="gap:8px;margin-top:8px">
+          <input class="input" style="width:80px" type="number" min="1" max="10" aria-label="How many" value=${o.count} onInput=${(e) => setSwap(i, 'count', e.target.value)} />
+          <select class="input grow" aria-label="What it gives" value=${o.type} onChange=${(e) => setSwap(i, 'type', e.target.value)}>${choices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
+          <button class="btn sm" aria-label="Remove swap option" onClick=${() => setF((x) => ({ ...x, swaps: x.swaps.filter((_, j) => j !== i) }))}><${Icon} name="trash-2" size=${15} /></button>
+        </div>`; })}
+        ${swaps.length < 3 && html`<button class="btn sm" style="margin-top:8px;align-self:flex-start" onClick=${() => setF((x) => ({ ...x, swaps: [...swaps, { type: choices.find(([v]) => !swaps.some((o) => o.type === v))[0], count: 2 }] }))}>+ Add swap option</button>`}
+      </div>`}
+      ${!isNew && pkg.yogaSwap?.length > 0 && html`<p class="hint full" style="margin:0">Swap the ${swapFromLabel(pkg.swapFrom)} for ${pkg.yogaSwap.map((o) => o.label).join(', or ')}. Fixed, like what comes with it.</p>`}
+    </div></fieldset>
+    <fieldset><legend>Shifts and prices</legend><div class="fgrid">
+      <div class="f full">Sold for<div class="checks" style="margin-top:6px">${[['both', 'Day and night'], ['day', 'Day only'], ['night', 'Night only']].map(([v, l]) =>
+        html`<label class=${`check ${f.shifts === v ? 'on' : ''}`}><input type="radio" name="pk-shifts" checked=${f.shifts === v} onChange=${() => setF((x) => ({ ...x, shifts: v,
+          ...(v === 'night' && !x.nightPrice ? { nightPrice: x.price } : {}), ...(v !== 'night' && !x.price ? { price: x.nightPrice } : {}) }))} />${l}</label>`)}</div></div>
+      ${f.shifts !== 'night' && html`<label class="f">Day shift price (₹) <span class="hint">${perDay(Number(f.price), days)}</span><input class="input" type="number" min="1" value=${f.price} onInput=${set('price')} /></label>`}
+      ${f.shifts !== 'day' && html`<label class="f">Night shift price (₹) <span class="hint">${f.nightPrice ? perDay(Number(f.nightPrice), days).replace('day', 'night') : f.shifts === 'both' ? 'empty = same as day' : ''}</span><input class="input" type="number" min="1" value=${f.nightPrice} onInput=${set('nightPrice')} /></label>`}
+      <div class="full"><label class=${`check ${f.enabled ? 'on' : ''}`}><input type="checkbox" checked=${f.enabled} onChange=${set('enabled')} />On sale (families can book it)</label></div>
+    </div></fieldset>
+  <//>`;
+}
+
+function PregnancyPackageForm({ pkg, d, onClose }) {
+  const isNew = !pkg.id;
+  const [f, setF] = useState({ name: pkg.name ?? '', label: pkg.label ?? '', about: pkg.about ?? '', from: pkg.months?.[0] ?? 3, to: pkg.months?.[1] ?? 3,
+    validityDays: pkg.validityDays ?? 30, enabled: pkg.enabled ?? true,
+    // a new package starts with one service: the first that has a price
+    includes: (pkg.includes ?? [d.services.map((x) => ({ serviceId: x.id, sessions: x.counts?.[0] ?? 1 })).find((i) => pregPrice(d.prices, i.serviceId, i.sessions) != null)].filter(Boolean)).map((i) => ({ ...i })) });
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const setInc = (i, k, v) => setF((x) => ({ ...x, includes: x.includes.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
+  const counts = (id) => d.services.find((s) => s.id === id)?.counts ?? [1, 2, 3, 4, 5, 6];
+  const s = usePackageSave(isNew, pkg.id, onClose);
+  const go = () => s.save({ kind: 'pregnancy', ...f, months: [Number(f.from), Number(f.to)], includes: f.includes.map((i) => ({ serviceId: i.serviceId, sessions: Number(i.sessions) })) },
+    isNew ? `${f.name} added. Families see it in those months.` : 'Saved. The app updates within a few seconds.');
+  const prices = f.includes.map((i) => pregPrice(d.prices, i.serviceId, Number(i.sessions)));
+  const total = prices.every((p) => p != null) ? prices.reduce((a, p) => a + p, 0) : null;
+  const free = d.services.filter((x) => !f.includes.some((i) => i.serviceId === x.id));
+  return html`<${Modal} drawer title=${isNew ? 'Add pregnancy package' : `Edit ${pkg.name}`} onClose=${onClose} footer=${formFooter(s, onClose, [isNew ? 'Add package' : 'Save changes', go])}>
+    <${PregnancyPreview} f=${f} d=${d} counts=${counts} />
+    <fieldset><legend>Package</legend><div class="fgrid">
+      <label class="f">Name<input class="input" value=${f.name} maxlength="60" onInput=${set('name')} placeholder="e.g. Month 10 Pregnancy Care" /></label>
+      <label class="f">Card label <span class="hint">optional, e.g. Month 3–4</span><input class="input" value=${f.label} maxlength="20" onInput=${set('label')} /></label>
+      <label class="f full">About <span class="hint">one line families see</span><textarea class="input" maxlength="200" value=${f.about} onInput=${set('about')}></textarea></label>
+      <div class="f full">For pregnancy month<div class="row" style="gap:8px;margin-top:6px"><span class="small">from</span>
+        <select class="input" style="width:76px" value=${f.from} onChange=${set('from')}>${MONTHS.map((m) => html`<option value=${m}>${m}</option>`)}</select>
+        <span class="small">to</span><select class="input" style="width:76px" value=${f.to} onChange=${set('to')}>${MONTHS.map((m) => html`<option value=${m}>${m}</option>`)}</select></div></div>
+      <label class="f">Valid for (days) <span class="hint">time to use the sessions</span><input class="input" type="number" min="7" max="365" value=${f.validityDays} onInput=${set('validityDays')} /></label>
+      <div class="full"><label class=${`check ${f.enabled ? 'on' : ''}`}><input type="checkbox" checked=${f.enabled} onChange=${set('enabled')} />On sale (families can book it)</label></div>
+    </div></fieldset>
+    <fieldset><legend>Services and suggested sessions</legend>
+      <p class="hint" style="margin:0 0 8px">Families can change the number of sessions or leave a service out. Bookings already made keep what they chose.</p>
+      ${f.includes.map((inc, i) => html`<div class="row" style="gap:8px;margin-bottom:8px">
+        <select class="input grow" aria-label="Service" value=${inc.serviceId} onChange=${(e) => { setInc(i, 'serviceId', e.target.value); setInc(i, 'sessions', counts(e.target.value)[0]); }}>
+          ${[d.services.find((x) => x.id === inc.serviceId), ...free].filter(Boolean).map((x) => html`<option value=${x.id}>${x.name}</option>`)}</select>
+        <select class="input" style="width:110px" aria-label="Sessions" value=${inc.sessions} onChange=${(e) => setInc(i, 'sessions', Number(e.target.value))}>
+          ${counts(inc.serviceId).map((n) => html`<option value=${n}>${n} session${n === 1 ? '' : 's'}</option>`)}</select>
+        <span class="small" style="width:90px;text-align:right">${prices[i] != null ? rupees(prices[i]) : html`<span class="chip warn">No price</span>`}</span>
+        <button class="btn sm" aria-label="Remove service" disabled=${f.includes.length === 1} onClick=${() => setF((x) => ({ ...x, includes: x.includes.filter((_, j) => j !== i) }))}><${Icon} name="trash-2" size=${15} /></button>
+      </div>`)}
+      ${f.includes.length < 8 && free.length > 0 && html`<button class="btn sm" onClick=${() => setF((x) => ({ ...x, includes: [...x.includes, { serviceId: free[0].id, sessions: counts(free[0].id)[0] }] }))}>+ Add service</button>`}
+      <div class="row" style="margin-top:12px;justify-content:space-between"><span class="strong">Price with these sessions</span><span class="strong">${total != null ? rupees(total) : '—'}</span></div>
+      ${total == null && html`<p class="hint" style="margin:4px 0 0">A service has no price for that many sessions. Set it in Session prices first.</p>`}
+    </fieldset>
+  <//>`;
+}
+
+// Prices of the sessions inside pregnancy packages: group classes per number of classes, the rest per session.
+function PregnancyPricesForm({ d, onClose }) {
+  const [f, setF] = useState(() => Object.fromEntries(d.services.map((s) => [s.id, { ...(d.prices[s.id] ?? {}) }])));
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const setP = (id, k, v) => setF((x) => ({ ...x, [id]: { ...x[id], [k]: v } }));
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await api('/admin/pregnancy-prices', { method: 'PUT', body: { prices: f } }); toast('Session prices saved. New bookings use them.'); refreshAll(); onClose(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const list = [...d.services].sort((a, b) => b.inUse - a.inUse);
+  return html`<${Modal} drawer title="Session prices in pregnancy packages" onClose=${onClose}
+    footer=${html`${err && html`<div class="alert bad grow" role="alert" style="padding:8px 12px">${err}</div>`}<button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy} onClick=${save}>${busy ? 'Saving…' : 'Save prices'}</button>`}>
+    <p class="hint" style="margin:0 0 12px">A pregnancy package costs the sum of its sessions. Group classes have a price for each number of classes; other services a price per session. Leave a box empty for no price. Bookings already made keep their price.</p>
+    ${list.map((s) => html`<div class="price-svc"><div class="strong small">${s.name}${s.inUse ? '' : html` <span class="hint">not in a package yet</span>`}</div>
+      ${s.counts && !f[s.id]?.each ? s.counts.map((n) => html`<div class="price-row"><span class="small">${n} classes</span>
+          <label class="price-in"><span class="sr">${s.name} ${n} classes price</span>₹<input class="input" type="number" min="1" value=${f[s.id]?.[n] ?? ''} onInput=${(e) => setP(s.id, n, e.target.value)} /></label>
+          <span class="hint price-std">${f[s.id]?.[n] ? `${rupees(Math.round(f[s.id][n] / n))}/class` : ''}</span></div>`)
+      : html`<div class="price-row"><span class="small">Per session</span>
+          <label class="price-in"><span class="sr">${s.name} price per session</span>₹<input class="input" type="number" min="1" value=${f[s.id]?.each ?? ''} onInput=${(e) => setP(s.id, 'each', e.target.value)} /></label>
+          <span class="hint price-std"></span></div>`}
+    </div>`)}
   <//>`;
 }
 
@@ -1218,7 +1477,7 @@ function usePeriod(today) {
   return [f, setF, pick];
 }
 
-function PeriodFilter({ f, setF, pick, what }) {
+function PeriodFilter({ f, setF, pick, what, children }) {
   const set = (k) => (e) => e.target.value && setF((x) => {
     const y = { ...x, [k]: e.target.value };
     if (y.kind === 'range' && y.from > y.to) k === 'from' ? (y.to = y.from) : (y.from = y.to);
@@ -1234,6 +1493,7 @@ function PeriodFilter({ f, setF, pick, what }) {
     ${f.kind === 'range' && html`<label class="row small muted">From <input class="input" type="date" aria-label="From" value=${f.from} onInput=${set('from')} /></label>
       <label class="row small muted">To <input class="input" type="date" aria-label="To" value=${f.to} min=${f.from} onInput=${set('to')} /></label>`}
     ${f.kind !== 'all' && html`<button class="btn sm" style="margin-left:auto" onClick=${() => setF((x) => ({ ...x, kind: 'all' }))}>Clear filter</button>`}
+    ${children && html`<div style=${f.kind === 'all' ? 'margin-left:auto' : ''}>${children}</div>`}
   </div>`;
 }
 
@@ -1274,6 +1534,32 @@ function Pager({ p, noun }) {
 // Missed PINs: visits whose check-in or check-out PIN was still not entered 3 hours after the shift ended, and visits
 // whose PINs the family's app holds back because the same nurse has an earlier visit there not finished. Both PINs are
 // shown so the care team can give them to the nurse to enter in her app; a visit leaves the list once both are entered.
+// The nurse app's admin dashboard (attendance, schedules, leave and profile edits) from the nurse server, inside this page.
+// A one-time pass from this server signs it in, so the admin signs in here only.
+// tab: the nurse page picked in the sidebar. The frame signs in once; after that a new tab only changes its #page
+// (no reload), and the frame tells us when its own links change the page, so the sidebar follows.
+function NurseApp({ tab }) {
+  const [src, setSrc] = useState(null);
+  const [err, setErr] = useState(null);
+  const base = useRef(null);
+  useEffect(() => {
+    api('/admin/nurse-pass').then((r) => { base.current = r.url; setSrc(r.url + '/admin/sso?t=' + encodeURIComponent(r.pass) + '&to=' + tab); }, (e) => setErr(e.message));
+    const seen = (e) => {
+      if (!base.current || e.origin !== new URL(base.current).origin || !NURSE_PAGES.some(([t]) => t === e.data?.nurseTab)) return;
+      if (location.hash === '#/nurse-app/' + e.data.nurseTab) return;
+      history.replaceState(null, '', '#/nurse-app/' + e.data.nurseTab);
+      dispatchEvent(new HashChangeEvent('hashchange'));
+    };
+    addEventListener('message', seen);
+    return () => removeEventListener('message', seen);
+  }, []);
+  const first = useRef(true);
+  useEffect(() => { if (first.current) { first.current = false; return; } if (base.current) setSrc(base.current + '/admin?embed=1#' + tab); }, [tab]);
+  if (err) return html`<div class="alert bad" role="alert">${err}</div>`;
+  if (!src) return null;
+  return html`<iframe class="nurse-frame" title="Nurse app dashboard" src=${src}></iframe>`;
+}
+
 function MissedPins() {
   const state = useData('/admin/missed-pins');
   const [q, setQ] = useState('');
@@ -1308,16 +1594,21 @@ function Payments() {
   const state = useData('/admin/payments');
   const today = useToday();
   const [period, setPeriod, pickPeriod] = usePeriod(today);
+  const [q, setQ] = useState('');
   // Payments for cancelled bookings are left out (refunded ones stay, so refunds still add up).
   const d = state.data?.filter((p) => !(p.bookingCancelled && p.status === 'paid'));
   const rows = (d ?? []).filter((p) => inPeriod(p.date, period));
-  const pg = usePages(rows, JSON.stringify(period));
+  const words = q.trim().toLowerCase();
+  const shown = words ? rows.filter((p) => [p.invoiceNo, p.id, p.bookingId, p.extendsBookingId, p.customer, p.service, p.option, p.pro, p.method, p.status, p.amount].join(' ').toLowerCase().includes(words)) : rows;
+  const pg = usePages(shown, JSON.stringify(period) + words);
   if (!d) return html`<${Loading} state=${state} />`;
   const sum = (l, st) => l.filter((p) => p.status === st).reduce((a, p) => a + p.amount, 0);
   const thisMonth = (today ?? '').slice(0, 7);
   const [label, list] = period.kind === 'all' ? [thisMonth ? `in ${monthName(thisMonth).split(' ')[0]}` : 'this month', d.filter((p) => p.date.startsWith(thisMonth))] : [periodLabel(period), rows];
   return html`
-    <${PeriodFilter} f=${period} setF=${setPeriod} pick=${pickPeriod} what="Payment date" />
+    <${PeriodFilter} f=${period} setF=${setPeriod} pick=${pickPeriod} what="Payment date">
+      <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search payments</span><input placeholder="Search invoice, booking ID, family, service" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
+    <//>
     <div class="kpis" style="grid-template-columns:repeat(4,1fr)">
       <${Kpi} icon="indian-rupee" label=${period.kind === 'all' ? `Collected ${label}` : `Collected · ${label}`} value=${rupees(sum(list, 'paid'))} />
       <${Kpi} icon="indian-rupee" label="Collected, all time" value=${rupees(sum(d, 'paid'))} />
@@ -1335,7 +1626,7 @@ function Payments() {
         <td class="num strong" style="text-align:right">${rupees(p.amount)}</td>
         <td><${StatusChip} status=${p.status} /></td>
       </tr>`)}
-      ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No payments for ${periodLabel(period)}.</td></tr>`}</tbody></table></div>
+      ${shown.length === 0 && html`<tr><td colspan="8" class="empty">${rows.length ? 'No payments match your search.' : `No payments for ${periodLabel(period)}.`}</td></tr>`}</tbody></table></div>
     <${Pager} p=${pg} noun="payments" />`;
 }
 
