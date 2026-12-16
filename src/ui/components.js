@@ -9,10 +9,10 @@ import { withOffer, offerLabel } from '../lib/offers.js';
 // A price with today's offer (admin dashboard): the full price crossed out, the offer price and e.g. "20% off".
 // target: the expert service id or package type (lib/offers.js). stack: one above the other, for narrow columns.
 // per: show the price per day (total ÷ per). shift: a nurse package's day or night.
-export function OfferPrice({ target, price, from, stack, per = 1, shift }) {
+export function OfferPrice({ target, price, from, stack, per = 1, shift, scope }) {
   const { db, now } = useStore();
   if (price === 0) return 'Free';
-  const d = withOffer(db, now.date, target, price, shift);
+  const d = withOffer(db, now.date, target, price, shift, scope);
   const rs = (v) => `₹${Math.round(v / per).toLocaleString('en-IN')}`;
   if (d.offer && stack) return html`<span class="offer-stack"><s class="was">${rs(price)}</s><span>${rs(d.price)}</span><span class="offer-chip">${offerLabel(d.offer)}</span></span>`;
   return d.offer

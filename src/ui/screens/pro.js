@@ -1,4 +1,4 @@
-import { html, Icon, navigate, useRoute } from '../core.js';
+import { html, Icon, Verified, navigate, useRoute } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Pills, Empty } from '../components.js';
 import { getPerson, getService, isEligible, getNursingPackage } from '../../lib/catalog.js';
@@ -31,9 +31,8 @@ export function ProProfile({ id }) {
     <div class="page">
       <div class="stack pro-head" style="align-items:center;text-align:center;gap:8px">
         <${Avatar} person=${person} size=${112} />
-        <h1 class="page-title" style="font-size:22px">${person.name}</h1>
+        <h1 class="page-title" style="font-size:22px">${person.name}${person.verified && html`<${Verified} size=${22} />`}</h1>
         <div class="muted">${person.designation}</div>
-        ${person.verified && html`<span class="chip ok"><${Icon} name="shield-check" size=${14} /> Verified</span>`}
       </div>
       ${person.role === 'nurse' ? (profileOnly ? html`<${InfoSections} p=${person} />` : html`<${NurseSections} nurse=${person} />`) : (profileOnly ? html`<${InfoSections} p=${person} />` : html`<${ExpertSections} pro=${person} />`)}
     </div>

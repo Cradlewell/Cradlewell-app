@@ -164,7 +164,7 @@ export function ReplaceNurse({ id }) {
           <p class="small muted">Ananya S., your care coordinator, will review it and arrange a suitable nurse${done.date ? ` from ${fmtDate(done.date, 'long')}` : ' as soon as possible'}. ${nurse.name} is not told the reason you gave.</p>
           <p class="tiny muted">Reference ${done.id}</p>
         </div>
-        <button class="btn dark block" onClick=${() => navigate('/bookings')}>Back to My Bookings</button>
+        <button class="btn primary block" style="border-radius:999px" onClick=${() => navigate('/bookings')}>Back to My Bookings</button>
       </div>
     </div>`;
   }
@@ -212,7 +212,7 @@ export function ReplaceNurse({ id }) {
         <div><div class="strong small">Your request is handled discreetly.</div><div class="small muted">Our care team will review your concerns and arrange a suitable replacement.</div></div>
       </div>
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
-      <button class="btn dark block" disabled=${!reason || (other && !details.trim()) || (when === 'date' && !date) || busy} onClick=${submit}>Submit request</button>
+      <button class="btn primary block" style="border-radius:999px" disabled=${!reason || (other && !details.trim()) || (when === 'date' && !date) || busy} onClick=${submit}>Submit request</button>
     </div>
   </div>`;
 }

@@ -1,11 +1,11 @@
-import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../core.js';
+import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
 import { nursingTarget } from '../../lib/offers.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, NURSE_LIMIT_MESSAGE } from '../../lib/bookings.js';
-import { fmtDate, fmtTimeRange, fmtRange } from '../../lib/dates.js';
+import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
 import { SHIFT_OPTIONS } from '../../config.js';
 
 // The first care day (also the default start date) and the package date rules live in lib/bookings.js,
@@ -97,7 +97,7 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
         ${p.badge && html`<span class="chip pkg-badge"><${Icon} name="thumbs-up" size=${13} /> ${p.badge}</span>`}</span>
       <div class="pkg-price">
         <span class="small muted">${p.withExpert ? '' : 'Trained newborn nurse at home'}</span>
-        <span class="pkg-total"><span class="pkg-per-day"><${OfferPrice} target=${nursingTarget(p)} price=${packagePrice(p, shift)} per=${p.serviceDays} shift=${shift} stack /></span><span class="small muted"> / ${shift === 'night' ? 'night' : 'day'}</span></span>
+        <span class="pkg-total"><span class="pkg-per-day"><${OfferPrice} target=${nursingTarget(p)} scope=${{ packageId: p.id }} price=${packagePrice(p, shift)} per=${p.serviceDays} shift=${shift} stack /></span><span class="small muted"> / ${shift === 'night' ? 'night' : 'day'}</span></span>
       </div>
       <div class="divider"></div>
       <div class="stack-sm small">
@@ -148,7 +148,7 @@ export function NursingDates() {
       <div class="stage-card">
         <span class="strong">${pkg.name}</span>
         <span><${Icon} name=${n.shiftType === 'night' ? 'moon' : 'sun'} size=${16} />${n.shiftType === 'night' ? 'Night shift' : 'Day shift'}</span>
-        <span><${Icon} name="credit-card" size=${16} />${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</span>
+        <span><${Icon} name="credit-card" size=${16} />${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} scope=${{ packageId: pkg.id }} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</span>
       </div>
       <div class="grid2">
         <div class="field"><label for="start">Care start date</label>
@@ -192,7 +192,7 @@ export function NursingDates() {
           <dt>Service days</dt><dd>${days}</dd>
           <dt>Shift</dt><dd>${fmtTimeRange(shift.start, shift.end)}</dd>
           <dt>Location</dt><dd>${address ? address.area : '—'}</dd>
-          <dt>Total</dt><dd class="strong">${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</dd>
+          <dt>Total</dt><dd class="strong">${draft.extendsBookingId ? rupees(packagePrice(pkg, n.shiftType)) : html`<${OfferPrice} target=${nursingTarget(pkg)} scope=${{ packageId: pkg.id }} price=${packagePrice(pkg, n.shiftType)} shift=${n.shiftType} />`}</dd>
         </dl>
       </div>
       <div class="sticky-cta">
@@ -216,7 +216,7 @@ export function NurseList() {
   if (invalid) return null;
   const req = nursingRequest(db, n);
   // The customer's own active hold should not hide the nurse from her own search.
-  const { available, unavailable } = searchNurses(nurses, req, nurseCtx(db, nowMs, draft.reservationId), pkg);
+  const { available, partial, unavailable } = searchNurses(nurses, req, nurseCtx(db, nowMs, draft.reservationId), pkg);
   const pref = draft.preferredNurseId;
   const first = (a, b) => (b.nurse.id === pref) - (a.nurse.id === pref);
   available.sort(first);
@@ -231,8 +231,10 @@ export function NurseList() {
   const current = pickable.find((x) => x.nurse.id === pref);
   const shown = choice === 'same' ? (current ? [current] : pickable) : choice === 'different' ? pickable.filter((x) => x.nurse.id !== pref) : pickable;
   // Same nurse asked for but not free: their card (with when they are free next) comes first, then the other free nurses.
-  const prefBusy = !full && choice === 'same' && !current ? unavailable.find((x) => x.nurse.id === pref) : null;
-  const busy = full || shown.length ? [] : choice ? unavailable.filter((x) => x.nurse.id !== pref) : unavailable;
+  const prefBusy = !full && choice === 'same' && !current ? unavailable.find((x) => x.nurse.id === pref && !x.backupDates) : null;
+  // Free on the first day but away on some later days: can be picked; we arrange a backup nurse on those days.
+  const withBackup = full ? [] : partial.filter((x) => (choice !== 'different' || x.nurse.id !== pref) && !nurseLimitReached(db, x.nurse.id, req.dates));
+  const busy = full || shown.length || withBackup.length ? [] : (choice ? unavailable.filter((x) => x.nurse.id !== pref) : unavailable);
 
   const select = (nurse) => {
     const out = reserve(nurse.id);
@@ -256,6 +258,27 @@ export function NurseList() {
     <button class="btn soft block" disabled=${!next} onClick=${() => changeTo(next)}>${next ? `Change start date to ${fmtDate(next.start, 'short')}` : 'Change Dates'}</button>
   </article>`;
 
+  const card = ({ nurse, backupDates }) => html`<article class="card nurse-card">
+    <div class="nc-head">
+      <${Avatar} person=${nurse} size=${60} />
+      <div class="grow">
+        <div class="nc-name">${nurse.name}${nurse.verified && html`<${Verified} size=${20} />`}</div>
+        <div class="nc-tags">
+          ${nurse.id === pref && !ext && html`<span class="chip lav">Your pick</span>`}
+        </div>
+      </div>
+    </div>
+    <ul class="nc-facts">
+      <li><${Icon} name="graduation-cap" size=${16} />${nurse.qualification}</li>
+      <li><${Icon} name="award" size=${16} />${nurse.experience} years of experience</li>
+      ${nurse.languages?.length > 0 && html`<li><${Icon} name="languages" size=${16} />${nurse.languages.join(', ')}</li>`}
+    </ul>
+    ${backupDates && html`<div class="backup-days"><${Icon} name="info" size=${15} /><span>${nurse.name} is away on <b>${fmtDateRuns(backupDates)}</b>. We will arrange a backup nurse on ${backupDates.length === 1 ? 'that day' : 'those days'}.</span></div>`}
+    <div class="nc-actions">
+      <button class="btn primary block" onClick=${() => select(nurse)}>Select nurse</button>
+    </div>
+  </article>`;
+
   return html`<div>
     <${TopBar} title=${ext ? 'Select nurse' : 'Choose your nurse'} />
     <div class="page">
@@ -268,27 +291,10 @@ export function NurseList() {
       ${full && html`<div class="limit-note" role="alert"><${Icon} name="info" size=${20} /><div><div class="strong">Nurse limit reached</div><div>${NURSE_LIMIT_MESSAGE}</div></div></div>`}
       ${prefBusy && html`<div class="section-title">Your current nurse</div>${busyCard(prefBusy, true)}`}
       ${shown.length > 0 && html`<div class="section-title" style=${prefBusy ? 'margin-top:8px' : ''}>${choice === 'same' && current ? 'Your nurse is available' : prefBusy ? `Other available nurses (${shown.length})` : `Available nurses (${shown.length})`}</div>`}
-      ${shown.length === 0 && !full && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
-      ${shown.map(({ nurse }) => html`<article class="card nurse-card">
-        <div class="nc-head">
-          <${Avatar} person=${nurse} size=${60} />
-          <div class="grow">
-            <div class="nc-name">${nurse.name}</div>
-            <div class="nc-tags">
-              ${nurse.verified && html`<span class="chip lav"><${Icon} name="badge-check" size=${14} /> Verified</span>`}
-              ${nurse.id === pref && !ext && html`<span class="chip lav">Your pick</span>`}
-            </div>
-          </div>
-        </div>
-        <ul class="nc-facts">
-          <li><${Icon} name="graduation-cap" size=${16} />${nurse.qualification}</li>
-          <li><${Icon} name="award" size=${16} />${nurse.experience} years of experience</li>
-          ${nurse.languages?.length > 0 && html`<li><${Icon} name="languages" size=${16} />${nurse.languages.join(', ')}</li>`}
-        </ul>
-        <div class="nc-actions">
-          <button class="btn primary block" onClick=${() => select(nurse)}>Select nurse</button>
-        </div>
-      </article>`)}
+      ${shown.length === 0 && !full && !withBackup.length && html`<div class="card muted small">No nurse is free for every day of these dates. See when each nurse is free next, or change your dates.</div>`}
+      ${shown.map(card)}
+      ${withBackup.length > 0 && html`<div class="section-title" style=${shown.length ? 'margin-top:8px' : ''}>Available with a backup nurse (${withBackup.length})</div>`}
+      ${withBackup.map(card)}
 
       ${busy.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${busy.length})</div>`}
       ${busy.map((x) => busyCard(x))}

@@ -73,7 +73,7 @@ const TABS = [
 
 function App() {
   const path = useRoute();
-  const { db, startBooking, needsAuth } = useStore();
+  const { db, startBooking, needsAuth, markRead } = useStore();
   const lastTab = useRef('home');
   if (needsAuth) return html`<div class="app auth-app"><${Auth} path=${path} /></div>`;
   if (!db.loggedIn) return html`<div class="app"><${SignedOut} /></div>`;
@@ -86,6 +86,8 @@ function App() {
   lastTab.current = tab;
   setTabRoot(TABS.find(([id]) => id === tab)?.[1] ?? '/home'); // where Back ends up in this tab
   const showNav = TABS.some(([, to]) => to === path); // Home, My Bookings, Book Care, Profile only
+  // A change the family must see (e.g. extra care days when no backup nurse was free): nothing else works until OK.
+  const ack = (db.notifications ?? []).find((n) => n.mustAck && !n.read);
 
   return html`<div class=${showNav ? 'app with-nav' : 'app no-nav'}>
     <main><${Screen} key=${path} ...${params} /></main>
@@ -95,6 +97,14 @@ function App() {
         <span class="nav-ic"><${Icon} name=${icon} size=${22} stroke=${tab === id ? 2.1 : 1.75} /></span>${label}
       </button>`)}
     </nav>`}
+    ${ack && html`<div class="ack-back">
+      <div class="ack-box" role="alertdialog" aria-modal="true" aria-labelledby="ack-t" aria-describedby="ack-b">
+        <span class="ack-ic"><${Icon} name="calendar-check" size=${26} /></span>
+        <h2 id="ack-t">${ack.title}</h2>
+        <p id="ack-b">${ack.body}</p>
+        <button class="btn primary block" style="border-radius:999px" ref=${(b) => b?.focus()} onClick=${() => markRead(ack.id)}>OK</button>
+      </div>
+    </div>`}
   </div>`;
 }
 

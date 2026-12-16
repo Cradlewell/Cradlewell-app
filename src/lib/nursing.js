@@ -95,7 +95,11 @@ export function checkNurse(nurse, req, ctx) {
     const reason = dateConflict(nurse, date, req, ctx);
     if (reason) conflicts.push({ date, reason });
   }
-  return { reasons, conflicts, available: reasons.length === 0 && conflicts.length === 0 };
+  // Free on the first day and on every other day except days she is on leave: she can still be booked, and the care team
+  // sends a backup nurse on her leave days (they show as cover needs in the dashboard). Not free on the first day: no.
+  const backupDates = reasons.length === 0 && conflicts.length > 0 && conflicts[0].date !== req.dates[0] && conflicts.every((c) => c.reason === 'On leave')
+    ? conflicts.map((c) => c.date) : null;
+  return { reasons, conflicts, available: reasons.length === 0 && conflicts.length === 0, backupDates };
 }
 
 // Earliest start after the requested one where the nurse can cover the WHOLE package,
@@ -113,27 +117,35 @@ export function nextAvailableStart(nurse, req, ctx, pkg, horizon = 180) {
   return null;
 }
 
+// available: free on every day. partial: free except leave days (fewest backup days first). unavailable: the rest.
 export function searchNurses(nurses, req, ctx, pkg) {
   const available = [];
+  const partial = [];
   const unavailable = [];
   for (const nurse of nurses) {
     const result = checkNurse(nurse, req, ctx);
     if (result.available) available.push({ nurse, ...result });
-    else unavailable.push({ nurse, ...result, next: nextAvailableStart(nurse, req, ctx, pkg) });
+    else {
+      const x = { nurse, ...result, next: nextAvailableStart(nurse, req, ctx, pkg) };
+      unavailable.push(x);
+      if (result.backupDates) partial.push(x);
+    }
   }
   unavailable.sort((a, b) => (a.next?.start ?? '9999').localeCompare(b.next?.start ?? '9999'));
-  return { available, unavailable };
+  partial.sort((a, b) => a.backupDates.length - b.backupDates.length);
+  return { available, partial, unavailable };
 }
 
 // Full pre-payment validation. Every check must pass before checkout continues.
 export function validateNurseBooking(nurse, req, ctx) {
-  const { conflicts } = checkNurse(nurse, req, ctx);
+  const check = checkNurse(nurse, req, ctx);
+  const { conflicts } = check;
   const has = (r) => conflicts.some((c) => c.reason === r);
   return [
     { label: 'Nurse is active', ok: nurse.active },
     { label: 'Qualified for newborn nursing', ok: nurse.skills.includes('newborn-nursing') },
     { label: `Works ${req.shiftType} shifts`, ok: nurse.shiftTypes.includes(req.shiftType) },
-    { label: 'Not on leave', ok: !has('On leave') },
+    { label: check.backupDates ? `Backup nurse on ${check.backupDates.length === 1 ? 'her leave day' : `her ${check.backupDates.length} leave days`}` : 'Not on leave', ok: !has('On leave') || !!check.backupDates },
     { label: 'No conflicting bookings', ok: !has('Booked') && !has('Temporarily reserved') },
     { label: 'Rest periods respected (incl. night shifts)', ok: !has('Rest period needed') },
     { label: 'Weekly offs excluded', ok: !has('Weekly off') },

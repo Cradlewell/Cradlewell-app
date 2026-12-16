@@ -1,4 +1,4 @@
-import { html, navigate, replace, Icon } from '../core.js';
+import { html, navigate, replace, Icon, Verified } from '../core.js';
 import { useStore } from '../../store.js';
 import { TopBar, Empty, StatusChip, ProLine, Avatar, DateStrip } from '../components.js';
 import { getPerson, getService, getNursingPackage, bookingTitle, expertIncludes, expertsForService, classAt, classTimes } from '../../lib/catalog.js';
@@ -546,7 +546,7 @@ function SelfShifts({ id, kind }) {
           ${free.map((n) => html`<button class=${`opt rescue-nurse ${nurseId === n.id ? 'selected' : ''}`} key=${n.id} role="radio" aria-checked=${nurseId === n.id} onClick=${() => { setNurseId(n.id); setError(null); }}>
             <span class="radio"></span>
             <${Avatar} person=${n} size=${44} />
-            <span class="grow"><span class="strong">${n.name}</span>${n.verified && html` <${Icon} name="badge-check" size=${14} />`}<br/>
+            <span class="grow"><span class="strong">${n.name}</span>${n.verified && html` <${Verified} size=${16} />`}<br/>
               <span class="small muted">${[n.experience ? `${n.experience} yrs experience` : '', (n.languages ?? []).join(', ')].filter(Boolean).join(' · ')}</span></span>
           </button>`)}
         </div>` : html`<div class="alert warn small"><${Icon} name="calendar-x" size=${18} /><span>No nurse is free on ${picked.length === 1 ? 'this date' : 'all of these dates'}. Try other dates, or <a href=${SUPPORT.url}>contact our care team</a>.</span></div>`}`}

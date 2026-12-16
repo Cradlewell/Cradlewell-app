@@ -4,8 +4,8 @@ import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.j
 import { getPerson, getService, getConsultOption, getNursingPackage, getPregnancyPackage, pregnancySelection, bookingTitle } from '../../lib/catalog.js';
 import { nursingRequest, nurseCtx, priceSummary, COORDINATOR_ID, nursingDatesError } from '../../lib/bookings.js';
 import { withOffer, nursingTarget } from '../../lib/offers.js';
-import { validateNurseBooking } from '../../lib/nursing.js';
-import { fmtDate, fmtTime, fmtTimeRange, fmtRange } from '../../lib/dates.js';
+import { validateNurseBooking, checkNurse } from '../../lib/nursing.js';
+import { fmtDate, fmtTime, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
 import { setBookingsTab } from './bookings.js';
 import { authConfig } from '../../lib/sync.js';
 import { invoiceHtml, invoiceDocument, INVOICE_CSS } from '../../lib/invoice.js';
@@ -33,7 +33,7 @@ export function Review() {
 
   if (isPackage) {
     amount = sel.amount;
-    deal = withOffer(db, now.date, 'pregnancy-care', sel.amount);
+    deal = withOffer(db, now.date, 'pregnancy-care', sel.amount, undefined, { month: Number(draft.stage?.month) });
     summary = html`<div class="pkg-card">
       <div class="pkg-head">
         <span class="pkg-icon"><${Icon} name="heart-handshake" size=${26} /></span>
@@ -56,14 +56,16 @@ export function Review() {
     expired = !hold || hold.status !== 'active' || hold.expiresAt <= nowMs;
     secondsLeft = hold ? Math.max(0, Math.round((hold.expiresAt - nowMs) / 1000)) : 0;
     checks = validateNurseBooking(pro, req, nurseCtx(db, nowMs, draft.reservationId));
+    const backup = checkNurse(pro, req, nurseCtx(db, nowMs, draft.reservationId)).backupDates;
     amount = req.price;
-    deal = draft.extendsBookingId ? null : withOffer(db, now.date, nursingTarget(pkg), req.price, req.shiftType);
+    deal = draft.extendsBookingId ? null : withOffer(db, now.date, nursingTarget(pkg), req.price, req.shiftType, { packageId: pkg.id });
     summary = html`<dl class="kv">
       <dt>Package</dt><dd>${pkg.name}</dd>
       <dt>Care start</dt><dd>${fmtDate(req.start, 'full')}</dd>
       <dt>Care end</dt><dd>${fmtDate(req.end, 'full')}</dd>
       <dt>Service days</dt><dd>${req.dates.length} (Sundays off)</dd>
       <dt>Shift timings</dt><dd>${fmtTimeRange(req.shiftStart, req.shiftEnd)}</dd>
+      ${backup && html`<dt>Backup nurse</dt><dd>${fmtDateRuns(backup)}: ${pro.name} is away, we will arrange a backup nurse</dd>`}
       <dt>Care address</dt><dd>${req.address.line1}, ${req.address.line2 ? `${req.address.line2}, ` : ''}${req.address.area}, ${req.address.city} ${req.address.pincode}</dd>
     </dl>`;
   } else {

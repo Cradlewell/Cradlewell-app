@@ -10,7 +10,8 @@ import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MI
 // Notifications: only unread ones from the last 3 days are shown; one disappears as soon as it is read (opened, or
 // Mark all read). Read ones are kept, hidden, until they are 3 days old, so the server does not send the same one again.
 const NOTIF_KEEP_MIN = 3 * 1440;
-const recent = (list, now) => (list ?? []).filter((n) => absMin(now.date, now.time) - absMin(n.date, n.time) < NOTIF_KEEP_MIN);
+// One the family must tap OK on (mustAck) stays until they do, however old.
+const recent = (list, now) => (list ?? []).filter((n) => (n.mustAck && !n.read) || absMin(now.date, now.time) - absMin(n.date, n.time) < NOTIF_KEEP_MIN);
 export const currentNotifications = (list, now) => recent(list, now).filter((n) => !n.read);
 
 // Notifications saved before the messages were shortened (14 Dec 2026) still hold the long wording: show them short.
@@ -133,8 +134,9 @@ export function reserveNurse(db, nurseId, req, nowMs) {
   // One reservation per customer checkout: this customer's earlier holds (active, ended or released) are dropped.
   let next = { ...db, reservations: db.reservations.filter((r) => r.customerId !== db.customer.id) };
   const nurse = getPerson(nurseId);
-  const result = checkNurse(nurse, req, nurseCtx(next, nowMs));
-  if (!result.available) return { db, error: `${nurse.name} is no longer available for these dates.` };
+  const ctx = nurseCtx(next, nowMs);
+  const result = checkNurse(nurse, req, ctx);
+  if (!result.available && !result.backupDates) return { db, error: `${nurse.name} is no longer available for these dates.` };
   const [db2, n] = bump(next);
   const reservation = {
     // The time makes the id unique even if the counter is reset by a refresh from the server (an old hold
@@ -262,9 +264,9 @@ export function confirmNursingBooking(db, draft, pay) {
     return { db: draft.reservationId ? releaseReservation(db, draft.reservationId, 'expired') : db, error: 'Your reservation expired. Please select the nurse again.' };
   }
   const check = checkNurse(nurse, req, nurseCtx(db, nowMs, reservation.id));
-  if (!check.available) return { db: releaseReservation(db, reservation.id), error: `${nurse.name} is no longer available for these dates.` };
+  if (!check.available && !check.backupDates) return { db: releaseReservation(db, reservation.id), error: `${nurse.name} is no longer available for these dates.` };
   // An offer on this kind of nurse package (not when extending care).
-  const deal = draft.extendsBookingId ? { offer: null, price: req.price } : withOffer(db, now.date, nursingTarget(req.pkg), req.price, req.shiftType);
+  const deal = draft.extendsBookingId ? { offer: null, price: req.price } : withOffer(db, now.date, nursingTarget(req.pkg), req.price, req.shiftType, { packageId: req.pkg.id });
   let [next, n] = bump(db), bookingId;
   [next, bookingId] = bookingNumber(next);
   const paymentId = `CW-P-${n}`;
@@ -320,7 +322,7 @@ export function confirmPackageBooking(db, draft, pay) {
   // The family's own choice of sessions, priced here from the catalogue (never a price from the app).
   const sel = pregnancySelection(pkg, draft.picks && typeof draft.picks === 'object' ? draft.picks : {});
   if (sel.error) return { db, error: sel.error };
-  const deal = withOffer(db, now.date, 'pregnancy-care', sel.amount);
+  const deal = withOffer(db, now.date, 'pregnancy-care', sel.amount, undefined, { month: Number(draft.stage?.month) });
   let [next, n] = bump(db), bookingId;
   [next, bookingId] = bookingNumber(next);
   const paymentId = `CW-P-${n}`;
@@ -343,7 +345,7 @@ export function confirmPackageBooking(db, draft, pay) {
 // the family already has a session then, up to `until`.
 // open: a teacher with Cal.com, her free times { 'YYYY-MM-DD': ['08:00', ...] }: a class day Cal.com does not offer
 // at the class time (full, or she is away) is skipped. null: the app's own calendar.
-export const calOpenAt = (open, date, time) => !open || (open[date] ?? []).includes(time);
+const calOpenAt = (open, date, time) => !open || (open[date] ?? []).includes(time);
 export function classDates(db, now, cls, pro, count, until, name, from = now.date, open = null) {
   if (!pro || !cls) return { dates: [], error: `${name} classes are not available right now.` };
   const start = toMin(cls.start), end = toMin(cls.end);
@@ -416,7 +418,7 @@ export function scheduleClasses(db, { bookingId, serviceId, date, start, calOpen
   return { db: next, sessions };
 }
 
-export const isYoga = (serviceId) => /yoga/.test(serviceId ?? '');
+const isYoga = (serviceId) => /yoga/.test(serviceId ?? '');
 // A group class in a package (Garbha Samskar, prenatal or postnatal yoga): planned by choosing the first class (scheduleClasses).
 // A private yoga session is one-to-one.
 const isClassItem = (item) => !item.private && CLASS_SERVICES.includes(item.serviceId);
@@ -775,6 +777,42 @@ export const rescheduleClosedText = (session) => (reschedulesLeft(session) === 0
 // A group class booked on Cal.com: the family's own seat in that class (cancelling it frees only her seat).
 const calSeat = (cals, date) => { const c = cals?.find((x) => x.date === date); return c ? { calUid: c.uid, calSeatUid: c.seatUid, meetUrl: calMeetUrl(c) } : {}; };
 const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : `https://app.cal.com/booking/${cal.uid}`);
+
+// The care team moves an online session (the families' limits do not apply: any time before it ends, as often as needed).
+// external: other families' sessions with this expert and the times the care team blocked.
+export function adminMoveSession(db, sessionId, date, time, now, external = []) {
+  const s = db.sessions.find((x) => x.id === sessionId);
+  if (!s || s.mode !== 'online' || s.status === 'cancelled') return { db, error: 'Session not found.' };
+  if (s.calUid) return { db, error: 'This session is booked on Cal.com. Move it in Cal.com.' };
+  if (s.group) return { db, error: 'A group class cannot be moved for one family.' };
+  if (absMin(s.date, s.end) <= absMin(now.date, now.time)) return { db, error: 'This session is already over.' };
+  if (!validDateTime(date, time)) return { db, error: 'Choose a date and time.' };
+  if (date === s.date && time === s.start) return { db, error: 'Choose a different date or time.' };
+  const pro = getPerson(s.proId);
+  const duration = toMin(s.end) - toMin(s.start);
+  const reason = slotState(pro, date, time, duration, { now, sessions: db.sessions.filter((x) => x.id !== s.id), external });
+  if (reason) return { db, error: `That time is not free (${reason.toLowerCase()}). Choose another time.` };
+  const booking = db.bookings.find((b) => b.id === s.bookingId);
+  if (booking?.validUntil && date > booking.validUntil) return { db, error: `Choose a date on or before ${fmtDate(booking.validUntil)}, when the package ends.` };
+  const moved = { ...s, date, start: time, end: fromMin(toMin(time) + duration), movedByTeam: s.movedByTeam ?? { date: s.date, start: s.start } };
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? moved : x)) };
+  next = note(next, n, 'rescheduled', 'Session moved', `Our care team moved ${s.title} with ${pro?.name ?? 'your expert'} to ${fmtDate(date, 'short')}, ${fmtTime(time)}.`, `/appointment/${s.id}`, now);
+  return { db: next, session: moved };
+}
+
+// The care team cancels an online session. In a package, the session can be booked again.
+export function adminCancelSession(db, sessionId, now) {
+  const s = db.sessions.find((x) => x.id === sessionId);
+  if (!s || s.mode !== 'online' || s.status === 'cancelled') return { db, error: 'Session not found.' };
+  if (s.calUid) return { db, error: 'This session is booked on Cal.com. Cancel it in Cal.com.' };
+  if (absMin(s.date, s.end) <= absMin(now.date, now.time)) return { db, error: 'This session is already over.' };
+  const pro = getPerson(s.proId);
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? { ...x, status: 'cancelled', cancelReason: 'Cancelled by the care team', cancelledAt: now.date } : x)) };
+  next = note(next, n, 'cancelled', 'Session cancelled', `${s.title} with ${pro?.name ?? 'your expert'} on ${fmtDate(s.date, 'short')}, ${fmtTime(s.start)} was cancelled by our care team. We will call you.`, '/bookings', now);
+  return { db: next, session: s };
+}
 
 // Moves one session to a new date/time with the same expert. Keeps where it was originally booked.
 // cal: the move on Cal.com (Cal.com checks the expert is free). The server moves it there only after this

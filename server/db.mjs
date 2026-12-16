@@ -136,6 +136,7 @@ const SCHEMA = [
     google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google',
     state JSON NOT NULL COMMENT 'profile, addresses, family, notifications, settings',
     version INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT 'when the account was made (Reports page)',
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS bookings (
@@ -244,6 +245,21 @@ const SCHEMA = [
     sent_at DATETIME NULL,
     INDEX (status)
   )`,
+  // Profile creation requests: a nurse signed in on the nurse app but has no profile here yet (Nurse requests page).
+  `CREATE TABLE IF NOT EXISTS nurse_requests (
+    id INT AUTO_INCREMENT PRIMARY KEY, mobile CHAR(10) NOT NULL, email VARCHAR(160) NOT NULL, name VARCHAR(120) NOT NULL DEFAULT '',
+    first_seen DATETIME NOT NULL, last_seen DATETIME NOT NULL, UNIQUE KEY (mobile, email)
+  )`,
+  // Times the care team keeps an expert free (a meeting, a break): the app shows them as booked.
+  `CREATE TABLE IF NOT EXISTS expert_blocks (
+    id INT AUTO_INCREMENT PRIMARY KEY, pro_id VARCHAR(20) NOT NULL, date DATE NOT NULL, start CHAR(5) NOT NULL, end CHAR(5) NOT NULL,
+    reason VARCHAR(120) NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, INDEX (pro_id, date)
+  )`,
+  // Leave or absence the care team removed, with why. The nurse server reads it to tell the nurse the reason.
+  `CREATE TABLE IF NOT EXISTS leave_removals (
+    id INT AUTO_INCREMENT PRIMARY KEY, pro_id VARCHAR(20) NOT NULL, from_date DATE NOT NULL, to_date DATE NOT NULL, kind VARCHAR(10) NOT NULL,
+    reason VARCHAR(120) NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, INDEX (pro_id, from_date)
+  )`,
   `CREATE TABLE IF NOT EXISTS cover_alerts (
     booking_id VARCHAR(30) NOT NULL, nurse_id VARCHAR(20) NOT NULL, date DATE NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -293,7 +309,10 @@ async function open() {
   // A nurse's own ID typed by the care team (e.g. a staff number), shown in the dashboard. The system ID (CW-N-…) stays
   // the link for bookings, shifts and chat.
   const [[hasStaff]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'staff_id'`, [config.database]);
-  if (!hasStaff.n) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse ID typed by the care team'");
+  if (!hasStaff.n) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse or expert ID typed by the care team'");
+  // A nurse asking for a profile: the documents on her account on the old nurse server (paths there), for the care team.
+  const [[hasDocs]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'nurse_requests' AND column_name = 'documents'`, [config.database]);
+  if (!hasDocs.n) await p.query("ALTER TABLE nurse_requests ADD COLUMN documents JSON NULL COMMENT 'paths of her documents on the old nurse server'");
   // A service added in the dashboard may be a group class at fixed weekly times.
   const [[hasGroup]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'custom_services' AND column_name = 'group_class'`, [config.database]);
   if (!hasGroup.n) await p.query("ALTER TABLE custom_services ADD COLUMN group_class JSON NULL COMMENT 'a group class at fixed weekly times: {days, start, end}; null for one-to-one' AFTER options");
@@ -304,7 +323,9 @@ async function open() {
   const [[offerPhoto]] = await p.query(`SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = 'photo'`, [config.database]);
   if (offerPhoto && offerPhoto.n < 80) await p.query("ALTER TABLE offers MODIFY photo VARCHAR(80) NOT NULL DEFAULT 'care' COMMENT 'a banner photo name (assets/home/banners/<name>.jpg) or an uploaded assets/uploads/ path'");
   // Offers for day or night nurse packages only, and banners designed as one image (marketing messages).
-  for (const [c, def] of [['shift', "VARCHAR(5) NOT NULL DEFAULT 'any'"], ['image', 'VARCHAR(80) NULL'], ['ratio', "VARCHAR(5) NOT NULL DEFAULT '3:2'"]]) {
+  // ...and offers for some months of pregnancy (month_from–month_to) or some nurse packages (packages: ids); empty: all.
+  for (const [c, def] of [['shift', "VARCHAR(5) NOT NULL DEFAULT 'any'"], ['image', 'VARCHAR(80) NULL'], ['ratio', "VARCHAR(5) NOT NULL DEFAULT '3:2'"],
+    ['month_from', 'TINYINT NULL'], ['month_to', 'TINYINT NULL'], ['packages', 'JSON NULL']]) {
     const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = ?`, [config.database, c]);
     if (!has.n) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
   }
@@ -323,6 +344,15 @@ async function open() {
   const [[hasAuth]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'password_hash'`, [config.database]);
   if (!hasAuth.n) {
     await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password', ADD COLUMN google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google'");
+  }
+  // Older databases: no sign-up date on accounts. Existing ones get the earliest date known for them (first app open,
+  // first booking, else the last change).
+  const [[hasMade]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'created_at'`, [config.database]);
+  if (!hasMade.n) {
+    await p.query("ALTER TABLE customers ADD COLUMN created_at TIMESTAMP NULL COMMENT 'when the account was made (Reports page)' AFTER version");
+    await p.query(`UPDATE customers c SET created_at = LEAST(COALESCE((SELECT MIN(first_seen) FROM app_installs a WHERE a.customer_id = c.id), c.updated_at),
+      COALESCE((SELECT MIN(created_at) FROM bookings b WHERE b.customer_id = c.id), c.updated_at), c.updated_at)`);
+    await p.query('ALTER TABLE customers MODIFY created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT \'when the account was made (Reports page)\'');
   }
   // Older databases: enquiries had no customer_id index, so each family save locked the whole table.
   const [[enqIdx]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = 'enquiries' AND column_name = 'customer_id'`, [config.database]);
@@ -418,7 +448,7 @@ export function proToRow(p, i = 0) {
     mode: nurse ? null : (p.mode || 'Online (Google Meet)'),
     services: nurse ? null : J(p.services), work_days: nurse ? null : J(p.schedule?.workDays), slots: nurse ? null : J(p.schedule?.slots),
     skills: nurse ? J(p.skills ?? ['newborn-nursing']) : null, shift_types: nurse ? J(p.shiftTypes) : null,
-    weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null, staff_id: nurse ? (p.staffId || null) : null,
+    weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null, staff_id: p.staffId || null,
     prices: nurse ? null : JSON.stringify(p.prices ?? {}),
     sort_order: p.sortOrder ?? i,
     sample: p.sample ? 1 : 0,
@@ -436,8 +466,8 @@ export function rowToPro(r, leaves = []) {
     return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };
   }
   return {
-    ...base, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots }, prices: r.prices ?? {},
-    leave: leaves.filter((l) => l.pro_id === r.id).map((l) => ({ from: l.from_date, to: l.to_date, reason: l.reason })),
+    ...base, staffId: r.staff_id || '', mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots }, prices: r.prices ?? {},
+    leave: leaves.filter((l) => l.pro_id === r.id).map((l) => ({ id: l.id, from: l.from_date, to: l.to_date, reason: l.reason })),
   };
 }
 

@@ -24,8 +24,8 @@ const ICONS = [
   'house', 'users', 'calendar-plus', 'user', 'bell', 'chevron-left', 'chevron-right', 'video', 'clock', 'map-pin', 'credit-card',
   'circle-check', 'receipt', 'mail', 'log-out', 'shield-check', 'languages', 'graduation-cap', 'award', 'info', 'x',
   'plus', 'heart', 'file-text', 'circle-help', 'sun', 'moon', 'triangle-alert', 'calendar', 'baby', 'calendar-clock', 'milk',
-  'brain', 'flower-2', 'apple', 'music', 'book-open', 'stethoscope', 'utensils', 'message-circle-heart', 'check', 'heart-handshake', 'wallet', 'refresh-cw', 'arrow-left-right', 'calendar-check', 'hand-heart', 'heart-pulse', 'history',
-  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'locate-fixed', 'phone', 'navigation', 'trash-2', 'send', 'message-circle', 'paperclip', 'pin', 'pin-off', 'badge-check',
+  'brain', 'flower-2', 'stethoscope', 'message-circle-heart', 'check', 'heart-handshake', 'wallet', 'refresh-cw', 'arrow-left-right', 'calendar-check', 'hand-heart', 'heart-pulse', 'history',
+  'circle-x', 'hourglass', 'sparkles', 'clipboard-list', 'headset', 'moon-star', 'repeat', 'pencil', 'user-x', 'file-check', 'locate-fixed', 'phone', 'navigation', 'trash-2', 'send', 'message-circle', 'paperclip', 'pin', 'pin-off',
 ];
 const nodes = JSON.parse(readFileSync('node_modules/lucide-static/icon-nodes.json', 'utf8'));
 const picked = {};
@@ -38,11 +38,11 @@ console.log('vendored', Object.keys(picked).length, 'icons');
 
 // Admin dashboard icons (separate file so the phone app stays small).
 const ADMIN_ICONS = [
-  'chart-column', 'user-round', 'layout-dashboard', 'calendar-days', 'users', 'user-plus', 'baby', 'receipt', 'triangle-alert', 'upload', 'log-out', 'x', 'chevron-left',
+  'user-round', 'layout-dashboard', 'calendar-days', 'users', 'user-plus', 'baby', 'receipt', 'triangle-alert', 'upload', 'log-out', 'x', 'chevron-left',
   'chevron-right', 'refresh-cw', 'search', 'user-x', 'wand-sparkles', 'link', 'clock', 'phone', 'video', 'house', 'calendar-clock', 'calendar-x',
-  'indian-rupee', 'info', 'trash-2', 'rotate-ccw', 'sun', 'calendar-plus', 'send', 'key-round',
+  'indian-rupee', 'info', 'trash-2', 'sun', 'calendar-plus', 'key-round',
   'heart', 'stethoscope', 'briefcase-medical', 'calendar-check', 'chevron-down', 'calendar', 'badge-percent', 'package', 'plus',
-  'thumbs-up', 'moon', 'moon-star', 'flower-2', 'smartphone', 'repeat',
+  'thumbs-up', 'moon', 'moon-star', 'flower-2', 'smartphone', 'repeat', 'graduation-cap', 'clipboard-list', 'wallet', 'download', 'user-check', 'bell', 'chart-column', 'rotate-ccw', 'arrow-left-right',
 ];
 const adminPicked = {};
 for (const name of ADMIN_ICONS) {

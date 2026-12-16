@@ -122,7 +122,7 @@ function PregnancyPackageCard({ pkg, onPick }) {
       </div>`;
     })}</div>
     <div class="row between preg-total">
-      <div><div class="price">${sel.error ? '—' : html`<${OfferPrice} target="pregnancy-care" price=${sel.amount} />`}</div>
+      <div><div class="price">${sel.error ? '—' : html`<${OfferPrice} target="pregnancy-care" price=${sel.amount} scope=${{ month: Number(draft.stage?.month) }} />`}</div>
         <div class="tiny muted">${sel.error ? sel.error : `${sel.sessions} online session${sel.sessions === 1 ? '' : 's'} · use within ${pkg.validityDays} days`}</div></div>
       <button class="btn primary" disabled=${!!sel.error} onClick=${() => onPick(picks)}>Continue</button>
     </div>

@@ -16,6 +16,14 @@ export function Icon({ name, size = 20, stroke = 1.75, label }) {
   }, nodes.map(([tag, attrs], i) => h(tag, { ...attrs, key: i })));
 }
 
+// Blue verified tick: a filled scalloped badge with a white check.
+export function Verified({ size = 18 }) {
+  return h('svg', { class: 'verified-icon', width: size, height: size, viewBox: '0 0 24 24', role: 'img', 'aria-label': 'Verified' },
+    h('title', null, 'Verified'),
+    h('path', { fill: '#1D9BF0', d: 'M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z' }),
+    h('path', { d: 'm8.5 12 2.5 2.5 4.5-5', fill: 'none', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+}
+
 // ---------- Hash router ----------
 // The app keeps its own list of the pages visited, so Back always goes exactly one page back: up to BACK_STEPS pages,
 // then the start page of the tab the family is in (tabRoot, set by main.js). Tapping a bottom tab starts a fresh list.

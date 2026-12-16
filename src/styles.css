@@ -205,6 +205,7 @@ button.avatar { cursor: pointer; }
 .chip.warn { background: var(--warn-bg); color: var(--warn); }
 .chip.grey { background: var(--grey-bg); color: var(--muted); }
 .chip.lav { background: var(--lavender); color: var(--primary-dark); }
+.verified-icon { flex: none; vertical-align: -3px; margin-left: 4px; }
 .demo-tag { align-self: flex-start; width: fit-content; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--warn); background: var(--warn-bg); padding: 2px 8px; border-radius: 999px; }
 
 /* ---------- Appointment card ---------- */
@@ -911,6 +912,7 @@ button.visit { cursor: pointer; }
 .nc-head { display: flex; align-items: center; gap: 14px; }
 .nc-name { display: flex; align-items: center; gap: 6px; font-size: 17px; font-weight: 700; color: var(--text); }
 .nc-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.nc-tags:empty { display: none; }
 .nc-facts { list-style: none; margin: 0; padding: 12px 14px; display: grid; gap: 8px; background: var(--bg); border-radius: 12px; }
 .nc-facts li { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text); }
 .nc-facts li svg { flex: none; color: var(--primary); }
@@ -963,3 +965,12 @@ button.visit { cursor: pointer; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip-btn { min-height: 44px; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 999px; background: #fff; font: inherit; font-weight: 600; color: var(--ink, inherit); cursor: pointer; }
 .chip-btn.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+/* Nurse list: a nurse free on the first day but away on some later days; a backup nurse comes on those days. */
+.backup-days { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: #FFF6E5; color: #7A5A2E; font-size: 13.5px; }
+.backup-days svg { color: var(--warn); flex: none; }
+/* A message the family must tap OK on (main.js): covers the whole app until then. */
+.ack-back { position: fixed; inset: 0; z-index: 100; background: rgba(20, 22, 35, .45); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.ack-box { width: 100%; max-width: 360px; background: #fff; border-radius: 20px; padding: 24px 20px 20px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+.ack-ic { width: 52px; height: 52px; border-radius: 50%; display: inline-grid; place-items: center; background: #EEEBFC; color: var(--primary, #5965C9); margin-bottom: 10px; }
+.ack-box h2 { margin: 0 0 6px; font-size: 18px; }
+.ack-box p { margin: 0 0 18px; color: #5B6070; line-height: 1.5; }

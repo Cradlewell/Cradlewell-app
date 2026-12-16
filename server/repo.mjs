@@ -22,7 +22,7 @@ export async function loadServices() {
 
 // --- packages edited or added in the dashboard -------------------------------------------------
 let packageEdits = [];
-export async function loadPackages() {
+async function loadPackages() {
   const [rows] = await db().query('SELECT id, kind, data FROM package_edits ORDER BY created_at, id');
   packageEdits = rows.map((r) => ({ id: r.id, kind: r.kind, data: r.data }));
   setPackageEdits(packageEdits); // the server prices bookings with the same packages the app shows
@@ -34,7 +34,8 @@ let allOffers = [];
 export async function loadOffers() {
   const [rows] = await db().query('SELECT * FROM offers ORDER BY from_date DESC, id DESC');
   allOffers = rows.map((r) => ({ id: r.id, title: r.title, text: r.text, services: r.services ?? [], kind: r.kind, value: r.value,
-    from: r.from_date, to: r.to_date, firstOnly: !!r.first_only, photo: r.photo, shift: r.shift ?? 'any', image: r.image ?? null, ratio: r.ratio ?? '3:2', active: !!r.active }));
+    from: r.from_date, to: r.to_date, firstOnly: !!r.first_only, photo: r.photo, shift: r.shift ?? 'any', image: r.image ?? null, ratio: r.ratio ?? '3:2', active: !!r.active,
+    months: r.month_from ? [r.month_from, r.month_to] : null, packages: r.packages ?? [] }));
   setOffers(allOffers); // bookings on the server get the same discount the app shows
   return allOffers;
 }
@@ -204,7 +205,9 @@ export async function sharedFor(customerId, from) {
   const [rows] = await db().query('SELECT * FROM nurse_shifts WHERE customer_id <> ? AND date >= ? ORDER BY date', [customerId, from]);
   const shifts = rows.map(shiftRow)
     .map(({ nurseId, date, start, end, shiftType }) => ({ nurseId, date, start, end, shiftType, customerId: 'other', bookingId: 'other' }));
-  const [busy] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ? AND date >= ?`, [customerId, from]);
+  const [taken] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ? AND date >= ?`, [customerId, from]);
+  const [blocked] = await db().query('SELECT pro_id, date, start, end FROM expert_blocks WHERE date >= ?', [from]); // kept free by the care team
+  const busy = [...taken, ...blocked];
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
     // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").

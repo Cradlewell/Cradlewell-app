@@ -34,8 +34,10 @@ export function coverNeeds(shifts, leaves, today) {
     const leave = onLeave(leaves, s.nurseId, s.date);
     if (!leave) continue;
     const key = `${s.bookingId}|${s.nurseId}`;
-    if (!groups.has(key)) groups.set(key, { bookingId: s.bookingId, customerId: s.customerId, nurseId: s.nurseId, reason: leave.reason, kind: leave.kind ?? 'leave', shifts: [] });
-    groups.get(key).shifts.push(s);
+    if (!groups.has(key)) groups.set(key, { bookingId: s.bookingId, customerId: s.customerId, nurseId: s.nurseId, reason: leave.reason, kind: leave.kind ?? 'leave', leaveIds: [], shifts: [] });
+    const g = groups.get(key);
+    g.shifts.push(s);
+    if (leave.id != null && !g.leaveIds.includes(leave.id)) g.leaveIds.push(leave.id); // the absences / leave behind it (the dashboard can cancel them)
   }
   return [...groups.values()]
     .map((g) => ({ ...g, dates: g.shifts.map((s) => s.date).sort() }))
@@ -126,6 +128,38 @@ export function assignCover(db, { bookingIds, dates, fromNurseId, toNurseId, rea
     body, date: now.date, time: now.time, link: bookingIds?.length ? `/care/plan/${bookingIds[0]}` : "/bookings", read: false };
   next.notifications = [notification, ...(db.notifications ?? [])];
   return { db: next, dates: movedDates, shifts: moved, notification };
+}
+
+// No nurse can cover: the missed days come off the booking and the same number of days are added after the plan ends,
+// with the family's own nurse (newDates: chosen by the caller, after checking she is free). The plan keeps its length.
+export function moveToExtraDays(db, { bookingId, nurseId, dates, newDates }, now) {
+  const b = db.bookings.find((x) => x.id === bookingId);
+  const moved = db.nurseShifts.filter((s) => s.bookingId === bookingId && s.nurseId === nurseId && dates.includes(s.date));
+  if (!b || !moved.length) return { db, error: 'These days are no longer booked with this nurse.' };
+  if (newDates.length !== moved.length) return { db, error: 'Choose one new day for each missed day.' };
+  const gone = new Set(moved.map((s) => s.date));
+  const tpl = moved[0];
+  const visit = db.sessions.find((s) => s.bookingId === bookingId && s.mode === 'home' && gone.has(s.date));
+  const allDates = [...(b.dates ?? []).filter((d) => !gone.has(d)), ...newDates].sort();
+  const n = db.counter + 1;
+  const sessions = [
+    ...db.sessions.filter((s) => !(s.bookingId === bookingId && s.mode === 'home' && gone.has(s.date))),
+    ...newDates.map((date, i) => ({ ...(visit ?? { bookingId, customerId: tpl.customerId, serviceId: 'newborn-nursing', title: 'Newborn Nursing', mode: 'home' }),
+      id: `CW-S-${n}-x${i + 1}`, date, start: tpl.start, end: tpl.end, proId: nurseId, status: 'confirmed', coverFor: undefined, extraFor: [...gone][i] })),
+  ];
+  const nurseShifts = [
+    ...db.nurseShifts.filter((s) => !(s.bookingId === bookingId && s.nurseId === nurseId && gone.has(s.date))),
+    ...newDates.map((date) => ({ nurseId, date, start: tpl.start, end: tpl.end, shiftType: tpl.shiftType, customerId: tpl.customerId, bookingId })),
+  ];
+  const nurse = getPerson(nurseId);
+  const missed = [...gone].sort();
+  const notification = { id: `N-${n}-extra`, type: 'nurse_changed', title: 'Extra care day added',
+    body: `${nurse?.name ?? 'Your nurse'} cannot come on ${fmtDateRuns(missed)}. You get ${newDates.length === 1 ? 'an extra day' : `${newDates.length} extra days`} instead: ${fmtDateRuns(newDates)}.`,
+    date: now.date, time: now.time, link: `/care/plan/${b.extendsBookingId ?? b.id}`, read: false,
+    mustAck: true }; // the app shows it in a pop-up the family must tap OK on before using the app
+  return { db: { ...db, counter: n, sessions, nurseShifts,
+    bookings: db.bookings.map((x) => (x.id === bookingId ? { ...x, dates: allDates, start: allDates[0], end: allDates.at(-1) } : x)),
+    notifications: [notification, ...(db.notifications ?? [])] }, missed, dates: newDates, notification };
 }
 
 const first = (name) => String(name ?? '').split(' ')[0];

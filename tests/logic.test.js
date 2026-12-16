@@ -532,6 +532,13 @@ describe('notifications', () => {
     expect(currentNotifications(read, NOW).map((n) => n.id)).toEqual(['b']);
     expect(currentNotifications(readNotifications(list, null, NOW), NOW)).toEqual([]);
   });
+  it('one the family must tap OK on stays until they do, however old', () => {
+    const old = [...list, { id: 'd', date: '2026-11-20', time: '10:00', read: false, mustAck: true }];
+    expect(currentNotifications(old, NOW).map((n) => n.id)).toEqual(['a', 'b', 'd']);
+    const tapped = readNotifications(old, ['d'], NOW);
+    expect(tapped.find((n) => n.id === 'd').read).toBe(true);
+    expect(currentNotifications(tapped, NOW).map((n) => n.id)).toEqual(['a', 'b']);
+  });
 });
 
 describe('pregnancy combination packages', () => {
@@ -1139,5 +1146,41 @@ describe('A pack of sessions with an expert on Cal.com', () => {
     expect(second.error).toBe(undefined);
     expect(second.session.seq).toBe(2);
     expect(sessionsToSchedule(second.db, { date: '2026-12-29', time: '09:00' }).length).toBe(0); // all booked
+  });
+});
+
+describe('free on the first day, away on some later days: book with a backup nurse on those days', () => {
+  const nursing = { packageId: 'trial-3', start: '2026-12-21', end: '2026-12-23', shiftType: 'day', shiftId: 'd-0900', addressId: 'A-1' };
+  // Every nurse on leave on the 22nd: no one is free on all three days.
+  const allAway = () => { const db = buildSeed(); return { ...db, nurseLeaves: [...db.nurseLeaves, ...nurses.map((n) => ({ nurseId: n.id, from: '2026-12-22', to: '2026-12-22', reason: 'Leave' }))] }; };
+  it('lists nurses free except their leave days, and books one', () => {
+    const db = allAway();
+    const found = search(db, '2026-12-21', '2026-12-23');
+    expect(found.available.length).toBe(0);
+    expect(found.partial.length > 0).toBe(true);
+    const x = found.partial.find((p) => p.nurse.id === 'CW-N-001');
+    expect(x.backupDates.join()).toBe('2026-12-22');
+    const req = nursingRequest(db, nursing);
+    const res = reserveNurse(db, 'CW-N-001', req, T0);
+    expect(res.error).toBeUndefined();
+    const out = confirmNursingBooking(res.db, { nursing, nurseId: 'CW-N-001', reservationId: res.reservation.id }, { now: NOW, nowMs: T0 + 1000, method: 'UPI' });
+    expect(out.error).toBeUndefined();
+    // Her leave day is booked to her, so the dashboard shows it as needing a backup nurse.
+    const mine = out.db.nurseShifts.filter((s) => s.nurseId === 'CW-N-001' && s.date >= '2026-12-21' && s.date <= '2026-12-23');
+    expect(mine.map((s) => s.date).join()).toBe('2026-12-21,2026-12-22,2026-12-23');
+  });
+  it('is offered even while another nurse is free on every day', () => {
+    const base = allAway();
+    const db = { ...base, nurseLeaves: base.nurseLeaves.filter((l) => !(l.nurseId === 'CW-N-002' && l.from === '2026-12-22')) };
+    expect(search(db, '2026-12-21', '2026-12-23').available.some((a) => a.nurse.id === 'CW-N-002')).toBe(true);
+    expect(reserveNurse(db, 'CW-N-001', nursingRequest(db, nursing), T0).error).toBeUndefined();
+  });
+  it('not free on the first day: only when she is free next, no booking', () => {
+    const base = buildSeed();
+    const db = { ...base, nurseLeaves: [...base.nurseLeaves, { nurseId: 'CW-N-001', from: '2026-12-21', to: '2026-12-21', reason: 'Leave' }] };
+    const found = search(db, '2026-12-21', '2026-12-23');
+    expect(found.partial.some((p) => p.nurse.id === 'CW-N-001')).toBe(false);
+    expect(found.unavailable.find((p) => p.nurse.id === 'CW-N-001').next.start > '2026-12-21').toBe(true);
+    expect(reserveNurse(db, 'CW-N-001', nursingRequest(db, nursing), T0).error).toContain('no longer available');
   });
 });
