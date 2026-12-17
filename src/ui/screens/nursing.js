@@ -56,6 +56,12 @@ export function NursingPackages() {
   </div>`;
 }
 
+// Shown once under the Nurse Only packages: what the nurse does and does not do.
+const NURSE_INCLUDED = ['Newborn bathing and hygiene', 'Feeding and burping support', 'Diaper and clothing changes', "Mother's postpartum recovery support",
+  "Baby's wellness monitoring", 'Guidance for parents', 'Device-assisted massage for mothers, where appropriate'];
+const NURSE_NOT_INCLUDED = ['Household cleaning and chores', 'Cooking for the family', 'Care of other children or family members', 'Manual massage for mothers',
+  'Medical diagnosis and prescriptions'];
+
 // Day / Night buttons and that shift's nurse packages. Used on the Book a Nurse screen and in Book Care.
 // from: where Back on the dates screen returns to.
 export function NursePackageList({ withExpert, from = '/book/nursing' }) {
@@ -88,15 +94,23 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
   };
   return html`
     <div class="seg shift-seg" role="tablist" aria-label="Shift">
-      ${[['day', 'Day', 'sun'], ['night', 'Night', 'moon']].map(([id, label, icon]) => html`<button role="tab" aria-selected=${shift === id} class=${shift === id ? 'active' : ''} onClick=${() => setShift(id)}>
+      ${[['day', 'Day · 8 hrs', 'sun'], ['night', 'Night · 9 hrs', 'moon']].map(([id, label, icon]) => html`<button role="tab" aria-selected=${shift === id} class=${shift === id ? 'active' : ''} onClick=${() => setShift(id)}>
         <${Icon} name=${icon} size=${17} /> ${label}</button>`)}
     </div>
     ${list.length === 0 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>No packages here yet. Please check the other option.</span></div>`}
-    ${list.map((p) => html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
-      <span class="row between pkg-head"><span class="strong" style="font-size:17px">${p.withExpert ? p.name.replace(/\s*\+\s*Expert$/, '') : p.name}</span>
+    ${list.map((p) => !p.withExpert ? html`<button class=${`card selectable stack pkg-solo ${p.badge ? 'has-badge' : ''} ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
+      ${p.badge && html`<span class="chip pkg-badge pkg-corner"><${Icon} name="thumbs-up" size=${13} /> ${p.badge}</span>`}
+      <span class="row between pkg-head">
+        <span class="strong" style="font-size:17px">${p.name}</span>
+        <span class="pkg-total"><span class="pkg-per-day"><${OfferPrice} target=${nursingTarget(p)} scope=${{ packageId: p.id }} price=${packagePrice(p, shift)} per=${p.serviceDays} shift=${shift} stack /></span>
+          <span class="small muted"> / ${shift === 'night' ? 'night' : 'day'}</span></span></span>
+      ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the ${swapWhat(p)} for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
+      ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
+    </button>` : html`<button class=${`card selectable stack ${current === p.id ? 'selected' : ''}`} onClick=${() => pick(p)}>
+      <span class="row between pkg-head"><span class="strong" style="font-size:17px">${p.name.replace(/\s*\+\s*Expert$/, '')}</span>
         ${p.badge && html`<span class="chip pkg-badge"><${Icon} name="thumbs-up" size=${13} /> ${p.badge}</span>`}</span>
       <div class="pkg-price">
-        <span class="small muted">${p.withExpert ? '' : 'Trained newborn nurse at home'}</span>
+        <span></span>
         <span class="pkg-total"><span class="pkg-per-day"><${OfferPrice} target=${nursingTarget(p)} scope=${{ packageId: p.id }} price=${packagePrice(p, shift)} per=${p.serviceDays} shift=${shift} stack /></span><span class="small muted"> / ${shift === 'night' ? 'night' : 'day'}</span></span>
       </div>
       <div class="divider"></div>
@@ -107,6 +121,13 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
       ${p.yogaSwap?.length > 0 && html`<span class="tiny muted swap-hint"><${Icon} name="repeat" size=${13} /> Swap the ${swapWhat(p)} for ${p.yogaSwap.map((o) => o.label).join(', or ')}</span>`}
       ${p.demoOnly && html`<span class="demo-tag">Demo only · disabled in production until approved</span>`}
     </button>`)}
+    ${!withExpert && list.length > 0 && html`<section class="card nurse-scope" aria-label="What the nurse does">
+      <h3>What's included</h3>
+      <ul>${NURSE_INCLUDED.map((x) => html`<li><span class="ns-yes"><${Icon} name="circle-check" size=${18} /></span>${x}</li>`)}</ul>
+      <div class="divider"></div>
+      <h3>What's not included</h3>
+      <ul>${NURSE_NOT_INCLUDED.map((x) => html`<li><span class="ns-no"><${Icon} name="circle-minus" size=${18} /></span>${x}</li>`)}</ul>
+    </section>`}
   `;
 }
 

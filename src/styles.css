@@ -958,6 +958,23 @@ button.visit { cursor: pointer; }
 .pkg-total .strong { font-size: 18px; }
 
 .pkg-head { gap: 8px; }
+/* Nurse-only card: price and "/ day · 8 hrs" on the same line as the package name; with an offer the unit sits beside the new price. */
+.pkg-head .pkg-total { align-items: center; gap: 4px; }
+.card.pkg-solo { padding: 0; overflow: hidden; gap: 0; }
+.card.pkg-solo > .pkg-head { padding: 20px 18px; }
+.card.pkg-solo { position: relative; }
+.card.pkg-solo > :not(.pkg-head, .pkg-corner) { margin: 0 18px 14px; }
+/* "Most recommended": a tab in the card's top-right corner. */
+.pkg-corner { position: absolute; top: 0; right: 0; border-radius: 0 0 0 12px; padding: 5px 12px; }
+.card.pkg-solo.has-badge > .pkg-head { padding-top: 36px; }
+/* Nurse Only: what is and is not included, once below the packages. */
+.nurse-scope h3 { margin: 0 0 10px; font-size: 16px; }
+.nurse-scope ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.nurse-scope li { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; line-height: 1.4; color: var(--text, #292D40); }
+.nurse-scope li span { flex: none; display: inline-flex; margin-top: 1px; }
+.nurse-scope .ns-yes { color: #1F9D55; }
+.nurse-scope .ns-no { color: #9AA1B0; }
+.nurse-scope .divider { margin: 16px 0; }
 .pkg-badge { background: var(--primary); color: #fff; font-weight: 600; font-size: 12px; gap: 4px; padding: 4px 10px; white-space: nowrap; }
 /* Pregnancy package: choose sessions per service */
 .preg-rows { display: flex; flex-direction: column; gap: 12px; }
