@@ -537,6 +537,26 @@ await step('two nurses added at the same moment (audit 11)', async () => {
   for (const m of made) if (m.data.id) await call(`/api/admin/pros/${m.data.id}`, { method: 'DELETE', cookie: ADMIN_COOKIE });
 });
 
+await step('chat ticks: sent, delivered, seen', async () => {
+  const F = await newFamily('Tick Family');
+  const N = await nurseSignIn('CW-N-003');
+  await addShifts(F, `TK-${tag}`, 'CW-N-003', [{ date: '2026-12-05', start: '09:00', end: '17:00' }]);
+  const q = { customer: F.customerId, nurse: 'CW-N-003' };
+  const send = (text) => call('/api/app/chat', { method: 'POST', token: F.token, body: { ...q, text } });
+  const status = async (id) => (await call(`/api/app/chat?${new URLSearchParams({ ...q, after: 0 })}`, { token: F.token })).data.messages.find((m) => m.id === id)?.status;
+  // A nurse who has not called in for 2 minutes is offline (her sign-in above does not count as being online).
+  const one = (await send('hello while offline')).data.message;
+  const s1 = await status(one.id);
+  await call('/api/app/nurse/chats', { token: N.token }); // her app calls in: she is online
+  const s2 = await status(one.id);
+  const two = (await send('hello while online')).data.message;
+  await call(`/api/app/nurse/chat?customer=${F.customerId}`, { token: N.token }); // she opens the chat
+  const s3 = [await status(one.id), await status(two.id)];
+  check('50 Chat ticks: one tick while the nurse is offline, two when her app is online, green when she opened the chat',
+    one.status === 'sent' && s1 === 'sent' && s2 === 'delivered' && two.status === 'delivered' && s3.every((x) => x === 'read'),
+    `${one.status} ${s1} ${s2} ${two.status} ${s3}`);
+});
+
 await step('chat: files, edit, delete and pin (family side)', async () => {
   const F = await newFamily('Lima Family');
   const G = await newFamily('Mike Family');

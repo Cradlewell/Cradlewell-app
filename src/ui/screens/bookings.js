@@ -279,12 +279,10 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
       ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
-        <div class="slots">
-          ${slots.map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`} disabled=${!x.available}
-            aria-label=${`${fmtTime(x.time)}${x.reason ? `, unavailable: ${x.reason}` : ''}`} title=${x.reason || ''}
+        ${slots.some((x) => x.available) ? html`<div class="slots">
+          ${slots.filter((x) => x.available).map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`}
             onClick=${() => { setTime(x.time); setError(null); }}>${fmtTime(x.time)}</button>`)}
-        </div>
-        ${slots.some((x) => x.reason === 'You have another session') && html`<p class="tiny muted">Times that clash with your other sessions are greyed out.</p>`}`}
+        </div>` : html`<p class="muted small">No free times on this day. Please choose another date.</p>`}`}
       ${!date && html`<p class="muted small">Pick a date to see ${pro.name.split(' ')[0]}'s free times.</p>`}
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
       <div class="sticky-cta">
@@ -339,11 +337,10 @@ export function Reschedule({ id }) {
           ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
           ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
           ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
-            <div class="slots">
-              ${slots.map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`} disabled=${!x.available}
-                aria-label=${`${fmtTime(x.time)}${x.reason ? `, unavailable: ${x.reason}` : ''}`} title=${x.reason || ''}
+            ${slots.some((x) => x.available) ? html`<div class="slots">
+              ${slots.filter((x) => x.available).map((x) => html`<button class=${`slot ${time === x.time ? 'selected' : ''}`}
                 onClick=${() => { setTime(x.time); setError(null); }}>${fmtTime(x.time)}</button>`)}
-            </div>`}
+            </div>` : html`<p class="muted small">No free times on this day. Please choose another date.</p>`}`}
           ${!date && html`<p class="muted small">Pick a date to see ${pro.name.split(' ')[0]}'s free times.</p>`}
           ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
           <div class="sticky-cta">

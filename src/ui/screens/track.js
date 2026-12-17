@@ -1,20 +1,24 @@
 // Track your nurse, like a delivery app: from 1 hour before a home nursing visit until the nurse checks in at the home (rules:
-// src/lib/tracking.js), an OpenStreetMap map (free, no Google) with the family's home, the nurse's live phone GPS position
+// src/lib/tracking.js), a Google map (one map reused while the app is open; OpenStreetMap without a key) with the family's home, the nurse's live phone GPS position
 // (an arrow sliding the way she moves), the road route still to go (from OSRM: faded when she takes another road, then
 // recalculated), about how long she needs, and the steps On the way > Arriving > Reached > Checked in.
 // Opened from Home > Nurse visits and from Visit Details ("Track nurse"). Needs the server (her position is there).
 import { html, useState, useEffect, useRef, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
-import { TopBar, Empty, openMap } from '../components.js';
+import { TopBar, Empty, openTrackMap } from '../components.js';
 import { getPerson } from '../../lib/catalog.js';
 import { trackNurse } from '../../lib/sync.js';
 import { trackOpen, TRACK_BEFORE_MIN } from '../../lib/tracking.js';
 import { fmtTime, fromMin, toMin } from '../../lib/dates.js';
 
 const NURSE_COLOR = '#5965C9';
+const ROUTE_COLOR = '#1F7AEC'; // the road still to go, bright blue
 const OFF_ROUTE_COLOR = '#D9822B'; // she took another road
 const OLD_ROUTE_COLOR = '#9AA2C4';
-const HOME_COLOR = '#292D40';
+const HOME_COLOR = '#1F7AEC';
+
+// The care address of the visit, short ("Flat 4B, Rose Apartments, BTM Layout"), for the home tag on the map.
+export const homePlace = (db, s) => { const a = db.bookings?.find((b) => b.id === s.bookingId)?.address; return a ? [a.line1, a.area].filter(Boolean).join(', ') : ''; };
 
 // Can the family track the nurse for this visit now? (Server connected: its visit PINs are there.)
 export function canTrack(db, s, now) {
@@ -42,39 +46,54 @@ export function useTrip(s, on = true) {
   return { info, err };
 }
 
-// The live map (OpenStreetMap, calm colours): home, the nurse with her name (orange when she is off the route), the
-// route (solid, or faded while a new one is found), and a "Live" tag. The view follows her: it fits both pins and the road
-// still to go (closer as she gets near), until the family moves or zooms the map themselves.
-export function TripMap({ info, name, onError }) {
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// The bubble above the crawling baby (her position): "8 mins away", "Arriving", "Reached"...
+export function etaText(info, name) {
+  const t = info?.trip ?? {};
+  const mins = t.sec != null ? Math.max(1, Math.round(t.sec / 60)) : null;
+  if (t.status === 'reached') return 'Reached';
+  if (t.offRoute) return 'Finding a new route';
+  if (t.status === 'arriving') return mins && mins > 1 ? `${mins} mins away` : 'Arriving now';
+  return mins ? `${mins} min${mins === 1 ? '' : 's'} away` : esc(name);
+}
+
+// The live map (Google, one map reused while the app is open: see openTrackMap), like a ride app: the family's home with a dark "Your home | address" tag,
+// the nurse as a crawling baby with a blue "8 mins away" bubble (orange when she is off the route),
+// the road still to go (dark, or faded while a new one is found), a "Live" tag and a re-centre button. The view follows
+// her: it fits both pins and the road still to go, until the family moves or zooms the map (the button follows again).
+export function TripMap({ info, name, place, onError }) {
   const box = useRef(null);
   const map = useRef(null);
   const fitted = useRef('');
   const [ready, setReady] = useState(false);
+  const [refused, setRefused] = useState(false); // Google refused the key: open again on OpenStreetMap
   const where = info?.live ?? info?.home;
   useEffect(() => {
     if (!where || !box.current) return undefined;
     let alive = true;
-    openMap(box.current, where, () => {}, () => {}, { google: false }).then((m) => {
+    openTrackMap(box.current, where, () => alive && setRefused(true)).then((m) => {
       if (!alive) return m.remove();
       map.current = m; fitted.current = ''; setReady(true);
     }).catch(() => alive && onError?.('The map could not load. Check the internet connection.'));
     return () => { alive = false; map.current?.remove(); map.current = null; setReady(false); };
-  }, [!!where]);
+  }, [!!where, refused]);
   useEffect(() => {
     const m = map.current;
     if (!m || !info?.open) return;
     const off = !!info.trip?.offRoute;
-    m.pin('home', info.home, { kind: 'home', color: HOME_COLOR, label: 'Your home' });
-    m.line('route', info.trip?.line, off ? { color: OLD_ROUTE_COLOR, dashed: true } : { color: NURSE_COLOR });
-    m.pin('nurse', info.live, { kind: 'nurse', color: off ? OFF_ROUTE_COLOR : NURSE_COLOR, label: name });
+    m.pin('home', info.home, { kind: 'home', color: HOME_COLOR, label: `<b>Your home</b>${place ? `<span>${esc(place)}</span>` : ''}` });
+    m.line('route', info.trip?.line, off ? { color: OLD_ROUTE_COLOR, dashed: true } : { color: ROUTE_COLOR });
+    m.pin('nurse', info.live, { kind: 'nurse', color: off ? OFF_ROUTE_COLOR : NURSE_COLOR, label: etaText(info, name) });
     const shown = [info.home, info.live].filter(Boolean);
     const key = `${!!info.home}${!!info.live}`;
     if (shown.length && (fitted.current !== key || !m.touched())) { m.fit([...shown, ...(info.trip?.line ?? [])]); fitted.current = key; }
   }, [info, ready]);
   if (!where) return null;
   const live = info.live && info.live.agoSec <= 180;
+  const recenter = () => { const m = map.current; if (!m) return; m.follow(); m.fit([info.home, info.live, ...(info.trip?.line ?? [])].filter(Boolean)); };
   return html`<div class="track-map"><div ref=${box} class="track-canvas"></div>
-    ${info.live && html`<span class=${`map-live${live ? '' : ' stale'}`}><span class="map-live-dot"></span>${live ? 'Live' : 'Last seen'}</span>`}</div>`;
+    ${info.live && html`<span class=${`map-live${live ? '' : ' stale'}`}><span class="map-live-dot"></span>${live ? 'Live' : 'Last seen'}</span>`}
+    ${ready && html`<button class="map-recenter" aria-label="Show the nurse and your home" onClick=${recenter}><${Icon} name="locate-fixed" size=${20} /></button>`}</div>`;
 }
 
 export function TrackNurse({ id }) {
@@ -143,7 +162,7 @@ export function TrackNurse({ id }) {
         <span class="small muted">You can see where ${name} is from ${opensAt}, 1 hour before the shift starts, until she checks in at your home.</span>
       </section>`}
       ${info?.open && html`<section class="stack-sm">
-        <${TripMap} info=${info} name=${name} onError=${setMapErr} />
+        <${TripMap} info=${info} name=${name} place=${homePlace(db, s)} onError=${setMapErr} />
         <div class="card stack-sm" aria-live="polite">
           <div class="row" style="gap:12px;align-items:flex-start">
             <span class="loc-ic"><${Icon} name="navigation" size=${22} /></span>
@@ -152,6 +171,7 @@ export function TrackNurse({ id }) {
           ${steps}
           <div class="row tiny muted" style="gap:16px">
             <span class="row" style="gap:6px"><span class="track-key" style=${`background:${NURSE_COLOR}`}></span>${name}</span>
+            ${info.trip?.line && html`<span class="row" style="gap:6px"><span class="track-key line" style=${`background:${ROUTE_COLOR}`}></span>Her route</span>`}
             ${info.home && html`<span class="row" style="gap:6px"><span class="track-key" style=${`background:${HOME_COLOR}`}></span>Your home</span>`}
           </div>
           ${!info.home && html`<span class="tiny muted">Your care address has no map position, so the distance is not shown. Next time, add the address with "Use my current location".</span>`}

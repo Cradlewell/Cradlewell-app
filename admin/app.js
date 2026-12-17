@@ -3,6 +3,8 @@ import { h, html, render, useState, useEffect, useRef } from '../vendor/preact-h
 import ICONS from './icons.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtDateRuns, addDays, dow, realNowIST, toMin } from '../src/lib/dates.js';
 import { INVOICE_LOGO } from '../src/lib/invoice-logo.js';
+import { xlsxBlob } from './xlsx.js';
+import { NURSE_TOPICS } from '../src/lib/feedback.js';
 
 // ---------- small helpers ----------
 const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
@@ -86,11 +88,10 @@ function Loading({ state }) {
 // ---------- router ----------
 const PAGES = [
   ['/', 'Overview', 'layout-dashboard'],
-  ['/reports', 'Reports', 'chart-column'],
-  ['/families', 'Families', 'house'],
+  ['/families', 'Unpaid customers', 'house'],
+  ['/paid-customers', 'Paid customers', 'wallet'],
   ['/nurse-list', 'Nurses', 'users'],
   ['/expert-list', 'Experts', 'graduation-cap'],
-  ['/paid-customers', 'Paid customers', 'wallet'],
   ['/nurses', 'Nurse availability', 'calendar-days'],
   ['/nurse-requests', 'Nurse requests', 'clipboard-list'],
   ['/missed-pins', 'Missed PINs', 'key-round'],
@@ -98,6 +99,8 @@ const PAGES = [
   ['/services', 'Services & packages', 'stethoscope'],
   ['/payments', 'Payments & invoices', 'indian-rupee'],
   ['/attendance', 'Attendance', 'calendar-check'],
+  ['/travel', 'Travel allowance', 'bus'],
+  ['/reports', 'Reports', 'chart-column'],
 ];
 // The nurse app's admin pages (nurse server), under 'Nurse app' in the sidebar: #/nurse-app/<tab>.
 const NURSE_PAGES = [
@@ -137,18 +140,25 @@ function App() {
   const missed = useData(auth ? '/admin/missed-pins' : null);
   const reqs = useData(auth ? '/admin/nurse-requests/count' : null);
   const reqCount = reqs.data ? reqs.data.create + reqs.data.leave + reqs.data.edit : 0;
-  // Leave and profile edits come in on the nurse server, which does not bump this server's version: check every 30 s.
-  useEffect(() => { if (!auth) return; const id = setInterval(() => reqs.reload(), 30000); return () => clearInterval(id); }, [auth]);
+  const rated = useData(auth ? '/admin/ratings' : null);
+  const travelWaiting = useData(auth ? '/admin/travel/count' : null);
+  // Today's ratings under 4 stars the admin has not opened yet on the Nurse availability board (remembered in this browser).
+  const [seen, setSeen] = useState(seenRatings);
+  useEffect(() => { const f = () => setSeen(seenRatings()); addEventListener('cw-rating-seen', f); return () => removeEventListener('cw-rating-seen', f); }, []);
+  const lowToday = (rated.data ?? []).filter((r) => r.start && r.stars < LOW_STARS && r.ratedOn === (serverToday ?? realNowIST().date) && !seen.has(rateKey(r))).length; // r.start: the visit is still on the board to click
+  // Leave and profile edits come in on the nurse server, and ratings from families' phones; neither bumps this server's
+  // version: check every 30 s.
+  useEffect(() => { if (!auth) return; const id = setInterval(() => { reqs.reload(); rated.reload(); travelWaiting.reload(); }, 30000); return () => clearInterval(id); }, [auth]);
   serverToday = useData(auth ? '/admin/me' : null).data?.now?.date; // pages re-render with App, so they see a new date
   if (auth === null) return null;
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const nurseTab = path.startsWith('/nurse-app') ? (NURSE_PAGES.find(([t]) => path === '/nurse-app/' + t) ?? NURSE_PAGES[0])[0] : null;
   const page = nurseTab ? ['/nurse-app', 'Nurse app · ' + NURSE_PAGES.find(([t]) => t === nurseTab)[1]] : PAGES.find(([p]) => p === ({ '/expert-bookings': '/experts', '/bookings': '/payments', '/packages': '/services', '/offers': '/services', '/team': '/nurse-list' }[path] ?? path)) ?? PAGES[0];
-  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/nurse-app': NurseApp }[page[0]];
+  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
-      ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/nurse-requests' && reqCount > 0 && html`<span class="count" aria-label=${`${reqCount} nurse requests waiting`}>${reqCount}</span>`}${p === '/missed-pins' && missed.data?.list?.length > 0 && html`<span class="count" aria-label=${`${missed.data.list.length} visits with missed PINs`}>${missed.data.list.length}</span>`}</a>`)}
+      ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/nurse-requests' && reqCount > 0 && html`<span class="count" aria-label=${`${reqCount} nurse requests waiting`}>${reqCount}</span>`}${p === '/nurses' && lowToday > 0 && html`<span class="count" aria-label=${`${lowToday} new rating${lowToday === 1 ? '' : 's'} under 4 stars today`}>${lowToday}</span>`}${p === '/travel' && travelWaiting.data?.waiting > 0 && html`<span class="count" aria-label=${`${travelWaiting.data.waiting} travel bills or requests waiting for approval`}>${travelWaiting.data.waiting}</span>`}${p === '/missed-pins' && missed.data?.list?.length > 0 && html`<span class="count" aria-label=${`${missed.data.list.length} visits with missed PINs`}>${missed.data.list.length}</span>`}</a>`)}
       <div class="side-foot">
         <button class="nav" style="border:0;background:none;width:100%" onClick=${() => api('/admin/logout', { method: 'POST' }).finally(() => setAuth(false))}><${Icon} name="log-out" />Sign out</button>
       </div>
@@ -222,7 +232,7 @@ function Overview() {
         </select><${Icon} name="chevron-down" size=${14} /></span></label>
     </div>
     <div class="ov-kpis">
-      <${OvKpi} icon="users" label="Registered families" value=${k.families} sub=${`${k.familiesPaid} paid · ${k.families - k.familiesPaid} not yet paid`} />
+      <${OvKpi} icon="users" label="Registered families" split=${[['Paid', k.familiesPaid, 'paid', '#/paid-customers'], ['Unpaid', k.families - k.familiesPaid, 'unpaid', '#/families']]} />
       <${OvKpi} icon="calendar-check" label=${`Nurse visits ${when}`} value=${r ? r.care.visits : '…'} />
       <${OvKpi} icon="stethoscope" label=${`Expert sessions ${when}`} value=${r ? r.care.sessions.total : '…'} />
       <${OvKpi} icon="indian-rupee" label=${`Collected ${when}`} value=${r ? rupees(r.financials.collected) : '…'} />
@@ -235,10 +245,13 @@ function Overview() {
 `;
 }
 
-function OvKpi({ icon, label, value, sub }) {
+// split: [label, number, colour] boxes shown instead of one number (e.g. Paid / Unpaid families).
+function OvKpi({ icon, label, value, sub, split }) {
   return html`<div class="card ov-kpi">
     <div class="ov-kpi-h"><span class="ov-ic"><${Icon} name=${icon} size=${18} /></span><span class="ov-label">${label}</span></div>
-    <div class="ov-value num">${value}</div>
+    ${split ? html`<div class="ov-split">${split.map(([l, n, c, href]) => href ? html`<a class=${`ov-box ${c}`} href=${href}><span>${l}</span><b class="num">${n}</b></a>`
+      : html`<div class=${`ov-box ${c}`}><span>${l}</span><b class="num">${n}</b></div>`)}</div>`
+    : html`<div class="ov-value num">${value}</div>`}
     ${sub && html`<div class="small muted">${sub}</div>`}
   </div>`;
 }
@@ -286,18 +299,18 @@ function PackageSales({ p, when }) {
   </section>`;
 }
 
-// Packages sold this month, one line per package.
-function PackageCard({ title, when, p, color }) {
-  const max = Math.max(...p.rows.map((r) => r.count), 1);
+// Packages sold in the period, one line per package: how many and for how much.
+function PackageCard({ title, when, p }) {
   return html`<section class="card">
     <div class="card-h"><h2>${title}</h2><span class="muted small" style="margin-left:auto">${when}</span></div>
     <div class="pkg-top">
-      <div><div class="small muted">Sold</div><div class="big">${p.count} <span class="small muted">${rupees(p.amount)}</span></div></div>
+      <div><div class="small muted">Sold</div><div class="big">${p.count}</div></div>
+      <div class="r"><div class="small muted">Total value</div><div class="big">${rupees(p.amount)}</div></div>
     </div>
     <div class="pkg-rows">${p.rows.map((r) => html`<div class="pkg-row">
       <span class="small">${r.label}</span>
-      <div class="bar"><div style=${`width:${r.count / max * 100}%;background:${color}`}></div></div>
       <span class="small num strong">${r.count}</span>
+      <span class="small num muted">${rupees(r.amount ?? 0)}</span>
     </div>`)}</div>
   </section>`;
 }
@@ -625,6 +638,9 @@ function NurseBoard() {
   const h = (picked ?? today) ? half(picked ?? today) : null;
   const state = useData(h ? `/admin/board?from=${h.from}&days=${h.days}` : null);
   const [cell, setCell] = useState(null);
+  const [rated, setRated] = useState(null); // { nurse, r }: a visit's rating, open in the pop-up
+  const ratings = useData('/admin/ratings').data ?? [];
+  const ratingOf = (n, date, c) => c.bookingId && ratings.find((r) => r.nurseId === n.id && r.bookingId === c.bookingId && r.date === date);
   const d = state.data;
   return html`
     <div class="toolbar">
@@ -633,7 +649,7 @@ function NurseBoard() {
       <button class="icon-btn" aria-label="Next half month" disabled=${!h} onClick=${() => setFrom(addDays(h.to, 1))}><${Icon} name="chevron-right" size=${16} /></button>
       ${h && html`<span class="strong">${fmtDate(h.from, 'short')} – ${fmtDate(h.to, 'short')} ${h.to.slice(0, 4)}</span>`}
       <div class="board-legend" style="margin-left:auto">
-        <span><i style="background:var(--b-booked)"></i>Booked</span>
+        <span><i style="background:var(--b-booked)"></i>Booked</span><span><i style="background:var(--b-done)"></i>Completed</span><span><i style="background:var(--b-past)"></i>Not assigned (past)</span>
         <span><i style="background:var(--b-cover)"></i>Backup</span><span><i style="background:var(--bad)"></i>Needs cover</span>
         <span><i style="background:var(--b-leave)"></i>Leave</span><span><i style="background:var(--b-absent)"></i>Absent</span>
       </div>
@@ -643,15 +659,22 @@ function NurseBoard() {
         <thead><tr><th class="who">Nurse</th>${d.dates.map((x) => html`<th class=${`d ${x === d.now.date ? 'today' : ''}`}><span class="wd">${DAYS[dow(x)]}</span>${fmtDate(x, 'short')}</th>`)}</tr></thead>
         <tbody>${d.rows.map((r) => html`<tr>
           <td class="who"><div class="row"><${Avatar} person=${r.nurse} size=${32} /><div class="strong">${r.nurse.name}</div></div></td>
-          ${r.cells.map((c, i) => html`<td><button class=${`cell ${c.status}`} onClick=${() => setCell({ nurse: r.nurse, date: d.dates[i], c,
+          ${r.cells.map((c, i) => { const got = ratingOf(r.nurse, d.dates[i], c); return got
+            // A visit the family rated: their first name and stars; opens the rating.
+            ? html`<td><button class=${`cell ${c.status} done rated`} onClick=${() => { markRatingSeen(got); setRated({ nurse: r.nurse, r: got }); }}
+                aria-label=${`${r.nurse.name}, ${fmtDate(d.dates[i])}: ${c.customer} rated ${got.stars} out of 5. Show the rating`}>
+                ${c.customer.split(' ')[0]}<span class=${`sub cell-stars ${got.stars < LOW_STARS ? 'low' : ''}`}><${StarIcon} on size=${11} />${got.stars}</span></button></td>`
+            // A day before today with no visit assigned shows purple.
+            : html`<td><button class=${`cell ${c.status}${c.done ? ' done' : ''}${c.status === 'free' && d.dates[i] < d.now.date ? ' past' : ''}`} onClick=${() => setCell({ nurse: r.nurse, date: d.dates[i], c,
             backups: d.rows.flatMap((o) => o.cells[i].coverFor === r.nurse.name ? [{ name: o.nurse.name, ...o.cells[i] }] : []) })}
-            aria-label=${`${r.nurse.name}, ${fmtDate(d.dates[i])}: ${CELL_LABEL[c.status]}${c.customer ? `, ${c.customer}` : ''}`}>
-            ${c.customer ? html`${c.customer.split(' ')[0]}<span class="sub">${c.status === 'needs_cover' ? 'Needs cover' : c.status === 'cover' ? 'Backup' : cap(c.shiftType)}</span>` : CELL_LABEL[c.status]}
-          </button></td>`)}
+            aria-label=${`${r.nurse.name}, ${fmtDate(d.dates[i])}: ${c.done ? 'Completed' : CELL_LABEL[c.status]}${c.customer ? `, ${c.customer}` : ''}`}>
+            ${c.customer ? html`${c.customer.split(' ')[0]}<span class="sub">${c.done ? 'Done' : c.status === 'needs_cover' ? 'Needs cover' : c.status === 'cover' ? 'Backup' : cap(c.shiftType)}</span>` : CELL_LABEL[c.status]}
+          </button></td>`; })}
         </tr>`)}</tbody>
       </table>
     </div>`}
-    ${cell && html`<${DayPanel} cell=${cell} onClose=${() => setCell(null)} />`}`;
+    ${cell && html`<${DayPanel} cell=${cell} onClose=${() => setCell(null)} />`}
+    ${rated && html`<${VisitRatingModal} ...${rated} onClose=${() => setRated(null)} />`}`;
 }
 
 function DayPanel({ cell: { nurse, date, c, backups = [] }, onClose }) {
@@ -736,7 +759,6 @@ function ExpertCalendar() {
   const [picked, setFrom] = useState(null); // first day of the month shown; null: this month
   const [svc, setSvc] = useState('');
   const [sel, setSel] = useState(null); // { id: expert id, i: day index }
-  const [open, setOpen] = useState(null); // { kind: 'session' | 'book', ... }
   const [half, setHalf] = useState(null); // 1: days 1-15, 2: days 16-end; null: the half with today
   const today = useToday();
   const from = picked ?? (today ? `${today.slice(0, 7)}-01` : '');
@@ -753,31 +775,12 @@ function ExpertCalendar() {
   const ci = cur ? (sel?.id === cur.expert.id && idx.includes(sel.i) ? sel.i : idx.includes(d.dates.indexOf(d.now.date)) ? d.dates.indexOf(d.now.date) : idx[0]) : 0;
   const day = cur?.days[ci];
   const date = d?.dates[ci];
-  const close = () => setOpen(null);
   const week = (x) => { setFrom(x && today?.startsWith(x.slice(0, 7)) ? null : x); setSel(null); setHalf(null); };
-  const unblock = async (x) => (await ask(`Open ${fmtTime(x.time)} on ${fmtDate(date, 'short')} for ${cur.expert.name} again? Families can book it.`, 'Open this time'))
-    && act(() => api(`/admin/expert-blocks/${x.blockId}`, { method: 'DELETE' }), 'Time opened again.');
-  const pickSlot = (x) => (x.status === 'booked' ? setOpen({ kind: 'session', id: x.sessionId })
-    : x.status === 'free' ? setOpen({ kind: 'book', expert: cur.expert, date, time: x.time })
-    : x.status === 'blocked' ? unblock(x) : null);
-  const booked = day ? n(day, 'booked') : 0;
-  const leave = () => act(() => api(`/admin/pros/${cur.expert.id}/leave`, { method: 'POST', body: { from: date, to: date, reason: 'Leave', kind: 'leave' } }), `${cur.expert.name} is on leave on ${fmtDate(date, 'short')}.`);
   const unleave = async () => {
     const reason = await askReason(`Remove ${cur.expert.name}'s leave on ${fmtDate(date, 'short')}? If the leave covers more days, all of it is removed.`, 'Remove leave');
     if (reason) act(() => api(`/admin/leaves/${day.leaveId}`, { method: 'DELETE', body: { reason } }), 'Leave removed.');
   };
   const STATE = { free: ['ok', 'Available'], booked: ['bk', 'Booked'], blocked: ['bl', 'Kept free'], past: ['past', 'Past'] };
-  // Number cards for the month shown (and the service chosen).
-  const ti = d ? d.dates.indexOf(d.now.date) : -1;
-  const all = (f) => rows.reduce((t, r) => t + r.days.reduce((u, x, i) => u + f(x, i), 0), 0);
-  const ahead = (i) => d.dates[i] >= d.now.date;
-  const kpi = d && {
-    today: ti < 0 ? null : rows.reduce((t, r) => t + n(r.days[ti], 'booked'), 0),
-    working: ti < 0 ? 0 : rows.filter((r) => r.days[ti].status === 'work').length,
-    booked: all((x) => n(x, 'booked')),
-    open: all((x, i) => (ahead(i) ? n(x, 'free') : 0)),
-    full: all((x, i) => (ahead(i) && x.status === 'work' && !n(x, 'free') ? 1 : 0)),
-  };
   return html`
     <div class="toolbar">
       <div class="month-nav">
@@ -794,12 +797,6 @@ function ExpertCalendar() {
       <select class="input" style="width:auto;min-width:220px;margin-left:auto" aria-label="Service" value=${svc} onChange=${(e) => { setSvc(e.target.value); setSel(null); }}>
         <option value="">All services</option>${(d?.services ?? []).map((s) => html`<option value=${s.id}>${s.name}</option>`)}</select>
     </div>
-    ${d && html`<div class="kpis" style=${`grid-template-columns:repeat(${kpi.today !== null ? 4 : 3},1fr)`}>
-      ${kpi.today !== null && html`<${Kpi} icon="video" label="Today's sessions" value=${kpi.today} sub=${`${kpi.working} of ${rows.length} experts available`} />`}
-      <${Kpi} icon="calendar-check" label=${`${monthName(from.slice(0, 7)).split(' ')[0]} bookings`} value=${kpi.booked} sub="Done and upcoming" />
-      <${Kpi} icon="calendar-plus" label="Free slots" value=${kpi.open} sub="Still open for booking" />
-      <${Kpi} icon="calendar-days" label="Full days" value=${kpi.full} sub=${kpi.full ? 'No slots left' : 'None this month'} />
-    </div>`}
     ${!d ? html`<${Loading} state=${state} />` : html`<div class="card">
       <div class="table-wrap"><table class="xcal">
         <thead><tr><th class="who">Expert</th>${idx.map((i) => d.dates[i]).map((x) => html`<th class=${`${x === d.now.date ? 'today' : ''} ${dow(x) === 0 ? 'sun' : ''}`}><span class="wd">${DAYS[dow(x)].slice(0, 2)}</span><span class="dn">${Number(x.slice(8))}</span></th>`)}</tr></thead>
@@ -816,109 +813,14 @@ function ExpertCalendar() {
         ${rows.length === 0 && html`<tr><td colspan="8" class="empty">No expert offers this service.</td></tr>`}</tbody></table></div>
       ${cur && day && html`<div class="xpanel">
         <div class="xpanel-h"><div><h2>${cur.expert.name} · ${fmtDate(date, 'long')}</h2><div class="muted">${cur.expert.designation}</div></div>
-          ${day.status === 'work' && date >= d.now.date && html`<button class="btn sm" style="margin-left:auto" disabled=${booked > 0} title=${booked ? 'Move or cancel the booked sessions first' : ''} onClick=${leave}><${Icon} name="calendar-x" size=${15} />Add leave</button>`}
           ${day.status === 'leave' && day.leaveId && html`<button class="btn sm danger" style="margin-left:auto" onClick=${unleave}>Remove leave</button>`}</div>
         ${day.status === 'off' ? html`<div class="muted">Weekly off. Change working days in the expert's profile.</div>`
           : day.status === 'leave' ? html`<div class="muted">On leave${day.reason && day.reason !== 'Leave' ? `: ${day.reason}` : ''}. No family can book this day.</div>`
-          : html`<h3 class="xslots-h">Time slots</h3><div class="xslots">${day.slots.map((x) => html`<button class=${`xslot ${STATE[x.status][0]}`} disabled=${x.status === 'past'} onClick=${() => pickSlot(x)}
-              title=${x.status === 'free' ? 'Book for a family, or keep it free' : x.status === 'blocked' ? 'Click to open it again' : ''}>
+          : html`<h3 class="xslots-h">Time slots</h3><div class="xslots">${day.slots.map((x) => html`<div class=${`xslot ${STATE[x.status][0]}`}>
               <span class="xt">${fmtTime(x.time)}</span><span class="xs">${x.status === 'booked' ? x.customer ?? 'Booked' : STATE[x.status][1]}</span>
-              ${x.status === 'booked' && html`<span class="xs muted">${x.title}</span>`}</button>`)}</div>`}
+              ${x.status === 'booked' && html`<span class="xs muted">${x.title}</span>`}</div>`)}</div>`}
       </div>`}
-    </div>`}
-    ${open?.kind === 'session' && html`<${SessionModal} id=${open.id} onClose=${close} />`}
-    ${open?.kind === 'book' && html`<${BookSlotModal} expert=${open.expert} date=${open.date} time=${open.time} onClose=${close} />`}`;
-}
-
-// A booked session: who and what, call buttons, move to another free time, or cancel.
-function SessionModal({ id, onClose }) {
-  const state = useData(`/admin/sessions/${id}`);
-  const s = state.data;
-  const [moving, setMoving] = useState(false);
-  const [date, setDate] = useState('');
-  const [slots, setSlots] = useState(null);
-  const [time, setTime] = useState(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setSlots(null); setTime(null);
-    if (!s || !date) return;
-    api(`/admin/experts/${s.pro.id}/slots?${new URLSearchParams({ date, duration: toMin(s.end) - toMin(s.start), customerId: s.customer.id, skip: s.id })}`).then((r) => setSlots(r.slots), (e) => toast(e.message));
-  }, [date, s?.id]);
-  if (!s) return html`<${Modal} title="Session" onClose=${onClose}><${Loading} state=${state} /><//>`;
-  const over = s.status === 'cancelled' || `${s.date} ${s.end}` <= `${s.now.date} ${s.now.time}`;
-  const can = !over && !s.cal && !s.group;
-  const move = async () => { setBusy(true); const ok = await act(() => api(`/admin/sessions/${s.id}/move`, { method: 'POST', body: { date, time } }), `Moved to ${fmtDate(date, 'short')}, ${fmtTime(time)}. Family told in the app.`); setBusy(false); if (ok) onClose(); };
-  const cancel = async () => (await ask(`Cancel ${s.title} for ${s.customer.name} on ${fmtDate(s.date, 'short')}, ${fmtTime(s.start)}? The family is told in the app.${s.amount > 0 && !s.option?.match(/package/i) ? ' No refund is made automatically: refund it in Payments if needed.' : ''}`, 'Cancel session'))
-    && act(() => api(`/admin/sessions/${s.id}/cancel`, { method: 'POST' }), 'Session cancelled. Family told in the app.').then((ok) => ok && onClose());
-  const tel = (phone, label) => phone && html`<a class="btn sm" href=${`tel:${phone}`}><${Icon} name="phone" size=${15} />${label}</a>`;
-  return html`<${Modal} title=${s.title} onClose=${onClose}
-    footer=${moving ? html`<button class="btn" onClick=${() => setMoving(false)}>Back</button><button class="btn primary" disabled=${!time || busy} onClick=${move}>${busy ? 'Moving…' : time ? `Move to ${fmtDate(date, 'short')}, ${fmtTime(time)}` : 'Choose a free time'}</button>`
-      : html`${can && html`<button class="btn danger" style="margin-right:auto" onClick=${cancel}><${Icon} name="x" size=${15} />Cancel session</button>`}${can && html`<button class="btn primary" onClick=${() => setMoving(true)}><${Icon} name="calendar-clock" size=${15} />Move to another time</button>`}`}>
-    <dl class="rr-facts">
-      <dt>When</dt><dd>${fmtDate(s.date, 'long')} · ${fmtTimeRange(s.start, s.end)}${s.status === 'cancelled' ? html` <span class="chip bad">Cancelled</span>` : ''}</dd>
-      <dt>Family</dt><dd>${s.customer.name}</dd>
-      <dt>Expert</dt><dd>${s.pro.name}</dd>
-      <dt>Booking</dt><dd>${s.option ?? ''}${s.of > 1 ? ` · session ${s.seq} of ${s.of}` : ''} <span class="muted">· ${s.bookingId}</span></dd>
-      ${s.movedByTeam && html`<dt>Moved</dt><dd class="muted">By the care team, from ${fmtDate(s.movedByTeam.date, 'short')} ${fmtTime(s.movedByTeam.start)}</dd>`}
-      ${s.rescheduledFrom && html`<dt>Moved</dt><dd class="muted">By the family, from ${fmtDate(s.rescheduledFrom.date, 'short')} ${fmtTime(s.rescheduledFrom.start)}</dd>`}
-    </dl>
-    <div class="row wrap" style="gap:8px;margin-top:12px">${tel(s.customer.phone, 'Call family')}${tel(s.pro.phone, 'Call expert')}</div>
-    ${s.cal && html`<div class="alert" style="margin-top:12px">Booked on Cal.com: move or cancel it in Cal.com.</div>`}
-    ${s.group && html`<div class="alert" style="margin-top:12px">A group class: it is not moved for one family.</div>`}
-    ${moving && html`<div style="margin-top:16px">
-      <label class="f" style="max-width:220px">New date<input class="input" type="date" min=${s.now.date} max=${s.validUntil ?? ''} value=${date} onInput=${(e) => setDate(e.target.value)} /></label>
-      ${slots && html`<div class="slot-grid" style="margin-top:12px">${slots.map((x) => html`<button class=${`btn sm ${time === x.time ? 'primary' : ''}`} disabled=${!x.available} title=${x.reason ?? ''} onClick=${() => setTime(x.time)}>${fmtTime(x.time)}</button>`)}
-        ${slots.length === 0 && html`<span class="muted small">${s.pro.name} does not work on this day.</span>`}</div>`}
-    </div>`}
-  <//>`;
-}
-
-// An open time: book it for a family (a session from their pregnancy package, or a new session paid to the care team),
-// or keep it free.
-function BookSlotModal({ expert, date, time, onClose }) {
-  const fams = useData('/admin/customers');
-  const [q, setQ] = useState('');
-  const [fam, setFam] = useState(null);
-  const [opts, setOpts] = useState(null);
-  const [svc, setSvc] = useState(null);
-  const [use, setUse] = useState(null); // a package booking id, or 'pay'
-  const [method, setMethod] = useState('upi');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setOpts(null); setSvc(null); setUse(null);
-    if (!fam) return;
-    api(`/admin/experts/${expert.id}/book-options?${new URLSearchParams({ customerId: fam.id, date })}`).then((r) => { setOpts(r); if (r.services.length === 1) pickSvc(r.services[0]); }, (e) => toast(e.message));
-  }, [fam?.id]);
-  const pickSvc = (s) => { setSvc(s); setUse(s.packages[0]?.bookingId ?? (s.option ? 'pay' : null)); };
-  const list = (fams.data ?? []).filter((c) => q.trim() && matches([c.name, c.mobile, c.id, c.email], q)).slice(0, 6);
-  const block = async () => { setBusy(true); const ok = await act(() => api(`/admin/experts/${expert.id}/blocks`, { method: 'POST', body: { date, start: time } }), 'Time blocked. Families cannot book it.'); setBusy(false); if (ok) onClose(); };
-  const book = async () => {
-    setBusy(true);
-    const ok = await act(() => (use === 'pay'
-      ? api(`/admin/experts/${expert.id}/book`, { method: 'POST', body: { customerId: fam.id, serviceId: svc.id, date, time, ...(svc.option.price > 0 && { method }) } })
-      : api(`/admin/packages/${use}/sessions`, { method: 'POST', body: { serviceId: svc.id, proId: expert.id, date, start: time } })),
-      `${svc.name} booked for ${fam.name}. The family sees it in the app.`);
-    setBusy(false); if (ok) onClose();
-  };
-  const ready = fam && svc && use;
-  return html`<${Modal} title=${`${expert.name} · ${fmtDate(date, 'short')}, ${fmtTime(time)}`} onClose=${onClose}
-    footer=${html`<button class="btn" style="margin-right:auto" disabled=${busy} onClick=${block}><${Icon} name="calendar-x" size=${15} />Keep this time free</button>
-      <button class="btn primary" disabled=${!ready || busy || opts?.cal} onClick=${book}>${busy ? 'Booking…' : ready ? (use === 'pay' ? (svc.option.price ? `Book · ${rupees(svc.option.price)} paid` : 'Book · free') : 'Book from package') : 'Choose a family and service'}</button>`}>
-    ${opts?.cal && html`<div class="alert">${expert.name}'s calendar is on Cal.com: book this session in the app.</div>`}
-    <h3 style="margin:0 0 8px">Family</h3>
-    ${fam ? html`<div class="row" style="gap:10px"><span class="strong">${fam.name}</span><span class="muted">${fam.mobile}</span><button class="link small" style="margin-left:auto" onClick=${() => { setFam(null); setQ(''); }}>Change</button></div>`
-      : html`<label class="search" style="max-width:none"><${Icon} name="search" size=${16} /><span class="sr">Search family</span><input autofocus placeholder="Search name, mobile or customer ID" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
-        <div class="pick-list">${list.map((c) => html`<button class="pick" onClick=${() => setFam(c)}><span class="strong">${c.name || c.id}</span><span class="small muted">${c.mobile} · ${c.id}</span></button>`)}
-          ${q.trim() && fams.data && !list.length && html`<div class="muted small" style="padding:8px">No family found.</div>`}</div>`}
-    ${fam && !opts && html`<div class="muted small" style="margin-top:12px">Loading…</div>`}
-    ${opts && html`<h3 style="margin:18px 0 8px">Service</h3>
-      ${opts.services.length === 0 ? html`<div class="muted small">${expert.name} has no one-to-one session to book here.</div>`
-        : html`<div class="checks">${opts.services.map((s) => html`<label class=${`check ${svc?.id === s.id ? 'on' : ''}`}><input type="radio" name="svc" checked=${svc?.id === s.id} onChange=${() => pickSvc(s)} />${s.name}<span class="small muted" style="margin-left:auto">${s.duration} min</span></label>`)}</div>`}`}
-    ${svc && html`<h3 style="margin:18px 0 8px">How it is paid</h3><div class="checks">
-      ${svc.packages.map((p) => html`<label class=${`check ${use === p.bookingId ? 'on' : ''}`}><input type="radio" name="use" checked=${use === p.bookingId} onChange=${() => setUse(p.bookingId)} />From ${p.name} · ${p.left} left</label>`)}
-      ${svc.option && html`<label class=${`check ${use === 'pay' ? 'on' : ''}`}><input type="radio" name="use" checked=${use === 'pay'} onChange=${() => setUse('pay')} />New session · ${svc.option.price ? rupees(svc.option.price) : 'free'}</label>`}</div>
-      ${use === 'pay' && svc.option.price > 0 && html`<label class="f" style="max-width:220px;margin-top:12px">Paid to the care team by<select class="input" value=${method} onChange=${(e) => setMethod(e.target.value)}><option value="upi">UPI</option><option value="cash">Cash</option><option value="bank">Bank transfer</option></select></label>`}`}
-  <//>`;
+    </div>`}`;
 }
 
 const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -928,10 +830,14 @@ const monthName = (m) => new Date(`${m}-01T00:00:00Z`).toLocaleString('en-IN', {
 function Nurses() {
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState(null);
+  const [rated, setRated] = useState(null); // { nurse, list, when }: the ratings open in the pop-up
   const state = useData('/admin/pros');
+  const ratings = useData('/admin/ratings').data ?? [];
   const d = state.data;
   const all = (d?.pros ?? []).filter((p) => p.role === 'nurse');
   const rows = all.filter((p) => matches([p.staffId, p.name, p.phone, p.email], q));
+  const period = useRatePeriod();
+  const ratingsOf = (p) => ratings.filter((r) => r.nurseId === p.id && period.has(r));
   const remove = async (p) => {
     if (!await ask(`Delete ${p.name}? Families' past bookings keep ${p.name}'s name. This cannot be undone.`)) return;
     try { await api(`/admin/pros/${p.id}`, { method: 'DELETE' }); toast(`${p.name} was deleted.`); refreshAll(); }
@@ -941,19 +847,92 @@ function Nurses() {
     <div class="toolbar">
       <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search ID, name, phone, email" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
       ${d && html`<span class="muted small">${all.length} nurse${all.length === 1 ? '' : 's'}</span>`}
-      <button class="btn primary" style="margin-left:auto" onClick=${() => setEdit({ role: 'nurse' })}><${Icon} name="user-plus" size=${16} />Add nurse</button>
+      <div class="ov-filter-bar" style="margin:0 0 0 auto">${period.filter}</div>
+      <button class="btn primary" onClick=${() => setEdit({ role: 'nurse' })}><${Icon} name="user-plus" size=${16} />Add nurse</button>
     </div>
     ${!d ? html`<${Loading} state=${state} />` : html`<div class="card table-wrap"><table>
-      <thead><tr><th>ID</th><th>Name</th><th>Phone number</th><th>Email</th><th>Experience</th><th></th></tr></thead>
+      <thead><tr><th>ID</th><th>Name</th><th>Rating</th><th>Phone number</th><th>Email</th><th>Experience</th><th></th></tr></thead>
       <tbody>${rows.map((p) => html`<tr class="click" onClick=${() => setEdit(p)} tabindex="0" onKeyDown=${(e) => e.key === 'Enter' && setEdit(p)}>
         <td class="small strong">${p.staffId || html`<span class="muted" style="font-weight:400">Not set</span>`}</td>
         <td><div class="row"><${Avatar} person=${p} size=${32} /><span class="strong">${p.name}</span>${!p.active && html`<span class="chip">Inactive</span>`}</div></td>
+        <td>${(() => { const list = ratingsOf(p), low = list.filter((r) => r.stars < LOW_STARS).length; return list.length
+          ? html`<button class="rating-btn" aria-label=${`${p.name}: ${avgStars(list)} out of 5 from ${list.length} rating${list.length === 1 ? '' : 's'} ${period.when}. Show them`} onClick=${(e) => { e.stopPropagation(); setRated({ nurse: p, list, when: period.when }); }}>
+              <${StarIcon} on /><b>${avgStars(list)}</b><span class="muted">(${list.length})</span>${low ? html`<span class="chip bad">${low} under 4</span>` : ''}</button>`
+          : html`<span class="small muted">No ratings</span>`; })()}</td>
         <td class="small">${p.phone || '—'}</td><td class="small">${p.email || '—'}</td>
         <td>${p.experience} yr${p.experience === 1 ? '' : 's'}</td>
         <td><button class="btn sm danger" onClick=${(e) => { e.stopPropagation(); remove(p); }}><${Icon} name="trash-2" size=${15} />Delete</button></td>
       </tr>`)}
-      ${rows.length === 0 && html`<tr><td colspan="6" class="empty">${all.length ? 'No nurse matches your search.' : 'No nurses yet. Add one.'}</td></tr>`}</tbody></table></div>`}
+      ${rows.length === 0 && html`<tr><td colspan="7" class="empty">${all.length ? 'No nurse matches your search.' : 'No nurses yet. Add one.'}</td></tr>`}</tbody></table></div>`}
+    ${rated && html`<${NurseRatings} ...${rated} onClose=${() => setRated(null)} />`}
     ${edit && html`<${ProForm} pro=${edit} leaves=${d?.leaves ?? []} services=${d?.services ?? []} catalog=${d?.consultation ?? {}} onClose=${() => setEdit(null)} />`}`;
+}
+
+// ---------- Visit feedback (families rate each nurse visit 30 minutes after check-out: src/ui/rating.js) ----------
+// Ratings the admin opened on the board: they no longer count on the Nurse availability tab.
+const rateKey = (r) => `${r.bookingId}|${r.date}`;
+const seenRatings = () => { try { return new Set(JSON.parse(localStorage.getItem('cw-ratings-opened') ?? '[]')); } catch { return new Set(); } };
+const markRatingSeen = (r) => { const s = seenRatings(); s.add(rateKey(r)); localStorage.setItem('cw-ratings-opened', JSON.stringify([...s].slice(-500))); dispatchEvent(new Event('cw-rating-seen')); };
+const LOW_STARS = 4; // a rating under this is counted on the Nurse availability tab and marked in red
+const avgStars = (list) => (list.reduce((t, r) => t + r.stars, 0) / list.length).toFixed(1);
+const STAR_PATH = 'M12 2.8l2.8 5.7 6.3.9-4.55 4.43 1.07 6.27L12 17.1l-5.62 2.96 1.07-6.27L2.9 9.4l6.3-.9z';
+const StarIcon = ({ on, size = 16 }) => html`<svg class=${`star ${on ? 'on' : ''}`} width=${size} height=${size} viewBox="0 0 24 24" aria-hidden="true"><path d=${STAR_PATH} /></svg>`;
+const StarRow = ({ n }) => html`<span class="star-row" role="img" aria-label=${`${n} out of 5 stars`}>${[1, 2, 3, 4, 5].map((i) => html`<${StarIcon} on=${i <= n} />`)}</span>`;
+// What the family picked, as a chip; "Other" shows the words they typed.
+const Picked = ({ choice, reason }) => (choice
+  ? html`<div class="rate-chips"><span class=${`chip ${choice === 'satisfied' ? 'ok' : 'warn'}`}>${(NURSE_TOPICS.find(([k]) => k === choice) ?? [choice, choice])[1]}</span></div>
+    ${reason && html`<p class="rate-reason">“${reason}”</p>`}`
+  : html`<div class="small muted">Nothing picked</div>`);
+
+// All ratings one nurse got, newest first: her stars and what she could do better.
+function NurseRatings({ nurse, list, when, onClose }) {
+  const count = (n) => list.filter((r) => r.stars === n).length;
+  return html`<${Modal} wide title=${`${nurse.name}: ratings, ${when}`} onClose=${onClose}>
+    <div class="rate-sum">
+      <div class="rate-avg"><b>${avgStars(list)}</b><${StarRow} n=${Math.round(avgStars(list))} /><span class="small muted">${list.length} rating${list.length === 1 ? '' : 's'}</span></div>
+      <div class="rate-bars">${[5, 4, 3, 2, 1].map((n) => html`<div class="rate-bar"><span class="small">${n}</span><${StarIcon} on size=${12} />
+        <span class="bar"><i style=${`width:${(count(n) / list.length) * 100}%`}></i></span><span class="small muted num">${count(n)}</span></div>`)}</div>
+    </div>
+    <div class="stack">${list.map((r) => html`<div class="rate-item">
+      <${RateHead} r=${r} date />
+      <${Picked} choice=${r.choice} reason=${r.reason} />
+    </div>`)}</div>
+  <//>`;
+}
+
+// The Rating column's period (by the day the family rated). All time by default; a date range picks From and To.
+const RATE_PERIODS = [['all', 'All time'], ['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['custom', 'Date range']];
+function useRatePeriod() {
+  const today = useToday() ?? realNowIST().date;
+  const [per, setPer] = useState('all');
+  const [range, setRange] = useState(null);
+  const cu = range ?? { from: `${today.slice(0, 7)}-01`, to: today };
+  const [from, to] = per === 'all' ? ['', '9999'] : rpPeriod(per === 'today' ? 'day' : per, today, cu);
+  const when = { all: 'all time', today: 'today', week: 'this week', month: 'this month', year: 'this year' }[per] ?? (from === to ? fmtDate(from, 'short') : `${fmtDate(from, 'short')} – ${fmtDate(to, 'short')}`);
+  const setC = (key) => (e) => e.target.value && setRange((x) => { const y = { ...(x ?? cu), [key]: e.target.value }; if (y.from > y.to) key === 'from' ? (y.to = y.from) : (y.from = y.to); return y; });
+  const filter = html`${per === 'custom' && html`<input class="input ov-date" type="date" aria-label="From" value=${cu.from} onInput=${setC('from')} />
+      <span class="muted">to</span><input class="input ov-date" type="date" aria-label="To" value=${cu.to} min=${cu.from} onInput=${setC('to')} />`}
+    <label class="ov-filter"><span class="small muted">Rating</span>
+      <span class="ov-select"><select value=${per} onChange=${(e) => setPer(e.target.value)}>
+        ${RATE_PERIODS.map(([val, t]) => html`<option value=${val}>${t}</option>`)}
+      </select><${Icon} name="chevron-down" size=${14} /></span></label>`;
+  return { when, filter, has: (r) => r.ratedOn >= from && r.ratedOn <= to };
+}
+
+// One visit's rating, from the availability board: the family's stars, what they picked and their words.
+// A rated visit, one fact a line: the family, their area, (the date,) the shift and its hours; the stars on the right.
+function RateHead({ r, date }) {
+  const lines = [date && fmtDate(r.date, 'long'), r.area, r.shift === 'night' ? 'Night shift' : r.shift === 'day' ? 'Day shift' : '', r.start && r.end ? fmtTimeRange(r.start, r.end) : ''].filter(Boolean);
+  return html`<div class="rate-item-h"><div><div class="strong">${r.family}</div>${lines.map((t) => html`<div class="small muted">${t}</div>`)}</div><${StarRow} n=${r.stars} /></div>`;
+}
+
+function VisitRatingModal({ nurse, r, onClose }) {
+  return html`<${Modal} title=${`${nurse.name} · ${fmtDate(r.date, 'long')}`} onClose=${onClose}>
+    <div class="rate-item">
+      <${RateHead} r=${r} />
+      <${Picked} choice=${r.choice} reason=${r.reason} />
+    </div>
+  <//>`;
 }
 
 // Experts (consultants and care coordinators): ID, name, phone, email; add an expert, edit one (click the row) or delete one.
@@ -1886,6 +1865,114 @@ function MissedPins() {
       ${rows.length === 0 && html`<tr><td colspan="6" class="empty">${d.list.length ? 'No missed PINs match your search.' : 'No missed PINs.'}</td></tr>`}</tbody></table></div>`;
 }
 
+// =================================================================================================
+// Travel allowance: the bills and requests nurses send from the nurse app. A bill that was read cleanly is added at
+// once; a bill with a problem, and every request, waits for approval (the sidebar badge counts them).
+const TRAVEL_PERIODS = [['day', 'Today'], ['week', 'This week'], ['month', 'This month'], ['custom', 'Date range']];
+const travelState = (x) => x.state === 'added' || x.status === 'approved' ? ['ok', x.paid ? 'Paid' : x.status ? 'Approved' : 'Added']
+  : x.state === 'waiting' || x.status === 'waiting' ? ['warn', 'Waiting for approval'] : ['bad', 'Rejected'];
+const travelWaits = (x) => x.state === 'waiting' || x.status === 'waiting';
+// Money a document adds: a counted bill, or an approved request with an amount (as the nurse server pays it).
+const travelMoney = (x) => (x.kind === 'bill' ? x.state === 'added' : x.status === 'approved') ? x.amount ?? 0 : 0;
+function TravelAllowance() {
+  const state = useData('/admin/travel');
+  const pros = useData('/admin/pros').data;
+  const today = useToday() ?? realNowIST().date;
+  const [per, setPer] = useState('day'); // today by default
+  const [range, setRange] = useState(null);
+  const [docs, setDocs] = useState(null); // the nurse whose documents are open
+  const [photo, setPhoto] = useState(null); // the bill open large
+  const [deciding, setDeciding] = useState(null); // { x, approve }
+  const nurses = (pros?.pros ?? []).filter((p) => p.role === 'nurse');
+  const nurse = (id) => nurses.find((p) => p.id === id) ?? { id, name: id, staffId: '' };
+  if (!state.data) return html`<${Loading} state=${state} />`;
+  const cu = range ?? { from: `${today.slice(0, 7)}-01`, to: today };
+  const [from, to] = rpPeriod(per, today, cu);
+  const label = { day: 'today', week: 'this week', month: 'this month' }[per] ?? rpLabel(from, to);
+  const setC = (key) => (e) => e.target.value && setRange((x) => { const y = { ...(x ?? cu), [key]: e.target.value }; if (y.from > y.to) key === 'from' ? (y.to = y.from) : (y.from = y.to); return y; });
+  const all = [...state.data.bills.map((b) => ({ ...b, kind: 'bill' })), ...state.data.requests.map((r) => ({ ...r, kind: 'request' }))]
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  // Rejected bills and requests add nothing, so they are not listed or counted.
+  const rows = all.filter((x) => x.date >= from && x.date <= to && (x.kind === 'bill' ? x.state : x.status) !== 'rejected');
+  const sum = (l) => l.reduce((a, x) => a + travelMoney(x), 0);
+  const waiting = all.filter(travelWaits); // every day, so nothing waiting is missed
+  const waitSum = waiting.reduce((a, x) => a + (x.amount ?? 0), 0);
+  const ids = [...new Set(rows.map((x) => x.nurseId))];
+  const byNurse = ids.map((id) => ({ p: nurse(id), l: rows.filter((x) => x.nurseId === id) })).sort((a, b) => a.p.name.localeCompare(b.p.name));
+  const what = (x) => x.kind === 'bill'
+    ? html`<div>Bill${x.why && html`<span class="small bad-text"> · ${x.why}</span>`}</div>${x.state === 'rejected' && x.note && html`<div class="small muted">${x.note}</div>`}`
+    : html`<div>Request · ${x.label}${x.sameBill && x.status === 'waiting' && html`<span class="small bad-text"> · Same amount as her bill that day</span>`}</div><div class="small muted">${x.details}</div>${x.status === 'rejected' && x.reply && html`<div class="small muted">Reply: ${x.reply}</div>`}`;
+  const amt = (x) => x.amount != null ? rupees(x.amount) : html`<span class="muted">${x.kind === 'bill' ? 'Not read' : '—'}</span>`;
+  const thumb = (x) => x.kind === 'bill' ? html`<button class="ticket-thumb" aria-label="Open the bill photo" onClick=${() => setPhoto(x)}><img src=${`/api/admin/travel/photo?id=${x.id}`} alt="" loading="lazy" /></button>` : html`<span class="small muted">—</span>`;
+  const yesNo = (x) => html`<button class="btn sm primary" onClick=${() => setDeciding({ x, approve: true })}>Approve</button> <button class="btn sm" onClick=${() => setDeciding({ x, approve: false })}>Reject</button>`;
+  const open = docs && byNurse.find((n) => n.p.id === docs);
+  return html`
+    <div class="card period">
+      <${Icon} name="calendar-days" size=${18} /><span class="strong">Travel date</span>
+      <div class="seg" role="tablist" aria-label="Date filter">${TRAVEL_PERIODS.map(([k, l]) =>
+        html`<button role="tab" aria-selected=${per === k} class=${per === k ? 'on' : ''} onClick=${() => setPer(k)}>${l}</button>`)}</div>
+      ${per === 'custom' && html`<label class="row small muted">From <input class="input" type="date" aria-label="From" value=${cu.from} onInput=${setC('from')} /></label>
+        <label class="row small muted">To <input class="input" type="date" aria-label="To" value=${cu.to} min=${cu.from} onInput=${setC('to')} /></label>`}
+    </div>
+    <div class="kpis" style="grid-template-columns:repeat(2,1fr)">
+      <${Kpi} icon="bus" label=${`Travel allowance · ${label}`} value=${rupees(sum(rows))} sub=${`${rows.filter((x) => travelMoney(x) > 0).length} added`} />
+      <${Kpi} icon="clock" label="Waiting for approval" value=${rupees(waitSum)} alerting=${waiting.length > 0} sub=${`${waiting.length} waiting · not added yet`} />
+    </div>
+    ${waiting.length > 0 && html`<div class="card table-wrap" style="margin-bottom:16px">
+      <div class="card-h"><b>Waiting for approval</b><span class="small muted">The money is added only when you approve.</span></div>
+      <table><thead><tr><th>Date</th><th>Nurse</th><th>What</th><th style="text-align:right">Amount</th><th>Bill</th><th></th></tr></thead>
+      <tbody>${waiting.map((x) => html`<tr key=${x.kind + x.id}>
+        <td class="small">${fmtDate(x.date, 'short')} ${x.date.slice(0, 4)}</td><td class="strong">${nurse(x.nurseId).name}</td><td>${what(x)}</td>
+        <td class="num strong" style="text-align:right">${amt(x)}</td><td>${thumb(x)}</td>
+        <td style="text-align:right;white-space:nowrap">${yesNo(x)}</td></tr>`)}</tbody></table></div>`}
+    <div class="card table-wrap"><table>
+      <thead><tr><th>Nurse ID</th><th>Nurse name</th><th>Documents</th><th style="text-align:right">Total money</th></tr></thead>
+      <tbody>${byNurse.map(({ p, l }) => { const w = l.filter(travelWaits); return html`<tr key=${p.id}>
+        <td class="small strong">${p.staffId || html`<span class="muted" style="font-weight:400">${p.id}</span>`}</td>
+        <td><div class="row">${p.role && html`<${Avatar} person=${p} size=${32} />`}<span class="strong">${p.name}</span></div></td>
+        <td><button class="btn sm" onClick=${() => setDocs(p.id)}><${Icon} name="image" size=${14} />${l.length} document${l.length === 1 ? '' : 's'}</button>
+          ${w.length > 0 && html` <span class="chip warn">${w.length} waiting</span>`}</td>
+        <td class="num strong" style="text-align:right">${rupees(sum(l))}
+          ${w.some((x) => x.amount > 0) && html`<div class="small muted" style="font-weight:400">+ ${rupees(w.reduce((a, x) => a + (x.amount ?? 0), 0))} waiting</div>`}</td>
+      </tr>`; })}
+      ${byNurse.length === 0 && html`<tr><td colspan="4" class="empty">No travel bills ${label === 'today' ? 'today' : `for ${label}`}.</td></tr>`}</tbody></table></div>
+    ${open && !photo && !deciding && html`<${Modal} wide title=${`${open.p.name} · documents · ${label}`} onClose=${() => setDocs(null)}>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>What</th><th style="text-align:right">Amount</th><th>Bill</th><th>Status</th><th></th></tr></thead>
+        <tbody>${open.l.map((x) => html`<tr key=${x.kind + x.id}>
+          <td class="small">${fmtDate(x.date, 'short')} ${x.date.slice(0, 4)}</td><td>${what(x)}</td>
+          <td class="num strong" style="text-align:right">${amt(x)}</td><td>${thumb(x)}</td>
+          <td><span class=${`chip ${travelState(x)[0]}`}>${travelState(x)[1]}</span></td>
+          <td style="text-align:right;white-space:nowrap">${travelWaits(x) && yesNo(x)}</td>
+        </tr>`)}</tbody></table></div><//>`}
+    ${photo && html`<${Modal} wide title=${`${nurse(photo.nurseId).name} · ${fmtDate(photo.date, 'long')}${photo.amount != null ? ` · ${rupees(photo.amount)}` : ''}`} onClose=${() => setPhoto(null)}>
+      <img class="ticket-big" src=${`/api/admin/travel/photo?id=${photo.id}`} alt="Travel bill photo" /><//>`}
+    ${deciding && html`<${TravelDecide} ...${deciding} who=${nurse(deciding.x.nurseId).name} onClose=${() => setDeciding(null)} />`}`;
+}
+
+// Approve (a bill needs its amount: the one read is filled in) or reject (with the reason she will see).
+function TravelDecide({ x, approve, who, onClose }) {
+  const [v, setV] = useState(approve && x.kind === 'bill' && x.amount != null ? String(x.amount) : '');
+  const [busy, setBusy] = useState(false);
+  const needs = approve ? x.kind === 'bill' : true;
+  const ok = !needs || (approve ? /^\d{1,5}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0 : v.trim().length >= 3);
+  const save = async () => {
+    setBusy(true);
+    const body = x.kind === 'bill' ? { id: x.id, approve, ...(approve ? { amount: v.trim() } : { note: v }) } : { id: x.id, approve, reply: v };
+    if (await act(() => api(`/admin/travel/${x.kind}`, { method: 'POST', body }), approve ? 'Approved: the money is added.' : 'Rejected.')) onClose(); else setBusy(false);
+  };
+  return html`<${Modal} title=${`${approve ? 'Approve' : 'Reject'} ${x.kind === 'bill' ? 'bill' : 'request'} · ${who} · ${fmtDate(x.date, 'short')}`} onClose=${onClose}
+    footer=${html`<span class="grow"></span><button class="btn" onClick=${onClose}>Cancel</button><button class=${`btn ${approve ? 'primary' : 'danger'}`} disabled=${!ok || busy} onClick=${save}>${approve ? 'Approve' : 'Reject'}</button>`}>
+    ${x.kind === 'request' && html`<p style="margin-top:0"><b>${x.label}</b>${x.amount != null ? ` · ${rupees(x.amount)}` : ''}<br /><span class="muted">${x.details}</span></p>`}
+    ${x.kind === 'bill' && x.why && html`<p style="margin-top:0" class="small bad-text">${x.why}</p>`}
+    ${x.sameBill && html`<p class="small bad-text">She already sent a bill for ${rupees(x.amount)} that day. If it is the same bill, reject this request so it is not paid twice.</p>`}
+    ${needs && (approve
+      ? html`<label class="f">Amount (₹)<input class="input" inputmode="decimal" placeholder="e.g. 41.50" value=${v} onInput=${(e) => setV(e.target.value)} /></label>`
+      : html`<label class="f">Reason (the nurse sees this)<input class="input" maxlength="200" placeholder=${x.kind === 'bill' ? 'e.g. Too blurry to read' : 'e.g. No bill for this trip'} value=${v} onInput=${(e) => setV(e.target.value)} /></label>`)}
+    ${approve && x.kind === 'request' && html`<p class="small muted">${x.amount != null ? `${rupees(x.amount)} is added to her travel allowance.` : 'No amount: nothing is added. Her bills for this day can then be added.'}</p>`}
+  <//>`;
+}
+
 function Payments() {
   const state = useData('/admin/payments');
   const today = useToday();
@@ -2040,10 +2127,12 @@ const rpLabel = (from, to) => from === to ? fmtDate(from, 'full')
   : from.slice(0, 4) === to.slice(0, 4) ? `${fmtDate(from, 'short')} – ${fmtDate(to, 'short')} ${to.slice(0, 4)}` : `${fmtDate(from, 'full')} – ${fmtDate(to, 'full')}`;
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
-// The whole report for the period (Sales, Nurse visits, Money) as a printable page: previewed first, then
+// The open tab's report for the period as a printable page: previewed first, then
 // printed from the preview frame so the print window saves it as a PDF (the same way as invoices).
 const escH = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function reportDocument(d) {
+// tab: which tab's report (sales, care or financials) — only that one is put in the PDF.
+const RP_TITLE = { sales: 'Sales report', care: 'Nurse visits report', financials: 'Money report' };
+function reportDocument(d, tab) {
   const s = d.sales, c = d.care, f = d.financials, pk = d.packageDetail, period = rpLabel(d.from, d.to);
   const kpis = (l) => `<div class="kpis">${l.map(([k, v, sub]) => `<div class="kpi"><p class="k">${escH(k)}</p><p class="v">${escH(v)}</p>${sub ? `<p class="sub">${escH(sub)}</p>` : ''}</div>`).join('')}</div>`;
   const table = (title, head, rows, right = [], empty = 'Nothing in this period.') => `<h3>${escH(title)}</h3><table class="t"><thead><tr>${head.map((x, i) => `<th${right.includes(i) ? ' class="r"' : ''}>${escH(x)}</th>`).join('')}</tr></thead>
@@ -2052,7 +2141,7 @@ function reportDocument(d) {
   const visits = (c.byDay ?? []).flatMap((x) => x.list.map((v) => [date(x.date), v.nurse, v.customer, v.area || '—', `${cap(v.shiftType)} · ${fmtTimeRange(v.start, v.end)}`]));
   const pkgTable = (title, p) => table(title, ['Package', 'Number sold'], p.rows.map((r) => [r.label, r.count]), [1]);
   const noDaily = '<p class="note">Day-by-day lists are shown for periods of up to two months.</p>';
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cradlewell report · ${escH(period)}</title><style>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cradlewell ${escH(RP_TITLE[tab].toLowerCase())} · ${escH(period)}</title><style>
 @page{size:A4;margin:0}
 body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#1F1B2D;font-size:12.5px;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 *{box-sizing:border-box}p{margin:0}
@@ -2070,30 +2159,49 @@ h3{font-size:13px;margin:14px 0 6px;break-after:avoid}
 .foot{margin-top:22px;color:#6B6578;font-size:11px;text-align:center}
 </style></head><body><table class="pg"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
 <div class="top"><div class="brand-row"><img class="logo" src="${INVOICE_LOGO}" alt="" /><p class="brand">Cradlewell</p></div>
-  <div class="title"><h1>Cradlewell report</h1><p class="muted">${escH(period)}</p></div></div>
-<h2>Sales</h2>
+  <div class="title"><h1>${escH(RP_TITLE[tab])}</h1><p class="muted">${escH(period)}</p></div></div>
+${tab === 'sales' ? `
 ${kpis([['Bookings', s.count], ['Total sales', rupees(s.amount)], ['Care extensions', s.extensions]])}
 ${table('Sales by service type', ['Type', 'Bookings', 'Amount'], s.byType.map((x) => [x.name, x.count, rupees(x.amount)]), [1, 2])}
 ${table('Daily bookings', ['Date', 'Package', 'Number sold', 'Amount'], salesByDay(s.list).map((x) => [date(x.date), x.pkg, x.count, rupees(x.amount)]), [2, 3], 'No bookings were sold in this period.')}
-<h2>Nurse visits</h2>
+` : tab === 'care' ? `
 ${kpis([['Total visits', c.visits, `${c.day} day · ${c.night} night`], ['Completed visits', c.done, `${pct(c.done, c.visits)}% checked out`], ['Missed check-outs', c.missed, 'Past visits'], ['Backup nurse visits', c.covered, 'Covered by another nurse']])}
 ${c.byDay ? table('All nurse visits', ['Date', 'Nurse', 'Family', 'Area', 'Shift time'], visits, [], 'No nurse visits in this period.') : noDaily}
-<h2>Money</h2>
+` : `
 ${kpis([['Money received', rupees(f.collected), `${f.payments} payment${f.payments === 1 ? '' : 's'}`], ['Money returned', rupees(f.refunded), `${f.refunds} refund${f.refunds === 1 ? '' : 's'}`], ['Final amount', rupees(f.collected - f.refunded), 'Received minus returned']])}
 ${f.byDay ? table('Daily money received', ['Date', 'Amount received'], f.byDay.filter((x) => x.amount).map((x) => [date(x.date), rupees(x.amount)]), [1], 'No money was collected in this period.') : noDaily}
 ${table('Sales by package type', ['Type', 'Number sold', 'Amount'], [['Pregnancy packages', pk.pregnancy], ['Nursing care packages', pk.nursing], ['Expert sessions', pk.expert]].map(([k, p]) => [k, p.count, rupees(p.amount)]), [1, 2])}
 ${pkgTable('Nursing packages sold', pk.nursing)}
 ${pkgTable('Pregnancy packages sold', pk.pregnancy)}
 ${pkgTable('Expert sessions sold', { rows: pk.expert.rows.filter((r) => r.count) })}
+`}
 <p class="foot">Cradlewell · report made on ${escH(fmtDate(d.today, 'full'))}</p>
 </td></tr></tbody></table></body></html>`;
 }
-function ReportPreview({ d, onClose }) {
+// The previewed report as an Excel file: the same cards and tables, read from the preview,
+// with amounts and counts as real numbers so they can be added up in Excel.
+function downloadReportExcel(doc, d, tab) {
+  const cell = (t) => { t = t.trim(); const m = t.match(/^₹(-?[\d,]+(?:\.\d+)?)$/);
+    return m ? { v: Number(m[1].replace(/,/g, '')), s: 2 } : /^-?\d+$/.test(t) ? Number(t) : t; };
+  const rows = [[{ v: `Cradlewell ${RP_TITLE[tab]}`, s: 4 }], [rpLabel(d.from, d.to)], []];
+  for (const k of doc.querySelectorAll('.kpi')) rows.push([{ v: k.querySelector('.k').textContent, s: 1 }, cell(k.querySelector('.v').textContent), k.querySelector('.sub')?.textContent ?? '']);
+  for (const el of doc.querySelectorAll('h3, table.t, .note')) {
+    if (el.tagName === 'H3') rows.push([], [{ v: el.textContent, s: 1 }]);
+    else if (el.tagName === 'P') rows.push([], [el.textContent]);
+    else for (const tr of el.rows) rows.push([...tr.cells].map((c) => (c.tagName === 'TH' ? { v: c.textContent, s: 3 } : cell(c.textContent))));
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(xlsxBlob(RP_TITLE[tab], rows, [26, 24, 22, 18, 26]));
+  a.download = `Cradlewell ${RP_TITLE[tab].toLowerCase()} ${d.from}${d.to !== d.from ? ` to ${d.to}` : ''}.xlsx`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function ReportPreview({ d, tab, onClose }) {
   const frame = useRef(null);
-  return html`<${Modal} title="Report preview" xl onClose=${onClose} footer=${html`
+  return html`<${Modal} title=${`${RP_TITLE[tab]} preview`} xl onClose=${onClose} footer=${html`
     <button class="btn" onClick=${onClose}>Cancel</button>
+    <button class="btn" onClick=${() => downloadReportExcel(frame.current.contentDocument, d, tab)}><${Icon} name="download" size=${16} />Download Excel</button>
     <button class="btn primary" onClick=${() => { frame.current.contentWindow.focus(); frame.current.contentWindow.print(); }}><${Icon} name="download" size=${16} />Download PDF</button>`}>
-    <iframe ref=${frame} class="rp-frame" title="Report preview" srcdoc=${reportDocument(d)}></iframe>
+    <iframe ref=${frame} class="rp-frame" title="Report preview" srcdoc=${reportDocument(d, tab)}></iframe>
   <//>`;
 }
 
@@ -2113,10 +2221,6 @@ function Reports() {
   const setC = (k) => (e) => e.target.value && setCustom((x) => { const y = { ...(x ?? cu), [k]: e.target.value }; if (y.from > y.to) k === 'from' ? (y.to = y.from) : (y.from = y.to); return y; });
   const d = state.data?.from === from && state.data?.to === to ? state.data : null;
   return html`
-    <div class="rp-head">
-      <div><div class="muted">${rpLabel(from, to)}</div></div>
-      <button class="btn primary" disabled=${!d} onClick=${() => setPreview(true)}><${Icon} name="download" size=${16} />Export PDF</button>
-    </div>
     <div class="card rp-bar">
       <div class="rp-field"><span class="small muted">View by</span>
         <div class="seg" role="tablist" aria-label="View by">${RP_VIEWS.map(([k, l]) => html`<button role="tab" aria-selected=${view === k} class=${view === k ? 'on' : ''} onClick=${() => setView(k)}>${l}</button>`)}</div></div>
@@ -2132,11 +2236,11 @@ function Reports() {
           <button class="btn rp-step" aria-label="Next" onClick=${() => step(1)}><${Icon} name="chevron-right" size=${16} /></button>
           <button class="btn" disabled=${isCurrent} onClick=${() => setDay(null)}>Current</button>
         </div></div>`}
-      <button class="btn rp-reset" onClick=${() => { setView('day'); setDay(null); setCustom(null); }}><${Icon} name="rotate-ccw" size=${15} />Reset</button>
+      <button class="btn primary rp-export" disabled=${!d} onClick=${() => setPreview(true)}><${Icon} name="download" size=${16} />Export</button>
     </div>
     <div class="ptabs rp-tabs" role="tablist">${RP_TABS.map(([t, l]) => html`<button role="tab" aria-selected=${tab === t} class=${tab === t ? 'on' : ''} onClick=${() => setTab(t)}>${l}</button>`)}</div>
     ${!d ? html`<${Loading} state=${state} />` : html`<${({ sales: RpSales, care: RpCare, financials: RpMoney })[tab]} d=${d} />`}
-    ${preview && d && html`<${ReportPreview} d=${d} onClose=${() => setPreview(false)} />`}`;
+    ${preview && d && html`<${ReportPreview} d=${d} tab=${tab} onClose=${() => setPreview(false)} />`}`;
 }
 const diffD = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 
@@ -2212,32 +2316,40 @@ function RpMoney({ d }) {
     </div>
     ${f.byDay && f.byDay.length > 1 && html`<${RpChart} title="Daily money received" list=${f.byDay} value=${(x) => x.amount} fmt=${(v) => (v >= 1000 ? `₹${Math.round(v / 100) / 10}k` : rupees(v))} />`}
     <div class="cols-3" style="margin:0 0 20px">
-      <${PackageCard} title="Pregnancy packages" when=${rpLabel(d.from, d.to)} p=${pk.pregnancy} color="var(--primary)" />
-      <${PackageCard} title="Nursing care packages" when=${rpLabel(d.from, d.to)} p=${pk.nursing} color="var(--teal)" />
-      <${PackageCard} title="Expert sessions" when=${rpLabel(d.from, d.to)} p=${pk.expert} color="#8B6BC7" />
+      <${PackageCard} title="Pregnancy packages" when=${rpLabel(d.from, d.to)} p=${pk.pregnancy} />
+      <${PackageCard} title="Nursing care packages" when=${rpLabel(d.from, d.to)} p=${pk.nursing} />
+      <${PackageCard} title="Expert sessions" when=${rpLabel(d.from, d.to)} p=${pk.expert} />
     </div>`;
 }
 
+// Where a family stopped booking (server: /admin/customers, from the app's booking steps and payment orders).
+// [label, chip colour]; the furthest steps are the families most worth a call.
+const STOP_STEPS = [['Only signed up', ''], ['Looked at services', ''], ['Chose a service', 'info'], ['Picking date & time', 'info'],
+  ['Choosing a nurse', 'warn'], ['At review & pay', 'warn'], ['Opened payment, did not pay', 'bad']];
+const stopWhen = (ms) => new Date(ms).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 function Families() {
   const state = useData('/admin/customers');
   const [q, setQ] = useState('');
+  const [step, setStep] = useState('');
   const [del, setDel] = useState(null);
   const d = state.data && state.data.filter((c) => c.signedUp && c.bookings === 0);
-  const rows = (d ?? []).filter((c) => matches([c.id, c.area, c.name, c.mobile, c.email], q));
-  const pg = usePages(rows, q);
+  const rows = (d ?? []).filter((c) => (step === '' || c.stopped.step === Number(step))
+    && matches([c.id, c.name, c.mobile, c.email, STOP_STEPS[c.stopped.step][0], c.stopped.service], q));
+  const pg = usePages(rows, q + step);
   if (!d) return html`<${Loading} state=${state} />`;
   return html`
     <div class="toolbar">
       <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search ID, name, mobile, email" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
-      <span class="muted small">${d.length} registered, no bookings yet</span>
-    </div>
+      <select class="input" style="width:auto" aria-label="Status" value=${step} onChange=${(e) => setStep(e.target.value)}>
+        <option value="">All statuses</option>${STOP_STEPS.map(([label], i) => html`<option value=${i}>${label} (${d.filter((c) => c.stopped.step === i).length})</option>`)}</select>    </div>
     <div class="card table-wrap"><table>
-      <thead><tr><th>ID</th><th>Name</th><th>Area</th><th>Mobile</th><th>Email</th><th></th></tr></thead>
+      <thead><tr><th>ID</th><th>Name</th><th>Mobile</th><th>Email</th><th>Status</th><th></th></tr></thead>
       <tbody>${pg.rows.map((c) => html`<tr>
         <td class="small strong">${c.id}</td>
         <td>${c.name}${c.deleteAsked && html` <span class="chip bad">Asked to delete</span>`}</td>
-        <td class="small">${c.area || '—'}</td>
         <td class="small">${c.mobile || '—'}</td><td class="small">${c.email || '—'}</td>
+        <td><span class=${`chip ${STOP_STEPS[c.stopped.step][1]}`}>${STOP_STEPS[c.stopped.step][0]}</span>
+          ${(c.stopped.service || c.stopped.at) && html`<div class="small muted" style="margin-top:4px">${[c.stopped.service, c.stopped.at && stopWhen(c.stopped.at)].filter(Boolean).join(' · ')}</div>`}</td>
         <td><button class="btn sm danger" onClick=${() => setDel(c)}><${Icon} name="trash-2" size=${15} />Delete</button></td>
       </tr>`)}
       ${rows.length === 0 && html`<tr><td colspan="6" class="empty">${d.length ? 'No family matches your search.' : 'No families waiting: everyone who signed up has booked.'}</td></tr>`}</tbody></table></div>

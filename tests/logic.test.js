@@ -7,8 +7,9 @@ import { serviceDates, searchNurses, validateRange, earliestStart, nextAvailable
 import {
   nursingRequest, nurseCtx, reserveNurse, confirmNursingBooking, confirmConsultBooking, expertCtx, displayStatus, releaseReservation, canReschedule, rescheduleSession,
   nurseLimitReached, nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver, currentNotifications, readNotifications,
+  sessionsToSchedule, schedulePackageSession,
 } from '../src/lib/bookings.js';
-import { daySlots, proposeProgramme, nextAvailableSlot } from '../src/lib/slots.js';
+import { daySlots, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
 import packageData from '../src/data/packages.js';
 // Prices are read from the catalogue (src/data/packages.js), so changing a price never breaks these tests.
@@ -212,18 +213,28 @@ describe('consultations', () => {
     const ananya = getPerson('CW-E-001');
     expect(daySlots(ananya, '2026-12-04', 45, expertCtx(db, NOW)).find((s) => s.time === '11:00').reason).toBe('You have another session');
   });
-  it('package creates one appointment per session', () => {
-    const option = getConsultOption('lactation', 'lac-3');
-    const plan = proposeProgramme(meera, option, '2026-12-04', '09:00', expertCtx(db, NOW));
-    expect(plan.sessions.map((s) => s.date)).toEqual(['2026-12-04', '2026-12-11', '2026-12-18']);
-    const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', sessions: plan.sessions }, { now: NOW, method: 'UPI' });
-    expect(out.db.sessions.filter((s) => s.bookingId === out.booking.id)).toHaveLength(3);
+  it('a pack of sessions is one booking: the first session now, each next one after the one before', () => {
+    const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', date: '2026-12-04', time: '09:00' }, { now: NOW, method: 'UPI' });
+    const b = out.booking;
+    expect(out.db.bookings.filter((x) => x.id === b.id)).toHaveLength(1);
+    expect(out.db.sessions.filter((s) => s.bookingId === b.id).map((s) => s.date)).toEqual(['2026-12-04']);
+    expect([b.oneByOne, b.sessionsTotal]).toEqual([true, 3]);
     expect(out.db.payments.at(-1).amount).toBe(getConsultOption('lactation', 'lac-3').price);
+    // Not before the first session is over.
+    const ask = { bookingId: b.id, serviceId: 'lactation', proId: 'CW-E-002', date: '2026-12-11', start: '09:00' };
+    expect(sessionsToSchedule(out.db, NOW).some((x) => x.booking.id === b.id)).toBe(false);
+    expect(schedulePackageSession(out.db, ask, NOW, [], { byCustomer: true }).error).toContain('after your session');
+    // After it: session 2 of 3, within the validity.
+    const later = { date: '2026-12-05', time: '10:00' };
+    expect(sessionsToSchedule(out.db, later).find((x) => x.booking.id === b.id).left).toBe(2);
+    expect(schedulePackageSession(out.db, { ...ask, date: addDays(b.validUntil, 1) }, later, [], { byCustomer: true }).error).toContain('valid until');
+    const two = schedulePackageSession(out.db, ask, later, [], { byCustomer: true });
+    expect([two.session.seq, two.session.of]).toEqual([2, 3]);
   });
-  it('a pack of sessions must fit its validity, whatever order the dates come in', () => {
-    const late = [{ date: '2027-06-07', start: '09:00' }, { date: '2027-03-01', start: '09:00' }, { date: '2026-12-07', start: '09:00' }];
-    const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', sessions: late }, { now: NOW, method: 'UPI' });
-    expect(out.error).toContain('must be on or before');
+  it('an old app sending every date of a pack books only the first; the rest are booked one at a time', () => {
+    const all = [{ date: '2026-12-04', start: '09:00' }, { date: '2026-12-11', start: '09:00' }, { date: '2026-12-18', start: '09:00' }];
+    const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', date: '2026-12-04', time: '09:00', sessions: all }, { now: NOW, method: 'UPI' });
+    expect(out.db.sessions.filter((s) => s.bookingId === out.booking.id)).toHaveLength(1);
   });
   it('a date that does not exist is refused, not booked', () => {
     const out = confirmConsultBooking(db, { serviceId: 'nutrition', proId: 'CW-E-006', optionId: 'nut-single', date: '2026-12-32', time: '10:00' }, { now: NOW, method: 'UPI' });

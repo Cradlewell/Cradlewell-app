@@ -170,6 +170,15 @@ const SCHEMA = [
     checked_out_at DATETIME NULL, checked_out_by VARCHAR(20) NULL,
     PRIMARY KEY (booking_id, date)
   )`,
+  // The family's feedback on a nurse visit, asked 30 minutes after check-out (server/api.mjs). One per visit.
+  // stars / improve / reason: Cradlewell overall (RATING_TOPICS keys; reason: their own words when they tick Other).
+  // nurse_stars / nurse_improve / nurse_reason: the nurse herself (NURSE_TOPICS keys).
+  `CREATE TABLE IF NOT EXISTS visit_ratings (
+    booking_id VARCHAR(30) NOT NULL, date DATE NOT NULL,
+    customer_id VARCHAR(20) NOT NULL, nurse_id VARCHAR(20) NOT NULL,
+    stars TINYINT NOT NULL, choice VARCHAR(20) NULL, reason VARCHAR(500) NULL, created_ms BIGINT NOT NULL,
+    PRIMARY KEY (booking_id, date), INDEX (nurse_id), INDEX (customer_id)
+  )`,
   // Live nurse tracking (src/lib/tracking.js): her starting point (saved once) and her latest position while a visit's
   // tracking is on. One row per nurse; the latest position only, no trail. Times: milliseconds since 1970.
   `CREATE TABLE IF NOT EXISTS nurse_locations (
@@ -205,6 +214,13 @@ const SCHEMA = [
     customer_id VARCHAR(20) NULL,
     first_seen DATE NOT NULL, last_seen DATE NOT NULL,
     INDEX (first_seen)
+  )`,
+  // How far a family got in booking (sent by the app), so the dashboard shows where a family who never paid stopped.
+  `CREATE TABLE IF NOT EXISTS booking_steps (
+    customer_id VARCHAR(20) NOT NULL PRIMARY KEY,
+    step TINYINT NOT NULL COMMENT 'furthest booking step reached: 1 services, 2 service chosen, 3 date and time, 4 nurse, 5 review and pay',
+    service VARCHAR(80) NOT NULL DEFAULT '' COMMENT 'what they were booking at that step',
+    at_ms BIGINT NOT NULL COMMENT 'when they reached it, milliseconds since 1970'
   )`,
   `CREATE TABLE IF NOT EXISTS payments (
     id VARCHAR(30) PRIMARY KEY,
@@ -334,7 +350,8 @@ async function open() {
   if (!hasPrices.n) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
   // Chat messages that were edited (edited_ms) or deleted by the family (deleted_ms; the text becomes "This message was
   // deleted."), and the one pinned message of a chat (pinned_ms). The nurse app's server adds edited_ms and pinned_ms too.
-  for (const c of ['edited_ms', 'pinned_ms', 'deleted_ms']) {
+  // delivered_ms: when a family's message reached the nurse app (she was online), for the family's ticks.
+  for (const c of ['edited_ms', 'pinned_ms', 'deleted_ms', 'delivered_ms']) {
     const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'chat_messages' AND column_name = ?`, [config.database, c]);
     if (!has.n) await p.query(`ALTER TABLE chat_messages ADD COLUMN ${c} BIGINT NULL`);
   }

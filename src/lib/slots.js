@@ -71,25 +71,3 @@ export function nextAvailableSlot(pro, duration, ctx, from = ctx.now.date, horiz
   }
   return null;
 }
-
-// Proposes one appointment per package session. Keeps the chosen weekday/time where
-// possible and moves a session forward only when that slot is not available.
-export function proposeProgramme(pro, option, firstDate, time, ctx) {
-  const freq = option.frequencyDays || 7;
-  const out = [{ date: firstDate, start: time, end: fromMin(toMin(time) + option.duration), moved: false }];
-  for (let i = 1; i < option.sessions; i++) {
-    const target = addDays(out[i - 1].date, freq);
-    let found = null;
-    for (let k = 0; k < 7 && !found; k++) {
-      const d = addDays(target, k);
-      if (!slotState(pro, d, time, option.duration, ctx)) found = { date: d, start: time, moved: k > 0 };
-    }
-    if (!found) {
-      const n = nextAvailableSlot(pro, option.duration, ctx, target, 30);
-      if (n) found = { date: n.date, start: n.time, moved: true };
-    }
-    if (!found) return { sessions: out, error: 'Not enough availability to schedule every session.' };
-    out.push({ ...found, end: fromMin(toMin(found.start) + option.duration) });
-  }
-  return { sessions: out, error: null };
-}

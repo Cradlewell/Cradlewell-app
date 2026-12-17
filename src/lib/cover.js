@@ -156,7 +156,8 @@ export function moveToExtraDays(db, { bookingId, nurseId, dates, newDates }, now
   const notification = { id: `N-${n}-extra`, type: 'nurse_changed', title: 'Extra care day added',
     body: `${nurse?.name ?? 'Your nurse'} cannot come on ${fmtDateRuns(missed)}. You get ${newDates.length === 1 ? 'an extra day' : `${newDates.length} extra days`} instead: ${fmtDateRuns(newDates)}.`,
     date: now.date, time: now.time, link: `/care/plan/${b.extendsBookingId ?? b.id}`, read: false,
-    mustAck: true }; // the app shows it in a pop-up the family must tap OK on before using the app
+    mustAck: true, // the app shows it in a pop-up the family must tap OK on before using the app
+    extra: { nurse: first(nurse?.name) || 'Your nurse', missed, days: newDates.length, oldEnd: (b.dates ?? []).at(-1) ?? b.end, newEnd: allDates.at(-1) } };
   return { db: { ...db, counter: n, sessions, nurseShifts,
     bookings: db.bookings.map((x) => (x.id === bookingId ? { ...x, dates: allDates, start: allDates[0], end: allDates.at(-1) } : x)),
     notifications: [notification, ...(db.notifications ?? [])] }, missed, dates: newDates, notification };

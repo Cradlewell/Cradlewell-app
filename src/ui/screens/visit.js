@@ -9,7 +9,7 @@ import { getPerson } from '../../lib/catalog.js';
 import { careSummary } from '../../lib/bookings.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin } from '../../lib/dates.js';
 import { NURSING_INCLUDES } from '../../config.js';
-import { canTrack, useTrip, TripMap } from './track.js';
+import { canTrack, useTrip, TripMap, homePlace } from './track.js';
 import { telLink } from './chat.js';
 import { chatContact } from '../../lib/sync.js';
 import { TRACK_BEFORE_MIN } from '../../lib/tracking.js';
@@ -114,7 +114,7 @@ export function VisitDetails({ id }) {
         ${!trip && !checkedIn && !arrived && phase === 'upcoming' && !onLeave && html`<p class="tiny muted">Live tracking starts at ${opensAt}.</p>`}
       </section>
 
-      ${trip && html`<div class="vd-map"><${TripMap} info=${info} name=${name} /></div>`}
+      ${trip && html`<div class="vd-map"><${TripMap} info=${info} name=${name} place=${homePlace(db, s)} /></div>`}
 
       <section class="card vd-nurse">
         <${Avatar} person=${nurse} size=${56} />

@@ -1,4 +1,4 @@
-import { html, render, useRoute, match, startTab, setTabRoot, Icon, useRef } from './ui/core.js';
+import { html, render, useRoute, match, startTab, setTabRoot, Icon, useRef, useEffect } from './ui/core.js';
 import { StoreProvider, useStore } from './store.js';
 import { Home, AllExperts, Notifications, AppointmentDetail, MeetingView, Logo } from './ui/screens/home.js';
 import { MyBookings, Reschedule, Rescheduled, ScheduleSession } from './ui/screens/bookings.js';
@@ -14,6 +14,12 @@ import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/che
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 import { Auth } from './ui/screens/auth.js';
 import { Splash } from './ui/splash.js';
+import { VisitRating } from './ui/rating.js';
+import { fmtDate, fmtDateRuns } from './lib/dates.js';
+import { sendStep } from './lib/sync.js';
+import { getService, getNursingPackage, getPregnancyPackage } from './lib/catalog.js';
+
+const yearDate = (d) => `${fmtDate(d, 'short')} ${d.slice(0, 4)}`; // 21 Dec 2026
 
 const ROUTES = [
   ['/home', Home, 'home'],
@@ -64,6 +70,32 @@ const ROUTES = [
   ['/profile/:section', ProfileSection, 'profile'],
 ];
 
+// Booking steps, so the dashboard can show where a family who never paid stopped (Families tab). The server keeps the
+// furthest one; 6 (opened the payment but did not pay) comes from the server's payment orders.
+const STEPS = [
+  [/^\/(book|book\/services|book\/care\/[^/]+|book-expert)$/, 1], // looking at services
+  [/^\/book\/(service\/|experts\/|nurse-type$|nursing$|enquiry$)/, 2], // chose a service
+  [/^\/book\/(options|slot|nursing\/dates)$/, 3], // date and time
+  [/^\/book\/nursing\/nurses$/, 4], // nurse
+  [/^\/book\/review$/, 5], // review and pay
+];
+const booking = (d) => (d.kind === 'package' ? getPregnancyPackage(d.packageId)?.name
+  : d.nursing?.packageId ? `Newborn nursing · ${getNursingPackage(d.nursing.packageId)?.name ?? ''}`
+  : getService(d.serviceId)?.name) ?? '';
+function BookingSteps({ path }) {
+  const { db, draft, session, apiBase } = useStore();
+  const sent = useRef('');
+  const step = STEPS.find(([re]) => re.test(path))?.[1];
+  const service = booking(draft);
+  useEffect(() => {
+    const key = `${step}|${service}`;
+    if (!step || !session || apiBase == null || sent.current === key) return;
+    sent.current = key;
+    sendStep(apiBase, { customer: db.customer.id, step, service });
+  }, [step, service]);
+  return null;
+}
+
 const TABS = [
   ['home', '/home', 'house', 'Home'],
   ['bookings', '/bookings', 'calendar-check', 'My Bookings'],
@@ -91,6 +123,7 @@ function App() {
 
   return html`<div class=${showNav ? 'app with-nav' : 'app no-nav'}>
     <main><${Screen} key=${path} ...${params} /></main>
+    <${BookingSteps} path=${path} />
     ${showNav && html`<nav class="bottom-nav" aria-label="Main">
       <div class="nav-brand" aria-hidden="true"><${Logo} /></div>
       ${TABS.map(([id, to, icon, label]) => html`<button class=${tab === id ? 'active' : ''} aria-current=${tab === id ? 'page' : undefined} onClick=${() => { if (id === 'book') startBooking(); startTab(to); }}>
@@ -101,10 +134,19 @@ function App() {
       <div class="ack-box" role="alertdialog" aria-modal="true" aria-labelledby="ack-t" aria-describedby="ack-b">
         <span class="ack-ic"><${Icon} name="calendar-check" size=${26} /></span>
         <h2 id="ack-t">${ack.title}</h2>
-        <p id="ack-b">${ack.body}</p>
-        <button class="btn primary block" style="border-radius:999px" ref=${(b) => b?.focus()} onClick=${() => markRead(ack.id)}>OK</button>
+        ${ack.extra ? html`<div id="ack-b">
+            <p class="ack-lead">${ack.extra.nurse} is unavailable on ${fmtDateRuns(ack.extra.missed)}.</p>
+            <p>As no backup nurse is available, we've extended your care package by ${ack.extra.days === 1 ? 'one day' : `${ack.extra.days} days`} at no additional cost.</p>
+          </div>
+          <dl class="ack-dates">
+            <div><dt>Original end date</dt><dd><s>${yearDate(ack.extra.oldEnd)}</s></dd></div>
+            <div class="new"><dt>Revised end date</dt><dd>${yearDate(ack.extra.newEnd)}</dd></div>
+          </dl>`
+        : html`<p id="ack-b">${ack.body}</p>`}
+        <button class="btn primary block ack-ok" ref=${(b) => b?.focus()} onClick=${() => markRead(ack.id)}>Got it</button>
       </div>
     </div>`}
+    ${!ack && html`<${VisitRating} />`}
   </div>`;
 }
 

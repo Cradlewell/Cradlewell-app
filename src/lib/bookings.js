@@ -187,9 +187,10 @@ export function confirmConsultBooking(db, draft, pay) {
   const classes = cls && classDates(db, now, cls, pro, option.sessions, addDays(firstClass, 365), service.name, firstClass, draft.calOpen ?? null);
   if (classes?.error) return { db, error: classes.error };
   // Times come from the app; the number of sessions and their length come from the option that is paid for.
+  // A pack of private sessions: only the first is booked now (see oneByOne below).
   const asked = cls ? classes.dates.map((d) => ({ date: d, start: cls.start })) : cal ? [{ date: cal.date, start: cal.start }]
-    : draft.sessions?.length ? draft.sessions : [{ date: draft.date, start: draft.time }];
-  if (!cal && asked.length !== option.sessions) return { db, error: 'Not every session could be scheduled. Please choose the date and time again.' };
+    : [{ date: draft.date, start: draft.time }];
+  if (cls && asked.length !== option.sessions) return { db, error: 'Not every session could be scheduled. Please choose the date and time again.' };
   if (!asked.every((s) => validDateTime(s?.date, s?.start))) return { db, error: 'Please choose the date and time again.' };
   if (cal) {
     // Cal.com decides if the expert is free; these are the app's own rules, checked before Cal.com is asked.
@@ -204,9 +205,9 @@ export function confirmConsultBooking(db, draft, pay) {
     : cal ? [{ date: cal.date, start: cal.start, end: cal.end }]
     : asked.map((s) => ({ date: s.date, start: s.start, end: fromMin(toMin(s.start) + option.duration) }))
       .sort((a, b) => absMin(a.date, a.start) - absMin(b.date, b.start));
-  // A pack of sessions with an expert on Cal.com: only the first session is booked now (at the Cal.com time); the
-  // family books the others one at a time after each session, like the sessions in a package (oneByOne).
-  const oneByOne = !!cal && option.sessions > 1;
+  // A pack of private sessions (e.g. Mental Wellness, 2 sessions): only the first session is booked now; the family
+  // books each next one after the one before, like the sessions in a package (oneByOne). It stays one booking.
+  const oneByOne = !cls && option.sessions > 1;
   // A pack of sessions is used within its validity, counted from the first session.
   const lastDay = option.validityDays && !cls ? addDays(planned[0].date, option.validityDays) : null;
   if (lastDay && planned.some((s) => s.date > lastDay)) return { db, error: `All sessions must be on or before ${fmtDate(lastDay)}, ${option.validityDays} days after the first one.` };
@@ -430,7 +431,7 @@ const hasIncludes = (b) => !b.extendsBookingId || (!b.rescueNight && !b.selfBook
 // Online sessions a booking includes: a pregnancy package's services, or a nurse + expert package's consultations.
 export function includedItems(booking) {
   if (booking.type === 'package') return booking.includes ?? [];
-  // A pack of sessions with a Cal.com expert: the sessions after the first are booked one at a time, with her.
+  // A pack of private sessions: the sessions after the first are booked one at a time, with the same expert.
   if (booking.type === 'consult' && booking.oneByOne) return [{ serviceId: booking.serviceId, sessions: booking.sessionsTotal, proId: booking.proId }];
   if (booking.type === 'nursing' && hasIncludes(booking)) {
     const pkg = getNursingPackage(booking.packageId);

@@ -144,9 +144,21 @@ async function nurseOnly(req) {
   const claim = nurseClaim(bearer(req));
   if (claim) {
     const [[n]] = await db().query("SELECT id, name, phone, email, staff_id FROM professionals WHERE id = ? AND kind = 'nurse' AND active = 1", [claim.id]);
-    if (n?.email && nurseTokenValid(claim, nurseKey(n))) return n;
+    if (n?.email && nurseTokenValid(claim, nurseKey(n))) { nurseSeenNow(n.id); return n; }
   }
   throw fail(401, 'Please sign in again.');
+}
+// Is the nurse online (her internet on, the nurse app reaching this server)? The app calls in every minute while it is
+// open, every few seconds in a chat, and with her location during visits. A family's message counts as delivered when
+// she is online, or as soon as she next comes online. shortcut: kept in this process's memory, so after a restart she
+// shows offline until her app next calls in; fine for one server.
+const NURSE_ONLINE_MS = 2 * 60e3;
+const nurseSeen = new Map();
+const nurseOnline = (id) => Date.now() - (nurseSeen.get(id) ?? 0) < NURSE_ONLINE_MS;
+function nurseSeenNow(id) {
+  nurseSeen.set(id, Date.now());
+  db().query("UPDATE chat_messages SET delivered_ms = ? WHERE nurse_id = ? AND sender = 'family' AND delivered_ms IS NULL", [Date.now(), id])
+    .catch((e) => console.log('Chat delivered mark failed:', e.message));
 }
 
 // The signed-in nurse: her details (staffId: the Nurse ID the care team set in the dashboard, '' if none), her visits,
@@ -383,6 +395,131 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, trip: { status: trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
 }, { admin: false });
 
+// ===== Visit feedback: the nurse's 1 to 5 stars and what she could do better, for every visit, 30 minutes after check-out ====
+// The family's app covers every screen with the question until it is answered (no skip). Visits checked out more than
+// RATE_WITHIN_DAYS ago are not asked any more, so a family back after a long break is not met by a long queue.
+const RATE_AFTER_MIN = 30;
+const RATE_WITHIN_DAYS = 7;
+// GET /api/app/rating?customer -> { visit: { bookingId, date, start, end, nurseId, nurseName } | null }: the oldest visit due.
+route('GET', '/api/app/rating', async ({ req, query }) => {
+  const id = query.get('customer');
+  await ownOnly(req, id);
+  rateLimit(id, 'rating-read', 30, 60e3);
+  const t = now(); const at = `${t.date} ${t.time}:00`;
+  const [[v]] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by AS nurse_id, s.start, s.end, p.name
+    FROM shift_checks c JOIN bookings b ON b.id = c.booking_id AND b.customer_id = ?
+    LEFT JOIN visit_ratings r ON r.booking_id = c.booking_id AND r.date = c.date
+    LEFT JOIN nurse_shifts s ON s.booking_id = c.booking_id AND s.date = c.date
+    LEFT JOIN professionals p ON p.id = c.checked_out_by
+    WHERE r.booking_id IS NULL AND c.checked_out_at <= DATE_SUB(?, INTERVAL ? MINUTE) AND c.checked_out_at >= DATE_SUB(?, INTERVAL ? DAY)
+    ORDER BY c.checked_out_at LIMIT 1`, [id, at, RATE_AFTER_MIN, at, RATE_WITHIN_DAYS]);
+  return { visit: v ? { bookingId: v.booking_id, date: v.date, start: v.start, end: v.end, nurseId: v.nurse_id, nurseName: v.name ?? 'your nurse' } : null };
+}, { admin: false });
+// "What could {nurse} do better?": one choice (labels in src/lib/feedback.js); 'other' needs a few words.
+const NURSE_TOPICS = ['behaviour', 'hygiene', 'punctuality', 'feeding', 'satisfied', 'other'];
+// POST /api/app/rating { customer, booking, date, stars (1-5), choice?, reason? (with 'other', up to 500 characters) } -> { ok }
+route('POST', '/api/app/rating', async ({ req, body }) => {
+  const id = body?.customer;
+  await ownOnly(req, id);
+  rateLimit(id, 'rating-send', 20, 60e3);
+  const stars = Number(body?.stars);
+  if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw fail(400, 'Please choose 1 to 5 stars.');
+  const choice = NURSE_TOPICS.includes(body?.choice) ? body.choice : null;
+  const reason = choice === 'other' && typeof body?.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+  if (choice === 'other' && !reason) throw fail(400, 'Please tell us what went wrong.');
+  const [[c]] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by FROM shift_checks c JOIN bookings b ON b.id = c.booking_id AND b.customer_id = ?
+    WHERE c.booking_id = ? AND c.date = ? AND c.checked_out_at IS NOT NULL`, [id, String(body?.booking ?? ''), String(body?.date ?? '')]);
+  if (!c) throw fail(404, 'This visit is not finished yet.');
+  // A second tap (or a second phone) keeps the first answer.
+  await db().query(`INSERT IGNORE INTO visit_ratings (booking_id, date, customer_id, nurse_id, stars, choice, reason, created_ms)
+    VALUES (?,?,?,?,?,?,?,?)`, [c.booking_id, c.date, id, c.checked_out_by, stars, choice, reason || null, Date.now()]);
+  return { ok: true };
+}, { admin: false });
+// GET /api/admin/ratings -> [{ nurseId, bookingId, date, start, end, shift (day | night | ''), family, area, stars, choice, reason, at, ratedOn }], newest first.
+// date: the visit; ratedOn: the day (IST) the family sent it.
+route('GET', '/api/admin/ratings', async () => {
+  const [rows] = await db().query(`SELECT r.*, cu.name AS family, cu.area, s.start, s.end, s.shift_type FROM visit_ratings r
+    LEFT JOIN customers cu ON cu.id = r.customer_id
+    LEFT JOIN nurse_shifts s ON s.booking_id = r.booking_id AND s.date = r.date
+    ORDER BY r.created_ms DESC`);
+  return rows.map((r) => ({ nurseId: r.nurse_id, bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, shift: r.shift_type ?? '', family: r.family ?? 'Removed family', area: r.area ?? '',
+    stars: r.stars, choice: r.choice, reason: r.reason, at: Number(r.created_ms), ratedOn: new Date(Number(r.created_ms) + 330 * 60e3).toISOString().slice(0, 10) }));
+});
+
+// ===== Admin: travel allowance: the bills and requests nurses send from the nurse app ==================================
+// The nurse server (its travel.mjs) writes nurse_travel_bills and nurse_travel_requests in this same database; this
+// dashboard reads them and decides. A submitted bill counts at once when its amount was read, its date matches, it is
+// not a copy and is under the limit for one bill, and she has no open request for that day; otherwise it waits for
+// approval. Her requests wait for approval too; an approved request with an amount is money, as on the nurse server.
+const BILL_LIMIT = Number(process.env.TRAVEL_BILL_LIMIT ?? 500); // the nurse server's limit for one bill
+const noTable = (e) => { if (e.errno === 1146) return [[]]; throw e; }; // the nurse server has not made the tables yet
+const REQUEST_LABELS = { date: 'Bill dated a different day', nobill: 'Travelled without a bill', amount: 'Amount read is wrong',
+  unread: 'Bill could not be read', limit: 'Allow more than the limit' };
+const money2 = (v) => (v == null ? null : Math.round(Number(v) * 100) / 100);
+async function travelAll() {
+  const [bills] = await db().query(`SELECT id, nurse_id, date, status, amount, ocr_state, ocr_amount, ocr_date, copy_of, note
+    FROM nurse_travel_bills WHERE status <> 'draft' ORDER BY date DESC, id DESC`).catch(noTable);
+  const [reqs] = await db().query('SELECT id, nurse_id, date, type, other, details, amount, status, reply FROM nurse_travel_requests ORDER BY date DESC, id DESC').catch(noTable);
+  const open = new Set(reqs.filter((r) => r.status === 'open').map((r) => `${r.nurse_id}|${r.date}`));
+  // A request asking for the amount of a bill she sent that day (not sent back): maybe the same bill twice.
+  const billed = new Set(bills.filter((b) => b.status !== 'returned').map((b) => `${b.nurse_id}|${b.date}|${money2(b.amount ?? b.ocr_amount)}`));
+  return {
+    bills: bills.map((b) => {
+      const read = money2(b.ocr_amount);
+      const why = b.status !== 'pending' ? '' : open.has(`${b.nurse_id}|${b.date}`) ? 'She sent a request for this day'
+        : b.ocr_state === 'waiting' ? 'Still being read' : read == null ? 'Amount could not be read' : b.copy_of ? 'Same as a bill uploaded before'
+        : b.ocr_date && b.ocr_date !== b.date ? `Bill is dated ${b.ocr_date}` : BILL_LIMIT > 0 && read > BILL_LIMIT ? `Over the ₹${BILL_LIMIT} limit for one bill` : '';
+      const state = ['approved', 'paid'].includes(b.status) || (b.status === 'pending' && !why) ? 'added' : b.status === 'pending' ? 'waiting' : 'rejected';
+      return { id: b.id, nurseId: b.nurse_id, date: b.date, state, paid: b.status === 'paid', amount: money2(b.amount) ?? read, read, why, note: b.note ?? '' };
+    }),
+    requests: reqs.map((r) => ({ id: r.id, nurseId: r.nurse_id, date: r.date, type: r.type, label: r.type === 'other' ? r.other : REQUEST_LABELS[r.type] ?? r.type,
+      details: r.details, amount: money2(r.amount), status: r.status === 'open' ? 'waiting' : ['accepted', 'paid'].includes(r.status) ? 'approved' : 'rejected',
+      paid: r.status === 'paid', reply: r.reply ?? '', sameBill: r.amount != null && billed.has(`${r.nurse_id}|${r.date}|${money2(r.amount)}`) })),
+  };
+}
+// GET /api/admin/travel -> { bills: [{ id, nurseId, date, state: added | waiting | rejected, paid, amount, read, why, note }],
+//   requests: [{ id, nurseId, date, type, label, details, amount, status: waiting | approved | rejected, paid, reply, sameBill }] }
+route('GET', '/api/admin/travel', travelAll);
+// GET /api/admin/travel/count -> { waiting }: bills and requests waiting for approval (the sidebar badge).
+route('GET', '/api/admin/travel/count', async () => {
+  const t = await travelAll();
+  return { waiting: t.bills.filter((b) => b.state === 'waiting').length + t.requests.filter((r) => r.status === 'waiting').length };
+});
+// GET /api/admin/travel/photo?id -> the bill photo.
+route('GET', '/api/admin/travel/photo', async ({ res, query }) => {
+  const [[b]] = await db().query('SELECT photo FROM nurse_travel_bills WHERE id = ?', [Number(query.get('id')) || 0]).catch(noTable);
+  if (!b) throw fail(404, 'Photo not found.');
+  res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': b.photo.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.end(b.photo);
+});
+// POST /api/admin/travel/bill { id, approve: true, amount } | { id, approve: false, note } -> { ok }: a waiting bill.
+route('POST', '/api/admin/travel/bill', async ({ body }) => {
+  const id = Number(body?.id) || 0;
+  if (body?.approve === true) {
+    const amount = Number(body?.amount);
+    if (!/^\d{1,5}(\.\d{1,2})?$/.test(String(body?.amount ?? '').trim()) || amount <= 0 || amount > 20000) throw fail(400, 'Type the amount in rupees (for example 41.50), up to 20,000.');
+    const [r] = await db().query("UPDATE nurse_travel_bills SET status = 'approved', amount = ?, note = NULL, decided_at = NOW() WHERE id = ? AND status = 'pending' AND copy_of IS NULL", [amount, id]);
+    if (!r.affectedRows) throw fail(409, 'This bill was already answered, or it is a copy of another bill (reject it). Reload the page.');
+    return { ok: true };
+  }
+  const note = String(body?.note ?? '').trim().slice(0, 200);
+  if (note.length < 3) throw fail(400, 'Write why the bill is rejected, for example: too blurry to read.');
+  const [r] = await db().query("UPDATE nurse_travel_bills SET status = 'returned', amount = NULL, note = ?, decided_at = NOW() WHERE id = ? AND status = 'pending'", [note, id]);
+  if (!r.affectedRows) throw fail(409, 'This bill was already answered. Reload the page.');
+  await db().query('UPDATE nurse_travel_bills SET copy_of = NULL WHERE copy_of = ?', [id]);
+  return { ok: true };
+});
+// POST /api/admin/travel/request { id, approve, reply? } -> { ok }: an open request (a reply is needed to reject).
+// An approved request with an amount adds that amount.
+route('POST', '/api/admin/travel/request', async ({ body }) => {
+  const reply = String(body?.reply ?? '').trim().slice(0, 200);
+  if (body?.approve !== true && reply.length < 3) throw fail(400, 'Write why the request is rejected.');
+  const [r] = await db().query("UPDATE nurse_travel_requests SET status = ?, reply = ?, decided_at = NOW() WHERE id = ? AND status = 'open'",
+    [body?.approve === true ? 'accepted' : 'declined', reply || null, Number(body?.id) || 0]);
+  if (!r.affectedRows) throw fail(409, 'This request was already answered. Reload the page.');
+  return { ok: true };
+});
+
 // ===== Chat: a family and the nurses who visit them (any time) =====================================================
 // Messages between a family and a nurse who has (or had) a shift with them, kept in chat_messages. Open 24/7.
 // Text, files (chat_files: photo, PDF or Word, up to 10 MB), edits, deletes and one pinned message per chat. Messages
@@ -404,15 +541,19 @@ function chatFileOut(id, name, type, size) {
   const exp = Date.now() + 24 * 3600e3;
   return { name, type, size: Number(size), url: `/api/app/chat/file?id=${id}&exp=${exp}&sig=${chatFileSig(id, exp)}` };
 }
-const CHAT_MSG = `SELECT m.id, m.sender, m.body, m.at_ms, m.edited_ms, m.pinned_ms, m.deleted_ms, f.name AS file_name, f.type AS file_type, f.size AS file_size
+const CHAT_MSG = `SELECT m.id, m.sender, m.body, m.at_ms, m.read_ms, m.delivered_ms, m.edited_ms, m.pinned_ms, m.deleted_ms, f.name AS file_name, f.type AS file_type, f.size AS file_size
   FROM chat_messages m LEFT JOIN chat_files f ON f.message_id = m.id`;
+// status (the sender's ticks): 'sent' (one tick: the nurse is offline), 'delivered' (two ticks: it reached her app),
+// 'read' (two green ticks: she opened the chat).
+const chatStatus = (r) => (r.read_ms != null ? 'read' : r.delivered_ms != null ? 'delivered' : 'sent');
 const chatOut = (r) => (r.deleted_ms != null ? { id: r.id, from: r.sender, text: r.body, atMs: Number(r.at_ms), deleted: true }
-  : { id: r.id, from: r.sender, text: r.body, atMs: Number(r.at_ms), edited: r.edited_ms != null, pinned: r.pinned_ms != null,
+  : { id: r.id, from: r.sender, text: r.body, atMs: Number(r.at_ms), edited: r.edited_ms != null, pinned: r.pinned_ms != null, status: chatStatus(r),
     file: r.file_name ? chatFileOut(r.id, r.file_name, r.file_type, r.file_size) : null });
 // Messages after id `after` (the latest 200 when after is 0), oldest first; the reader's unread ones from the other side are marked read.
 async function chatRead(customerId, nurseId, after, reader) {
   const [rows] = await db().query(`${CHAT_MSG} WHERE m.customer_id = ? AND m.nurse_id = ? AND m.id > ? ORDER BY m.id DESC LIMIT 200`, [customerId, nurseId, Number(after) || 0]);
-  await db().query('UPDATE chat_messages SET read_ms = ? WHERE customer_id = ? AND nurse_id = ? AND sender <> ? AND read_ms IS NULL', [Date.now(), customerId, nurseId, reader]);
+  const t = Date.now();
+  await db().query('UPDATE chat_messages SET read_ms = ?, delivered_ms = COALESCE(delivered_ms, ?) WHERE customer_id = ? AND nurse_id = ? AND sender <> ? AND read_ms IS NULL', [t, t, customerId, nurseId, reader]);
   return rows.reverse().map(chatOut);
 }
 // The pinned message of a chat, or null.
@@ -423,9 +564,9 @@ const chatPinned = async (customerId, nurseId) => {
 const chatUnread = async (customerId, nurseId, reader) => (await db().query(
   'SELECT COUNT(*) AS n FROM chat_messages WHERE customer_id = ? AND nurse_id = ? AND sender <> ? AND read_ms IS NULL', [customerId, nurseId, reader]))[0][0].n;
 async function chatSend(customerId, nurseId, sender, text) {
-  const at = Date.now();
-  const [r] = await db().query('INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms) VALUES (?,?,?,?,?)', [customerId, nurseId, sender, text, at]);
-  return { id: r.insertId, from: sender, text, atMs: at };
+  const at = Date.now(), delivered = sender === 'family' && nurseOnline(nurseId) ? at : null;
+  const [r] = await db().query('INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms, delivered_ms) VALUES (?,?,?,?,?,?)', [customerId, nurseId, sender, text, at, delivered]);
+  return { id: r.insertId, from: sender, text, atMs: at, status: delivered ? 'delivered' : 'sent' };
 }
 
 // Deletes chat messages (and their files) sent more than 48 hours ago. Runs every hour; without MySQL it tries again next time.
@@ -502,15 +643,15 @@ route('POST', '/api/app/chat/file', async ({ req, body }) => {
   const type = CHAT_FILE_TYPES.find(([, is]) => is(buf, name))?.[0];
   if (!type) throw fail(400, 'Send a photo (JPG, PNG, WebP), a PDF or a Word file.');
   if (!await chatPair(id, nurseId)) throw fail(404, 'This nurse has no visits with you.');
-  const at = Date.now();
+  const at = Date.now(), delivered = nurseOnline(nurseId) ? at : null;
   const msgId = await tx(async (conn) => {
-    const [r] = await conn.query('INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms) VALUES (?,?,?,?,?)', [id, nurseId, 'family', name, at]);
+    const [r] = await conn.query('INSERT INTO chat_messages (customer_id, nurse_id, sender, body, at_ms, delivered_ms) VALUES (?,?,?,?,?,?)', [id, nurseId, 'family', name, at, delivered]);
     await conn.query('INSERT INTO chat_files (message_id, name, type, size, data) VALUES (?,?,?,?,?)', [r.insertId, name, type, buf.length, buf]);
     return r.insertId;
   });
   const [[cu]] = await db().query('SELECT name FROM customers WHERE id = ?', [id]);
   pushNurse(nurseId, { title: cu?.name ?? 'Family', body: `${type.startsWith('image/') ? 'Photo' : 'File'}: ${name}`, data: { type: 'chat', customerId: id } });
-  return { message: { id: msgId, from: 'family', text: name, atMs: at, file: chatFileOut(msgId, name, type, buf.length) } };
+  return { message: { id: msgId, from: 'family', text: name, atMs: at, status: delivered ? 'delivered' : 'sent', file: chatFileOut(msgId, name, type, buf.length) } };
 }, { admin: false });
 
 // A message of this chat that is not deleted, or 404. own: only one the family sent.
@@ -603,6 +744,22 @@ route('POST', '/api/app/install', async ({ req, body }) => {
   await db().query(`INSERT INTO app_installs (install_id, platform, customer_id, first_seen, last_seen) VALUES (?,?,?,?,?)
     ON DUPLICATE KEY UPDATE last_seen = VALUES(last_seen), customer_id = COALESCE(VALUES(customer_id), customer_id)`,
   [installId, platform, /^[A-Za-z0-9-]{1,20}$/.test(customerId ?? '') ? customerId : null, d, d]);
+  return { ok: true };
+}, { admin: false });
+
+// The furthest booking step this family reached (1 services … 5 review and pay) and what they were booking then.
+// Only ever goes up, so the dashboard shows where a family who never paid stopped (src/main.js sends it).
+route('POST', '/api/app/step', async ({ req, body }) => {
+  const id = String(body.customer ?? '');
+  await ownOnly(req, id);
+  rateLimit(clientIp(req), 'step', 300, 3600e3);
+  const step = Number(body.step);
+  if (!Number.isInteger(step) || step < 1 || step > 5) throw fail(400, 'step must be 1 to 5.');
+  const service = String(body.service ?? '').slice(0, 80);
+  // MySQL sets these left to right: step must come last, so the two IFs still compare with the old step.
+  await db().query(`INSERT INTO booking_steps (customer_id, step, service, at_ms) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE
+    service = IF(VALUES(step) >= step, VALUES(service), service), at_ms = IF(VALUES(step) >= step, VALUES(at_ms), at_ms), step = GREATEST(step, VALUES(step))`,
+  [id, step, service, Date.now()]);
   return { ok: true };
 }, { admin: false });
 
@@ -944,11 +1101,17 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
 // ===== Customer accounts (sign up, sign in, Continue with Google) =============================
 // A customer's data can only be read or changed with their own sign-in token (or by the care team
 // signed in to the dashboard). Without a server the demo families still work in the app on their own.
+// The family's app reached this server (it checks in every 4 seconds while open), so they are online: the nurse's
+// messages waiting for them count as delivered (two ticks in the nurse app).
+function familySeenNow(id) {
+  db().query("UPDATE chat_messages SET delivered_ms = ? WHERE customer_id = ? AND sender = 'nurse' AND delivered_ms IS NULL", [Date.now(), id])
+    .catch((e) => console.log('Chat delivered mark failed:', e.message));
+}
 async function ownOnly(req, id) {
   const claim = tokenClaim(bearer(req));
   if (id && claim?.id === id) {
     const [[row]] = await db().query('SELECT password_hash FROM customers WHERE id = ?', [id]);
-    if (row && tokenValid(claim, row.password_hash)) return;
+    if (row && tokenValid(claim, row.password_hash)) { familySeenNow(id); return; }
   }
   if (isAdmin(req)) return;
   throw fail(401, 'Please sign in again.');
@@ -1515,27 +1678,27 @@ function packagesSold(bookings, inPeriod) {
   const preg = sold.filter((b) => b.type === 'package');
   const pregnancy = {
     ...total(preg),
-    rows: packageData.pregnancy.filter((p) => p.enabled).map((p) => ({ label: p.label ?? `Month ${p.months[0]}`, count: preg.filter((b) => pkgOf(b) === p.id).length })),
+    rows: packageData.pregnancy.filter((p) => p.enabled).map((p) => ({ label: p.label ?? `Month ${p.months[0]}`, ...total(preg.filter((b) => pkgOf(b) === p.id)) })),
   };
 
   const care = sold.filter((b) => b.type === 'nursing');
   const nursing = {
     ...total(care),
-    rows: [...packageData.nursing.filter((p) => p.enabled && !p.extension).map((p) => ({ label: p.name, count: care.filter((b) => !b.extends_booking_id && pkgOf(b) === p.id).length })),
-      { label: 'Care extensions', count: care.filter((b) => b.extends_booking_id).length }],
+    rows: [...packageData.nursing.filter((p) => p.enabled && !p.extension).map((p) => ({ label: p.name, ...total(care.filter((b) => !b.extends_booking_id && pkgOf(b) === p.id)) })),
+      { label: 'Care extensions', ...total(care.filter((b) => b.extends_booking_id)) }],
   };
 
-  // Expert sessions sold: single sessions and packs of sessions, e.g. "Nutrition · 1 session", "Postnatal Yoga · 4 sessions".
+  // Expert sessions sold: one row per service; each booking counts once, whatever number of sessions it holds.
   // The free care consultation is not a sale.
   const expertSold = sold.filter((b) => b.type === 'consult' && b.service_id !== 'free-consult');
   // Removed or switched-off services are not listed (anything sold of them still counts, as "Other").
   const onSale = (id) => services.some((x) => x.id === id && !x.removed && x.active !== false);
-  const expertRows = Object.entries(packageData.consultation).filter(([serviceId]) => onSale(serviceId)).flatMap(([serviceId, opts]) => opts.filter((o) => o.price > 0).map((o) => ({
-    label: `${services.find((x) => x.id === serviceId).name.replace(/ Consultation$/, '')} · ${o.sessions} session${o.sessions > 1 ? 's' : ''}`,
-    count: expertSold.filter((b) => b.service_id === serviceId && b.data?.optionId === o.id).length,
-  })));
+  const expertRows = Object.entries(packageData.consultation).filter(([id, opts]) => onSale(id) && opts.some((o) => o.price > 0)).map(([serviceId]) => ({
+    label: services.find((x) => x.id === serviceId).name.replace(/ Consultation$/, ''),
+    ...total(expertSold.filter((b) => b.service_id === serviceId)),
+  }));
   // Packages no longer on sale (or renamed) still count: shown as "Other".
-  const withOther = (x) => { const rest = x.count - x.rows.reduce((n, r) => n + r.count, 0); return rest > 0 ? { ...x, rows: [...x.rows, { label: 'Other', count: rest }] } : x; };
+  const withOther = (x) => { const rest = x.count - x.rows.reduce((n, r) => n + r.count, 0); return rest > 0 ? { ...x, rows: [...x.rows, { label: 'Other', count: rest, amount: x.amount - x.rows.reduce((n, r) => n + r.amount, 0) }] } : x; };
   return { pregnancy: withOther(pregnancy), nursing: withOther(nursing), expert: withOther({ ...total(expertSold), rows: expertRows }) };
 }
 
@@ -1632,9 +1795,15 @@ route('GET', '/api/admin/customers', async () => {
       (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id) AS bookings,
       (SELECT COUNT(*) FROM nurse_shifts s WHERE s.customer_id = c.id AND s.date >= ?) AS visitsLeft,
       (SELECT COUNT(*) FROM sessions s WHERE s.customer_id = c.id AND s.status = 'confirmed' AND s.date >= ?) AS sessionsLeft,
-      (SELECT COUNT(*) FROM enquiries e WHERE e.customer_id = c.id AND e.status = 'received' AND JSON_UNQUOTE(JSON_EXTRACT(e.data, '$.type')) = 'delete-account') > 0 AS deleteAsked
-    FROM customers c ORDER BY c.id`, [t.date, t.date]);
-  return rows.map((r) => ({ ...r, signedUp: !!r.signedUp, deleteAsked: !!r.deleteAsked, bookings: Number(r.bookings), visitsLeft: Number(r.visitsLeft), sessionsLeft: Number(r.sessionsLeft) }));
+      (SELECT COUNT(*) FROM enquiries e WHERE e.customer_id = c.id AND e.status = 'received' AND JSON_UNQUOTE(JSON_EXTRACT(e.data, '$.type')) = 'delete-account') > 0 AS deleteAsked,
+      bs.step, bs.service AS stepService, bs.at_ms AS stepAt,
+      (SELECT MAX(po.created_at) FROM payment_orders po WHERE po.customer_id = c.id) AS payOpenedAt
+    FROM customers c LEFT JOIN booking_steps bs ON bs.customer_id = c.id ORDER BY c.id`, [t.date, t.date]);
+  // Where a family stopped booking: 6 = opened the payment (Razorpay) but did not pay; 0 = only signed up.
+  return rows.map(({ step, stepService, stepAt, payOpenedAt, ...r }) => ({ ...r, signedUp: !!r.signedUp, deleteAsked: !!r.deleteAsked, bookings: Number(r.bookings),
+    visitsLeft: Number(r.visitsLeft), sessionsLeft: Number(r.sessionsLeft),
+    stopped: payOpenedAt ? { step: 6, service: stepService ?? '', at: Number(payOpenedAt) }
+      : step ? { step: Number(step), service: stepService, at: Number(stepAt) } : { step: 0, service: '', at: null } }));
 });
 
 // Families who have paid for at least one service: what they bought, how much they paid, and whether care is still going.
@@ -1738,7 +1907,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
       await conn.query('DELETE FROM messages WHERE booking_id IN (?)', [ids]);
     }
     await conn.query("DELETE FROM messages WHERE recipient_kind = 'family' AND recipient_id = ?", [id]);
-    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries']) {
+    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries', 'visit_ratings', 'booking_steps']) {
       await conn.query(`DELETE FROM ${table} WHERE customer_id = ?`, [id]);
     }
     await conn.query("UPDATE bookings SET status = 'cancelled' WHERE customer_id = ? AND status <> 'completed'", [id]);
@@ -2505,6 +2674,9 @@ route('GET', '/api/admin/board', async ({ query }) => {
   const L = await lookups();
   const shifts = await allShifts(addDays(from, -1));
   const leaves = await loadLeaves();
+  // Visits the nurse checked out of: shown green on the board.
+  const [outs] = await db().query('SELECT booking_id, date FROM shift_checks WHERE checked_out_at IS NOT NULL AND date BETWEEN ? AND ?', [from, dates.at(-1)]);
+  const done = new Set(outs.map((o) => `${o.booking_id}|${o.date}`));
   const nurses = L.pros.filter((p) => p.role === 'nurse');
   const coverOf = coveringFor; // see src/lib/cover.js
   return {
@@ -2516,7 +2688,7 @@ route('GET', '/api/admin/board', async ({ query }) => {
         const leave = leaves.find((l) => l.nurseId === n.id && d >= l.from && d <= l.to);
         if (s && leave) return { status: 'needs_cover', customer: L.customers[s.customerId]?.name, bookingId: s.bookingId, shiftType: s.shiftType, reason: leave.reason };
         if (s) return { status: coverOf(s) ? 'cover' : 'booked', customer: L.customers[s.customerId]?.name, area: L.customers[s.customerId]?.area,
-          bookingId: s.bookingId, shiftType: s.shiftType, start: s.start, end: s.end, coverFor: coverOf(s) ? L.proName(coverOf(s)) : null };
+          bookingId: s.bookingId, shiftType: s.shiftType, start: s.start, end: s.end, coverFor: coverOf(s) ? L.proName(coverOf(s)) : null, done: done.has(`${s.bookingId}|${d}`) };
         if (leave) return { status: leave.kind === 'absence' ? 'absent' : 'leave', reason: leave.reason, leaveId: leave.id };
         if (!n.active) return { status: 'inactive' };
         if ((n.weeklyOff ?? [0]).includes(dow(d))) return { status: 'off' };
@@ -2530,7 +2702,9 @@ route('GET', '/api/admin/board', async ({ query }) => {
 route('GET', '/api/admin/experts/calendar', async ({ query }) => {
   const t = now();
   const from = /^\d{4}-\d{2}-\d{2}$/.test(query.get('from') ?? '') ? query.get('from') : t.date; // a bad date would loop forever
-  const dates = datesBetween(from, addDays(from, Math.min(31, Number(query.get('days')) || 7) - 1));
+  // summary=1 (the number cards' period filter): up to a year, each day as counts only (b: booked, f: free).
+  const summary = query.get('summary') === '1';
+  const dates = datesBetween(from, addDays(from, Math.min(summary ? 366 : 31, Number(query.get('days')) || 7) - 1));
   const L = await lookups();
   const [sess] = await db().query(`SELECT * FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND date BETWEEN ? AND ?`, [dates[0], dates.at(-1)]);
   const [blocks] = await db().query('SELECT id, pro_id, date, start, end, reason FROM expert_blocks WHERE date BETWEEN ? AND ?', [dates[0], dates.at(-1)]);
@@ -2555,6 +2729,7 @@ route('GET', '/api/admin/experts/calendar', async ({ query }) => {
         });
         // Sessions at times outside the regular slots (e.g. booked before the hours changed).
         for (const s of mine.filter((x) => !e.schedule.slots.includes(x.start))) slots.push(booked(s));
+        if (summary) return { status: 'work', b: slots.filter((x) => x.status === 'booked').length, f: slots.filter((x) => x.status === 'free').length };
         return { status: 'work', slots: slots.sort((a, b) => a.time.localeCompare(b.time)) };
       }),
     })),

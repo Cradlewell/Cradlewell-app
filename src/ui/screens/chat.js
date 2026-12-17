@@ -132,7 +132,7 @@ function ChatView({ title, phone, me, api }) {
             : html`<div class=${cls} key=${m.id} id=${`msg-${m.id}`} role="button" tabindex="0" aria-haspopup="dialog" aria-label=${`Message options: ${preview(m)}`}
                 onClick=${() => open(m)} onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(m); } }}>
               ${m.file ? html`<${FileLink} file=${m.file} fileUrl=${api.fileUrl} />` : html`<span>${m.text}</span>`}
-              <time class="tiny">${m.pinned && html`<${Icon} name="pin" size=${12} label="Pinned" /> `}${m.edited ? 'Edited · ' : ''}${hhmm(m.atMs)}</time>
+              <span class="chat-meta"><time class="tiny">${m.pinned && html`<${Icon} name="pin" size=${12} label="Pinned" /> `}${m.edited ? 'Edited · ' : ''}${hhmm(m.atMs)}</time>${mine(m) && html`<${Ticks} status=${m.status} />`}</span>
             </div>`}`;
       })}
     </div>
@@ -174,6 +174,14 @@ function ChatView({ title, phone, me, api }) {
       </div>
     </div>`}
   </div>`;
+}
+
+// The ticks on the family's own messages: one tick sent (the nurse is offline), two ticks delivered (her app is online),
+// two green ticks seen (she opened the chat).
+const TICKS = { sent: ['check', 'Sent'], delivered: ['check-check', 'Delivered'], read: ['check-check', 'Seen'] };
+function Ticks({ status = 'sent' }) {
+  const [name, label] = TICKS[status] ?? TICKS.sent;
+  return html`<span class=${`chat-tick ${status}`}><${Icon} name=${name} size=${15} stroke=${2.25} label=${label} /></span>`;
 }
 
 export function FamilyChat({ nurseId }) {

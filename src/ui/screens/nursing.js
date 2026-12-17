@@ -129,10 +129,12 @@ export function NursingDates() {
   const addrError = !address ? (db.addresses.length ? 'Choose the address where the nurse will come, or add a new one.' : 'Add the address where the nurse will come.') : null;
 
   const setStart = (v) => setNursing({ start: v, end: v ? serviceDates(v, pkg.serviceDays, pkg.weeklyOff).at(-1) : '' });
-  // A timing that has already started today moves a start date of today to the next possible day.
+  // A timing that has already started today moves a start date of today to the next possible day; a later timing that
+  // can still start today (6 PM while it is noon) moves the start back to today when it was the first possible day.
   const pickTiming = (shiftId) => {
     const f = firstCareDay(now, { ...n, shiftId }, pkg);
-    setNursing(n.start && n.start < f ? { shiftId, start: f, end: serviceDates(f, pkg.serviceDays, pkg.weeklyOff).at(-1) } : { shiftId });
+    const move = n.start && (n.start < f || (n.start === first && f < first));
+    setNursing(move ? { shiftId, start: f, end: serviceDates(f, pkg.serviceDays, pkg.weeklyOff).at(-1) } : { shiftId });
   };
   const saveAddress = () => {
     if (!addrOk) return;
@@ -161,7 +163,7 @@ export function NursingDates() {
 
       <div class="field"><label>Preferred ${n.shiftType === 'night' ? 'night' : 'day'} shift timings</label>
         <div class="stack-sm">${SHIFT_OPTIONS[n.shiftType].map((s) => html`<button class=${`opt ${n.shiftId === s.id ? 'selected' : ''}`} onClick=${() => pickTiming(s.id)}>
-          <span class="radio"></span>${fmtTimeRange(s.start, s.end)}${n.shiftType === 'night' ? html`<span class="muted small">(ends next morning)</span>` : ''}</button>`)}</div>
+          <span class="radio"></span>${fmtTimeRange(s.start, s.end)}${n.shiftType === 'night' ? html`<span class="muted small">(ends next morning)</span>` : s.end < s.start ? html`<span class="muted small">(ends after midnight)</span>` : ''}</button>`)}</div>
       </div>
 
       <div class="field"><label>Care address <span class="req" aria-label="required">*</span></label>

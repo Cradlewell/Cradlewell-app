@@ -69,6 +69,9 @@ export const googleSignIn = (base, body) => post(base, '/app/google', body);
 // Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
 // Live nurse tracking (src/lib/tracking.js): the nurse's phone sends its position; the family's map reads it.
 export const trackNurse = (base, q) => call(base, `/app/track?${new URLSearchParams(q)}`);
+// Visit ratings (src/ui/rating.js): the next nurse visit to rate, and the family's stars.
+export const ratingDue = (base, q) => call(base, `/app/rating?${new URLSearchParams(q)}`);
+export const ratingSend = (base, body) => post(base, '/app/rating', body);
 
 export const fetchState = (base, customerId) => call(base, `/app/state?customer=${encodeURIComponent(customerId)}`);
 export const fetchVersion = (base, customerId) => call(base, `/version?customer=${encodeURIComponent(customerId)}`).then((r) => r.version);
@@ -79,6 +82,8 @@ export const pushState = (base, db, baseVersion) => call(base, '/app/state', { m
 export const postAction = (base, body) => call(base, '/app/act', { method: 'POST', body: JSON.stringify(body) });
 // Razorpay, step 1: the server prices the booking and makes an order for Razorpay Checkout (see server/api.mjs).
 export const payOrder = (base, body) => post(base, '/app/pay/order', body);
+// How far the family got in booking (server keeps the furthest step). Nothing to do if it fails.
+export const sendStep = (base, body) => post(base, '/app/step', body).catch(() => {});
 
 // Counts this phone or browser once for "App downloads" on the dashboard (sent once per launch).
 // The ID is random and made here the first time; it says nothing about the person.

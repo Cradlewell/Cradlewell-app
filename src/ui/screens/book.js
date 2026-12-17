@@ -5,7 +5,7 @@ import {
   eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes,
   professionals,
 } from '../../lib/catalog.js';
-import { dayStatus, daySlots, nextAvailableSlot, proposeProgramme, slotState } from '../../lib/slots.js';
+import { dayStatus, daySlots, nextAvailableSlot, slotState } from '../../lib/slots.js';
 import { expertCtx, classDates } from '../../lib/bookings.js';
 
 import { fmtDate, fmtTime, fmtTimeRange, addDays, diffDays, toMin } from '../../lib/dates.js';
@@ -260,7 +260,7 @@ export function ConsultOptions() {
   const pro = getPerson(draft.proId);
   const service = getService(draft.serviceId);
   const options = consultOptions(draft.serviceId, pro);
-  const oneByOne = !!pro.calUrl && !groupClass(draft.serviceId); // Cal.com: the first session now, the others one at a time
+  const oneByOne = !groupClass(draft.serviceId); // private sessions: the first now, the others one at a time
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
   return html`<div>
     <${TopBar} title="Choose an option" />
@@ -284,7 +284,7 @@ export function ConsultOptions() {
   </div>`;
 }
 
-// ---------- Step 6: date & time (and programme plan for packages) ----------
+// ---------- Step 6: date & time ----------
 export function SlotPicker() {
   const { db, now, draft, setDraft } = useStore();
   const [showCal, setShowCal] = useState(false);
@@ -302,12 +302,11 @@ export function SlotPicker() {
   const date = draft.date && statusOf(draft.date) !== 'past' ? draft.date : null;
   const time = date && draft.time && (cal ? calTimes(cal, date, option.duration, db.sessions).some((t) => t.time === draft.time && t.available) : !slotState(pro, date, draft.time, option.duration, ctx)) ? draft.time : null;
   const slots = !date ? [] : cal ? calTimes(cal, date, option.duration, db.sessions) : daySlots(pro, date, option.duration, ctx);
-  const isPackage = option.sessions > 1 && !cal;
-  const plan = isPackage && date && time ? proposeProgramme(pro, option, date, time, ctx) : null;
+  const isPackage = option.sessions > 1; // only the first session is chosen now; the others one at a time after it
 
   const pickDate = (d) => { setDraft({ date: d, time: null, sessions: [] }); setShowCal(false); };
   const cont = () => {
-    setDraft({ date, time, sessions: plan ? plan.sessions : [] });
+    setDraft({ date, time, sessions: [] });
     navigate('/book/review');
   };
   const calStatus = (d) => { const s = statusOf(d); return s === 'past' ? 'past' : s === 'available' ? 'available' : s === 'full' ? 'booked' : 'off'; };
@@ -326,38 +325,16 @@ export function SlotPicker() {
         ? html`<div class="card"><${MonthCalendar} initialMonth=${(date ?? now.date).slice(0, 7)} selectedDates=${date ? [date] : []} statusOf=${calStatus} onPick=${pickDate}
             legend=${[['available', 'Available'], ['booked', 'Fully booked'], ['off', 'Leave / not working']]} /></div>`
         : html`<${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${pickDate} statusOf=${statusOf} />`}
-      ${cal && option.sessions > 1 && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Choose your first session. You book the other ${option.sessions - 1} one at a time in My Bookings, each after the one before.</span></div>`}
+      ${isPackage && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Choose your first session. You book the other ${option.sessions - 1} one at a time in My Bookings, each after the one before.</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
-        <div class="slots">
-          ${slots.map((s) => html`<button class=${`slot ${time === s.time ? 'selected' : ''}`} disabled=${!s.available}
-            aria-label=${`${fmtTime(s.time)}${s.reason ? `, unavailable: ${s.reason}` : ''}`} title=${s.reason || ''}
+        ${slots.some((s) => s.available) ? html`<div class="slots">
+          ${slots.filter((s) => s.available).map((s) => html`<button class=${`slot ${time === s.time ? 'selected' : ''}`}
             onClick=${() => setDraft({ time: s.time, sessions: [] })}>${fmtTime(s.time)}</button>`)}
-        </div>
-        ${slots.some((s) => !s.available) && html`<p class="tiny muted">Greyed-out times are booked, already passed, or clash with another of your sessions.</p>`}`}
+        </div>` : html`<p class="muted small">No free times on this day. Please choose another date.</p>`}`}
       ${!date && (!cal || cal.status === 'ready') && html`<p class="muted small">Choose a date to see available times.</p>`}
 
-      ${plan && html`<div class="card stack">
-        <div class="section-title">Your programme plan</div>
-        <dl class="kv">
-          <dt>Programme start</dt><dd>${fmtDate(plan.sessions[0].date, 'full')}</dd>
-          <dt>Frequency</dt><dd>${option.frequencyDays === 7 ? 'Weekly' : `Every ${option.frequencyDays} days`}</dd>
-          <dt>Number of sessions</dt><dd>${option.sessions}</dd>
-          <dt>Programme end</dt><dd>${fmtDate(plan.sessions[plan.sessions.length - 1].date, 'full')}</dd>
-          <dt>Package validity</dt><dd>${option.validityDays} days (until ${fmtDate(addDays(plan.sessions[0].date, option.validityDays), 'short')})</dd>
-          <dt>Total</dt><dd class="strong"><${OfferPrice} target=${service.id} price=${option.price} /></dd>
-        </dl>
-        <div class="strong small">Proposed session dates</div>
-        <div class="list">
-          ${plan.sessions.map((s, i) => html`<div class="list-row" style="min-height:48px">
-            <span class="grow small"><span class="strong">Session ${i + 1}</span> · ${fmtDate(s.date)} · ${fmtTimeRange(s.start, s.end)}</span>
-            ${s.moved && html`<span class="chip warn">Adjusted</span>`}
-          </div>`)}
-        </div>
-        ${plan.sessions.some((s) => s.moved) && html`<p class="tiny muted">"Adjusted" sessions were moved to the nearest available slot.</p>`}
-        ${plan.error && html`<div class="alert bad small">${plan.error}</div>`}
-      </div>`}
       <div class="sticky-cta">
-        <button class="btn primary block" disabled=${!time || (plan && plan.error)} onClick=${cont}>${option.price === 0 ? 'Continue' : 'Continue to Payment'}</button>
+        <button class="btn primary block" disabled=${!time} onClick=${cont}>${option.price === 0 ? 'Continue' : 'Continue to Payment'}</button>
       </div>
     </div>
   </div>`;

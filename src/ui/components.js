@@ -228,10 +228,81 @@ const loadGoogle = (key) => (googleMaps ??= new Promise((ok, no) => {
   document.head.appendChild(s);
 }));
 
+// The tracking map (Track nurse, Visit Details): Google Maps, the same map reused for as long as the app is open, so
+// opening tracking again does not load (and pay for) a new map: Google counts each new map, not what moves on it. The
+// pins, tags and route are our own drawings on it (no Google lookups: the route comes from our server, the address from
+// the booking). Without a Google key, or when Google refuses it: OpenStreetMap. Same answer as openMap below.
+let shared = null; // { div, m, g }: the one Google tracking map
+export async function openTrackMap(el, start, onRefused) {
+  const key = !googleRefused && await mapsKey();
+  if (key) {
+    try {
+      const g = await loadGoogle(key);
+      window.gm_authFailure = () => { googleRefused = true; shared?.div.remove(); shared = null; onRefused(); };
+      if (!shared) {
+        const div = document.createElement('div');
+        div.className = 'gm-canvas';
+        el.appendChild(div);
+        const m = new g.Map(div, { center: start, zoom: 16, disableDefaultUI: true, gestureHandling: 'greedy', clickableIcons: false, keyboardShortcuts: false });
+        shared = { div, m, g };
+      } else { el.appendChild(shared.div); shared.m.setCenter(start); }
+      return googleTracking(shared);
+    } catch { /* no internet to Google: OpenStreetMap below */ }
+  }
+  return openMap(el, start, () => {}, () => {}, { google: false });
+}
+
+// pin(), line(), fit(), touched(), follow() and remove() on the shared Google map; remove() keeps the map for next time.
+function googleTracking({ div, m, g }) {
+  class Mark extends g.OverlayView { // our own HTML on the map (same look as on OpenStreetMap)
+    constructor(inner, z) { super(); this.el = document.createElement('div'); this.el.className = 'gm-mark'; this.el.style.zIndex = z; this.el.innerHTML = inner; this.at = null; this.setMap(m); }
+    onAdd() { this.getPanes().overlayMouseTarget.appendChild(this.el); }
+    draw() { const p = this.at && this.getProjection()?.fromLatLngToDivPixel(new g.LatLng(this.at.lat, this.at.lng)); if (p) { this.el.style.left = `${p.x}px`; this.el.style.top = `${p.y}px`; } }
+    onRemove() { this.el.remove(); }
+  }
+  let fitting = false, touched = false;
+  const ls = [m.addListener('dragstart', () => { touched = true; }), m.addListener('zoom_changed', () => { if (!fitting) touched = true; }), m.addListener('idle', () => { fitting = false; })];
+  const marks = [], lines = {};
+  return {
+    center: () => ({ lat: m.getCenter().lat(), lng: m.getCenter().lng() }), go: (p) => { m.setCenter(p); m.setZoom(18); },
+    pin: pins(({ kind, color, label }) => {
+      const ride = kind === 'nurse';
+      const mk = new Mark(ride ? RIDE_HTML : `<div class="map-pin" style="background:${color}">${PIN_SVG[kind]}</div>`, ride ? 2 : 1);
+      marks.push(mk);
+      const tag = document.createElement('div');
+      tag.className = `gm-tag ${ride ? 'map-eta' : 'map-home'}`;
+      const setLabel = (t) => { tag.innerHTML = t ?? ''; if (t) mk.el.appendChild(tag); else tag.remove(); };
+      setLabel(label);
+      return {
+        set: (p) => { mk.at = p; mk.draw(); },
+        color: (c) => { const b = mk.el.firstElementChild; if (b && !ride) b.style.background = c; },
+        label: setLabel,
+        drop: () => mk.setMap(null),
+      };
+    }),
+    line(name, ps, { color, dashed } = {}) {
+      if (!ps?.length) { lines[name]?.setMap(null); delete lines[name]; return; }
+      const style = dashed ? { strokeOpacity: 0, icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.6, strokeColor: color, scale: 3 }, offset: '0', repeat: '12px' }] }
+        : { strokeColor: color, strokeOpacity: 0.9, strokeWeight: 6, icons: [] };
+      if (lines[name]) { lines[name].setPath(ps); lines[name].setOptions(style); } else lines[name] = new g.Polyline({ path: ps, map: m, clickable: false, ...style });
+    },
+    fit: (ps) => {
+      fitting = true;
+      if (ps.length === 1) { m.setCenter(ps[0]); m.setZoom(16); return; }
+      const b = new g.LatLngBounds(); ps.forEach((p) => b.extend(p));
+      m.fitBounds(b, { top: 70, left: 100, right: 100, bottom: 40 }); // room for the tags above the pins
+      g.event.addListenerOnce(m, 'idle', () => { if (m.getZoom() > 17) { fitting = true; m.setZoom(17); } });
+    },
+    touched: () => touched,
+    follow: () => { touched = false; },
+    remove: () => { ls.forEach((l) => l.remove()); marks.forEach((mk) => mk.setMap(null)); Object.values(lines).forEach((l) => l.setMap(null)); div.remove(); },
+  };
+}
+
 // Opens a map on el at start; onMoved runs each time it stops moving. google: false always uses OpenStreetMap (free).
 // Answers { center(), go(spot), remove() }; the OpenStreetMap map also pin(), line() and fit() (tracking):
-//   pin(name, spot, { kind: 'nurse' | 'home', color, label? }): a round pin (label: a name tag beside it); the nurse's is an
-//     arrow that turns the way she moves.
+//   pin(name, spot, { kind: 'nurse' | 'home', color, label? }): the home is a round pin, the nurse a crawling baby;
+//     label: a dark tag above it (HTML; changes when a new one is given).
 //     Same name again: slides there over a second (as on a delivery app); spot null: removed.
 //   line(name, spots, { color, dashed }): a route line; same name again: redrawn; spots null: removed.
 export async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
@@ -262,12 +333,19 @@ export async function openMap(el, start, onMoved, onRefused, { google = true } =
   return {
     center: () => m.getCenter(), go: (p) => m.setView([p.lat, p.lng], 18),
     pin: pins(({ kind, color, label }) => {
-      const mk = L.marker([0, 0], { icon: L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="map-pin" style="background:${color}">${PIN_SVG[kind]}</div>` }), zIndexOffset: kind === 'nurse' ? 1000 : 0, keyboard: false }).addTo(m);
-      if (label) mk.bindTooltip(label, { permanent: true, direction: 'right', offset: [20, 0], className: 'map-label' });
+      const ride = kind === 'nurse';
+      const icon = ride ? L.divIcon({ className: '', iconSize: [72, 57], iconAnchor: [36, 29], html: RIDE_HTML })
+        : L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="map-pin" style="background:${color}">${PIN_SVG[kind]}</div>` });
+      const mk = L.marker([0, 0], { icon, zIndexOffset: ride ? 1000 : 0, keyboard: false }).addTo(m);
+      // The nurse: a dark bubble above her ("8 mins away"); the home: a dark tag above it ("Your home | address").
+      const tip = { permanent: true, direction: 'top', offset: [0, ride ? -29 : -18], className: ride ? 'map-eta' : 'map-home' };
+      const setLabel = (t) => { if (!t) mk.unbindTooltip(); else if (mk.getTooltip()) mk.setTooltipContent(t); else mk.bindTooltip(t, tip); };
+      setLabel(label);
       const box = () => mk.getElement()?.firstElementChild;
       return {
-        set: (p, angle) => { mk.setLatLng([p.lat, p.lng]); const svg = box()?.firstElementChild; if (svg && kind === 'nurse') svg.style.transform = `rotate(${angle}deg)`; },
-        color: (c) => { const b = box(); if (b) b.style.background = c; },
+        set: (p) => { mk.setLatLng([p.lat, p.lng]); },
+        color: (c) => { const b = box(); if (b && !ride) b.style.background = c; },
+        label: setLabel,
         drop: () => mk.remove(),
       };
     }),
@@ -277,34 +355,35 @@ export async function openMap(el, start, onMoved, onRefused, { google = true } =
       if (lines[name]) lines[name].setLatLngs(ps.map((p) => [p.lat, p.lng])).setStyle(style);
       else lines[name] = L.polyline(ps.map((p) => [p.lat, p.lng]), style).addTo(m);
     },
-    fit: (ps) => { fitting = true; if (ps.length === 1) m.setView([ps[0].lat, ps[0].lng], 16); else m.fitBounds(ps.map((p) => [p.lat, p.lng]), { padding: [60, 60], maxZoom: 17 }); },
+    fit: (ps) => { fitting = true; if (ps.length === 1) m.setView([ps[0].lat, ps[0].lng], 16); else m.fitBounds(ps.map((p) => [p.lat, p.lng]), { paddingTopLeft: [100, 70], paddingBottomRight: [100, 40], maxZoom: 17 }) /* room for the tags above the pins */; },
     touched: () => touched,
+    follow: () => { touched = false; }, // the re-centre button: follow her again
     remove: () => m.remove(),
   };
 }
 
+// The nurse on the map: a crawling baby (assets/map/baby-crawl.png, from the owner), sliding as she moves.
+const RIDE_HTML = '<div class="map-ride"><img src="assets/map/baby-crawl.png" width="72" height="57" alt="" draggable="false" /></div>';
 const PIN_SVG = {
-  nurse: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3 19 20 12 16 5 20Z" fill="#fff"/></svg>',
   home: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="#fff"/></svg>',
 };
 
-// Pins that slide to a new spot over a second instead of jumping, turned the way they move (marker: makes one).
+// Pins that slide to a new spot over a second instead of jumping (marker: makes one).
 function pins(marker) {
   const all = {};
   return (name, p, opts) => {
     const d = all[name];
     if (!p) { if (d) { cancelAnimationFrame(d.raf); d.mark.drop(); } delete all[name]; return; }
-    if (!d) { all[name] = { mark: marker(opts), at: p, angle: 0, color: opts.color }; all[name].mark.set(p, 0); return; }
+    if (!d) { all[name] = { mark: marker(opts), at: p, color: opts.color, label: opts.label }; all[name].mark.set(p); return; }
     if (opts.color !== d.color) { d.color = opts.color; d.mark.color(opts.color); }
+    if (opts.label !== d.label) { d.label = opts.label; d.mark.label(opts.label); }
     const from = d.at;
-    const dy = p.lat - from.lat; const dx = (p.lng - from.lng) * Math.cos(p.lat * Math.PI / 180);
-    if (Math.hypot(dx, dy) > 3e-5) d.angle = Math.atan2(dx, dy) * 180 / Math.PI; // moved over ~3 m: face that way
     cancelAnimationFrame(d.raf);
     const t0 = performance.now();
     const step = (t) => {
       const k = Math.min(1, (t - t0) / 1000);
       d.at = { lat: from.lat + (p.lat - from.lat) * k, lng: from.lng + (p.lng - from.lng) * k };
-      d.mark.set(d.at, d.angle);
+      d.mark.set(d.at);
       if (k < 1) d.raf = requestAnimationFrame(step);
     };
     d.raf = requestAnimationFrame(step);
