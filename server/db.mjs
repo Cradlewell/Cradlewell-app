@@ -9,7 +9,7 @@ import mysql from 'mysql2/promise';
 import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
 import { buildSeed } from '../src/lib/seed.js';
-import { DEMO_MEET_URL, DEMO_MODE } from '../src/config.js';
+import { DEMO_MEET_URL } from '../src/config.js';
 
 // --- settings ---------------------------------------------------------------------------
 // The project folder's .env.local, wherever the server is started from (another folder must not make new secrets).
@@ -365,8 +365,10 @@ async function open() {
   if (!await hasIndex(p, 'chat_messages', { name: 'chat_nurse' })) await p.query('ALTER TABLE chat_messages ADD INDEX chat_nurse (nurse_id)');
   await oneAccountPerContact(p);
   await retireSampleExperts(p);
+  // A new, empty database gets the sample team and families only for tests and local demos (CRADLEWELL_DEMO=1).
+  // A live database starts empty: the care team adds the real nurses and experts in the dashboard.
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
-  if (n === 0) {
+  if (n === 0 && process.env.CRADLEWELL_DEMO === '1') {
     const c = await p.getConnection();
     try { await c.beginTransaction(); await seed(c); await c.commit(); } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
@@ -503,9 +505,6 @@ async function seed(p) {
   for (const pro of professionals) {
     for (const l of pro.leave ?? []) await p.query('INSERT INTO leaves (pro_id, from_date, to_date, reason) VALUES (?,?,?,?)', [pro.id, l.from, l.to, l.reason]);
   }
-  // Sample families, bookings and payments only in demo mode: a live database starts with no fake
-  // customers (their mobile numbers would block real sign-ups) and no fake revenue.
-  if (!DEMO_MODE) { console.log('Seed complete (nurses and experts only; DEMO_MODE is off).'); return; }
   const app = buildSeed('new');
 
   const families = [

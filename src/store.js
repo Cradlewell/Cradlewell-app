@@ -6,12 +6,16 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST } from './lib/dates.js';
-import { apiBase, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, authConfig, payOrder } from './lib/sync.js';
+import { apiBase, isLive, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, authConfig, payOrder } from './lib/sync.js';
+import { setCatalog } from './lib/catalog.js';
 import { openCheckout } from './lib/razorpay.js';
 import {
   reserveNurse, releaseReservation, expireReservations, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, submitEnquiry, nursingRequest, rescheduleSession, schedulePackageSession,
   requestReplacement, bookRescueNights, bookSelfShifts, swapYoga, scheduleClasses, readNotifications,
 } from './lib/bookings.js';
+
+// A live app shows only the team from the server, never the built-in sample nurses and experts (also while it loads).
+if (isLive()) setCatalog([]);
 
 const Ctx = createContext(null);
 export const useStore = () => useContext(Ctx);

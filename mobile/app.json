@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cradlewell",
     "slug": "cradlewell-demo",
-    "version": "1.0.0",
+    "version": "1.0.9",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -10,12 +10,14 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.aits.carecradle",
       "adaptiveIcon": {
         "backgroundColor": "#ECEAFC",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
-      }
+      },
+      "versionCode": 8
     },
     "splash": {
       "backgroundColor": "#6488FF"
@@ -29,7 +31,7 @@
       ]
     ],
     "extra": {
-      "apiUrl": ""
+      "apiUrl": "https://admin.cradlewell.com"
     }
   }
 }

@@ -1,7 +1,9 @@
 // Central configuration. Everything commercial (prices, packages, eligibility)
 // lives in src/data/*.json so it can be changed without touching screens.
 
-export const DEMO_MODE = true;
+// Off: no demo-only packages. A new, empty database gets sample families and the sample team only when the server
+// runs with CRADLEWELL_DEMO=1 (tests and local demos; see server/db.mjs). A live database starts empty.
+export const DEMO_MODE = false;
 
 export const TIMEZONE = 'Asia/Kolkata';
 

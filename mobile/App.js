@@ -17,9 +17,11 @@ import APP_HTML from './webapp';
 const RELEASE_API = /^https:\/\/[\w.:-]+$/.test(Constants.expoConfig?.extra?.apiUrl ?? '') ? Constants.expoConfig.extra.apiUrl : null;
 const devHost = String(Constants.expoConfig?.hostUri ?? Constants.expoGoConfig?.debuggerHost ?? '').split(':')[0];
 const DEV_API = __DEV__ && /^\d{1,3}(\.\d{1,3}){3}$/.test(devHost) ? `http://${devHost}:5173` : null;
-const API = RELEASE_API ?? DEV_API;
+// Development keeps using this PC even when app.json has the live address.
+const API = __DEV__ ? DEV_API ?? RELEASE_API : RELEASE_API;
 // CRADLEWELL_DEV: only a development build may use a plain-http server address built into the page (scripts/build-mobile.mjs).
-const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'};${API ? ` window.CRADLEWELL_API = ${JSON.stringify(API)};` : ''} true;`;
+// CRADLEWELL_RELEASE: a store build, which never opens the offline demo.
+const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'}; window.CRADLEWELL_RELEASE = ${__DEV__ ? 'false' : 'true'};${API ? ` window.CRADLEWELL_API = ${JSON.stringify(API)};` : ''} true;`;
 // Private origin for the embedded page, so its saved data (localStorage) persists between launches.
 // ".invalid" is a reserved domain: nothing is ever loaded from it. Only the development server is http,
 // and an https page may not call an http server ("mixed content"), so the page is http only then.

@@ -7,10 +7,18 @@ import { setOffers } from './offers.js';
 
 const SHARED = ['nurseShifts', 'nurseLeaves', 'externalExpertSlots', 'reservations', 'demoClock', 'version', 'visitPins'];
 
+// Live: a store build of the phone app (CRADLEWELL_RELEASE, set by mobile/App.js) or the website over https.
+// A live app always uses the server and never the built-in demo data.
+export const isLive = () => typeof window !== 'undefined' && (window.CRADLEWELL_RELEASE === true
+  || (typeof location !== 'undefined' && location.protocol === 'https:' && !location.hostname.endsWith('.invalid')));
+
 export function apiBase() {
-  try { if (localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
+  const live = isLive();
+  try { if (!live && localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
   if (typeof window !== 'undefined' && window.CRADLEWELL_API) return String(window.CRADLEWELL_API).replace(/\/$/, '');
-  // The phone app loads the page from https://cradlewell-app.invalid/, which is not a server.
+  // The phone app loads the page from https://cradlewell-app.invalid/, which is not a server. A store build without a
+  // server address still asks for sign-in (and shows "Could not reach Cradlewell") instead of opening the demo.
+  if (live) return '';
   return typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !location.hostname.endsWith('.invalid') ? '' : null;
 }
 

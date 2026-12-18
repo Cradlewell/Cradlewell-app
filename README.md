@@ -70,7 +70,7 @@ The last four change data. Run them against a test server and a fresh test datab
 
 ```bash
 MYSQL_DATABASE=cradlewell_test npm run db:reset
-CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+CRADLEWELL_DEMO=1 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 BASE=http://localhost:5198/ npm run test:admin   # then test:security, test:auth, node scripts/e2e.mjs
 ```
 
@@ -106,4 +106,6 @@ The demo deliberately simplifies the following. Replace each before going live:
 - **Cal.com.** An expert with a Cal.com link is booked on their real Cal.com calendar after payment; others use the app's demo calendar.
 - **Nurse availability.** Use real shift timestamps instead of whole-day blocking. Make reservations atomic with expiry, and require assignment approval before confirming.
 - **Meetings.** Generate Google Meet links through Google Calendar. The demo uses the Meet homepage as a labelled test link.
-- **Notifications.** Use push notifications. Set `DEMO_MODE = false` in `src/config.js` to switch to the real clock and hide demo-only packages.
+- **Starting data.** A new, empty database gets the sample nurses, experts and families only when the server runs with `CRADLEWELL_DEMO=1` (tests and local demos). A live database starts empty: add the real team in the dashboard (Nurses → Add nurse, Experts → Add expert).
+- **Live app.** The website over https and store builds of the phone app always use the server: they never open the offline demo or show the built-in sample team. Store builds take the server from `extra.apiUrl` in `mobile/app.json`; Expo Go during development keeps using this PC.
+- **Store builds.** From `mobile/`: `npm run build:mobile` in the main folder first, then `npx eas-cli@latest build --platform android --profile production`. `.easignore` (main folder) makes EAS upload the built page and keeps secrets out.
