@@ -3,6 +3,7 @@ import { h, html, render, useState, useEffect, useRef } from '../vendor/preact-h
 import ICONS from './icons.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtDateRuns, addDays, dow, realNowIST, toMin } from '../src/lib/dates.js';
 import { INVOICE_LOGO } from '../src/lib/invoice-logo.js';
+import { esc } from '../src/lib/invoice.js';
 import { xlsxBlob } from './xlsx.js';
 import { NURSE_TOPICS } from '../src/lib/feedback.js';
 
@@ -522,6 +523,9 @@ function CandidateList({ list, total, partialOk, onAssign, label }) {
 function CoverItem({ item: c, onDone, inDay }) {
   const [all, setAll] = useState(false);
   const best = c.candidates[0]?.freeDates.length ? c.candidates[0] : null;
+  // The full list shows one group only (see CandidateList), so the link counts that group.
+  const free = c.candidates.filter((x) => x.available).length;
+  const shown = free || c.candidates.filter((x) => x.freeDates.length).length || c.candidates.length;
   const assign = async (x) => {
     if (!await askSend(`Send ${x.name} as backup for ${c.customerName} on ${fmtDateRuns(x.freeDates)}? ${x.name} and the family are told.`)) return;
     if (await act(() => api('/admin/cover', { method: 'POST', body: { bookingId: c.bookingId, nurseId: c.nurseId, dates: x.freeDates, toNurseId: x.id } }),
@@ -554,7 +558,7 @@ function CoverItem({ item: c, onDone, inDay }) {
       : html`<div class="alert bad" style="margin-top:8px">No nurse is free on these days. Add the days at the end of the plan instead.</div>
         <button class="btn sm primary" style="margin-top:8px" onClick=${async () => { if (await addExtraDays(c)) onDone?.(); }}><${Icon} name="calendar-plus" size=${15} />${extraLabel(c)}</button>`}
     <div class="row wrap" style="margin-top:6px;justify-content:space-between">
-      <button class="link small" onClick=${() => setAll(true)}>See all ${c.candidates.length} nurses</button>
+      <button class="link small" onClick=${() => setAll(true)}>See all ${shown}${free ? ' free' : ''} nurse${shown === 1 ? '' : 's'}</button>
       ${html`<button class="btn sm danger" onClick=${cancel}><${Icon} name="x" size=${15} />Cancel ${what}</button>`}
     </div>
     ${all && html`<${Modal} title=${`Backup for ${c.customerName} · ${fmtDateRuns(c.dates)}`} onClose=${() => setAll(false)}>
@@ -1899,7 +1903,7 @@ function TravelAllowance() {
   const today = useToday() ?? realNowIST().date;
   const [per, setPer] = useState('day'); // today by default
   const [range, setRange] = useState(null);
-  const [docs, setDocs] = useState(null); // the nurse whose documents are open
+  const [docs, setDocs] = useState(null); // { id, date? }: the nurse whose documents are open (date: only that day)
   const [photo, setPhoto] = useState(null); // the bill open large
   const [deciding, setDeciding] = useState(null); // { x, approve }
   const nurses = (pros?.pros ?? []).filter((p) => p.role === 'nurse');
@@ -1922,9 +1926,14 @@ function TravelAllowance() {
     ? html`<div>Bill${x.why && html`<span class="small bad-text"> · ${x.why}</span>`}</div>${x.state === 'rejected' && x.note && html`<div class="small muted">${x.note}</div>`}`
     : html`<div>Request · ${x.label}${x.sameBill && x.status === 'waiting' && html`<span class="small bad-text"> · Same amount as her bill that day</span>`}</div><div class="small muted">${x.details}</div>${x.status === 'rejected' && x.reply && html`<div class="small muted">Reply: ${x.reply}</div>`}`;
   const amt = (x) => x.amount != null ? rupees(x.amount) : html`<span class="muted">${x.kind === 'bill' ? 'Not read' : '—'}</span>`;
-  const thumb = (x) => x.kind === 'bill' ? html`<button class="ticket-thumb" aria-label="Open the bill photo" onClick=${() => setPhoto(x)}><img src=${`/api/admin/travel/photo?id=${x.id}`} alt="" loading="lazy" /></button>` : html`<span class="small muted">—</span>`;
+  // A bill's photo, or the photo she sent with a request.
+  const photoSrc = (x) => x.kind === 'bill' ? `/api/admin/travel/photo?id=${x.id}` : `/api/admin/travel/request-photo?id=${x.id}`;
+  const thumb = (x) => x.kind === 'bill' || x.hasPhoto ? html`<button class="ticket-thumb" aria-label=${x.kind === 'bill' ? 'Open the bill photo' : 'Open the photo sent with the request'} onClick=${() => setPhoto(x)}><img src=${photoSrc(x)} alt="" loading="lazy" /></button>` : html`<span class="small muted">—</span>`;
   const yesNo = (x) => html`<button class="btn sm primary" onClick=${() => setDeciding({ x, approve: true })}>Approve</button> <button class="btn sm" onClick=${() => setDeciding({ x, approve: false })}>Reject</button>`;
-  const open = docs && byNurse.find((n) => n.p.id === docs);
+  // One nurse's documents on one day (the waiting table), not rejected.
+  const dayDocs = (id, date) => all.filter((y) => y.nurseId === id && y.date === date && (y.kind === 'bill' ? y.state : y.status) !== 'rejected');
+  const open = docs && (docs.date ? { p: nurse(docs.id), l: dayDocs(docs.id, docs.date) } : byNurse.find((n) => n.p.id === docs.id));
+  const docsBtn = (n, onClick) => html`<button class="btn sm" onClick=${onClick}><${Icon} name="image" size=${14} />${n} document${n === 1 ? '' : 's'}</button>`;
   return html`
     <div class="card period">
       <${Icon} name="calendar-days" size=${18} /><span class="strong">Travel date</span>
@@ -1949,13 +1958,13 @@ function TravelAllowance() {
       <tbody>${byNurse.map(({ p, l }) => { const w = l.filter(travelWaits); return html`<tr key=${p.id}>
         <td class="small strong">${p.staffId || html`<span class="muted" style="font-weight:400">${p.id}</span>`}</td>
         <td><div class="row">${p.role && html`<${Avatar} person=${p} size=${32} />`}<span class="strong">${p.name}</span></div></td>
-        <td><button class="btn sm" onClick=${() => setDocs(p.id)}><${Icon} name="image" size=${14} />${l.length} document${l.length === 1 ? '' : 's'}</button>
+        <td>${docsBtn(l.length, () => setDocs({ id: p.id }))}
           ${w.length > 0 && html` <span class="chip warn">${w.length} waiting</span>`}</td>
         <td class="num strong" style="text-align:right">${rupees(sum(l))}
           ${w.some((x) => x.amount > 0) && html`<div class="small muted" style="font-weight:400">+ ${rupees(w.reduce((a, x) => a + (x.amount ?? 0), 0))} waiting</div>`}</td>
       </tr>`; })}
       ${byNurse.length === 0 && html`<tr><td colspan="4" class="empty">No travel bills ${label === 'today' ? 'today' : `for ${label}`}.</td></tr>`}</tbody></table></div>
-    ${open && !photo && !deciding && html`<${Modal} wide title=${`${open.p.name} · documents · ${label}`} onClose=${() => setDocs(null)}>
+    ${open && !photo && !deciding && html`<${Modal} wide title=${`${open.p.name} · documents · ${docs.date ? fmtDate(docs.date, 'long') : label}`} onClose=${() => setDocs(null)}>
       <div class="table-wrap"><table>
         <thead><tr><th>Date</th><th>What</th><th style="text-align:right">Amount</th><th>Bill</th><th>Status</th><th></th></tr></thead>
         <tbody>${open.l.map((x) => html`<tr key=${x.kind + x.id}>
@@ -1965,7 +1974,7 @@ function TravelAllowance() {
           <td style="text-align:right;white-space:nowrap">${travelWaits(x) && yesNo(x)}</td>
         </tr>`)}</tbody></table></div><//>`}
     ${photo && html`<${Modal} wide title=${`${nurse(photo.nurseId).name} · ${fmtDate(photo.date, 'long')}${photo.amount != null ? ` · ${rupees(photo.amount)}` : ''}`} onClose=${() => setPhoto(null)}>
-      <img class="ticket-big" src=${`/api/admin/travel/photo?id=${photo.id}`} alt="Travel bill photo" /><//>`}
+      <img class="ticket-big" src=${photoSrc(photo)} alt=${photo.kind === 'bill' ? 'Travel bill photo' : 'Photo sent with the request'} /><//>`}
     ${deciding && html`<${TravelDecide} ...${deciding} who=${nurse(deciding.x.nurseId).name} onClose=${() => setDeciding(null)} />`}`;
 }
 
@@ -2148,19 +2157,18 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 
 // The open tab's report for the period as a printable page: previewed first, then
 // printed from the preview frame so the print window saves it as a PDF (the same way as invoices).
-const escH = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // tab: which tab's report (sales, care or financials) — only that one is put in the PDF.
 const RP_TITLE = { sales: 'Sales report', care: 'Nurse visits report', financials: 'Money report' };
 function reportDocument(d, tab) {
   const s = d.sales, c = d.care, f = d.financials, pk = d.packageDetail, period = rpLabel(d.from, d.to);
-  const kpis = (l) => `<div class="kpis">${l.map(([k, v, sub]) => `<div class="kpi"><p class="k">${escH(k)}</p><p class="v">${escH(v)}</p>${sub ? `<p class="sub">${escH(sub)}</p>` : ''}</div>`).join('')}</div>`;
-  const table = (title, head, rows, right = [], empty = 'Nothing in this period.') => `<h3>${escH(title)}</h3><table class="t"><thead><tr>${head.map((x, i) => `<th${right.includes(i) ? ' class="r"' : ''}>${escH(x)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.length ? rows.map((r) => `<tr>${r.map((x, i) => `<td${right.includes(i) ? ' class="r"' : ''}>${escH(x)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${head.length}" class="empty">${escH(empty)}</td></tr>`}</tbody></table>`;
+  const kpis = (l) => `<div class="kpis">${l.map(([k, v, sub]) => `<div class="kpi"><p class="k">${esc(k)}</p><p class="v">${esc(v)}</p>${sub ? `<p class="sub">${esc(sub)}</p>` : ''}</div>`).join('')}</div>`;
+  const table = (title, head, rows, right = [], empty = 'Nothing in this period.') => `<h3>${esc(title)}</h3><table class="t"><thead><tr>${head.map((x, i) => `<th${right.includes(i) ? ' class="r"' : ''}>${esc(x)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.length ? rows.map((r) => `<tr>${r.map((x, i) => `<td${right.includes(i) ? ' class="r"' : ''}>${esc(x)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${head.length}" class="empty">${esc(empty)}</td></tr>`}</tbody></table>`;
   const date = (x) => `${fmtDate(x, 'short')} ${x.slice(0, 4)}`;
   const visits = (c.byDay ?? []).flatMap((x) => x.list.map((v) => [date(x.date), v.nurse, v.customer, v.area || '—', `${cap(v.shiftType)} · ${fmtTimeRange(v.start, v.end)}`]));
   const pkgTable = (title, p) => table(title, ['Package', 'Number sold'], p.rows.map((r) => [r.label, r.count]), [1]);
   const noDaily = '<p class="note">Day-by-day lists are shown for periods of up to two months.</p>';
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cradlewell ${escH(RP_TITLE[tab].toLowerCase())} · ${escH(period)}</title><style>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cradlewell ${esc(RP_TITLE[tab].toLowerCase())} · ${esc(period)}</title><style>
 @page{size:A4;margin:0}
 body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#1F1B2D;font-size:12.5px;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 *{box-sizing:border-box}p{margin:0}
@@ -2178,7 +2186,7 @@ h3{font-size:13px;margin:14px 0 6px;break-after:avoid}
 .foot{margin-top:22px;color:#6B6578;font-size:11px;text-align:center}
 </style></head><body><table class="pg"><thead><tr><td></td></tr></thead><tfoot><tr><td></td></tr></tfoot><tbody><tr><td>
 <div class="top"><div class="brand-row"><img class="logo" src="${INVOICE_LOGO}" alt="" /><p class="brand">Cradlewell</p></div>
-  <div class="title"><h1>${escH(RP_TITLE[tab])}</h1><p class="muted">${escH(period)}</p></div></div>
+  <div class="title"><h1>${esc(RP_TITLE[tab])}</h1><p class="muted">${esc(period)}</p></div></div>
 ${tab === 'sales' ? `
 ${kpis([['Bookings', s.count], ['Total sales', rupees(s.amount)], ['Care extensions', s.extensions]])}
 ${table('Sales by service type', ['Type', 'Bookings', 'Amount'], s.byType.map((x) => [x.name, x.count, rupees(x.amount)]), [1, 2])}
@@ -2194,7 +2202,7 @@ ${pkgTable('Nursing packages sold', pk.nursing)}
 ${pkgTable('Pregnancy packages sold', pk.pregnancy)}
 ${pkgTable('Expert sessions sold', { rows: pk.expert.rows.filter((r) => r.count) })}
 `}
-<p class="foot">Cradlewell · report made on ${escH(fmtDate(d.today, 'full'))}</p>
+<p class="foot">Cradlewell · report made on ${esc(fmtDate(d.today, 'full'))}</p>
 </td></tr></tbody></table></body></html>`;
 }
 // The previewed report as an Excel file: the same cards and tables, read from the preview,

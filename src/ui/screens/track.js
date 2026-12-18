@@ -10,6 +10,7 @@ import { getPerson } from '../../lib/catalog.js';
 import { trackNurse } from '../../lib/sync.js';
 import { trackOpen, TRACK_BEFORE_MIN } from '../../lib/tracking.js';
 import { fmtTime, fromMin, toMin } from '../../lib/dates.js';
+import { esc } from '../../lib/invoice.js';
 
 const NURSE_COLOR = '#5965C9';
 const ROUTE_COLOR = '#1F7AEC'; // the road still to go, bright blue
@@ -46,9 +47,8 @@ export function useTrip(s, on = true) {
   return { info, err };
 }
 
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 // The bubble above the crawling baby (her position): "8 mins away", "Arriving", "Reached"...
-export function etaText(info, name) {
+function etaText(info, name) {
   const t = info?.trip ?? {};
   const mins = t.sec != null ? Math.max(1, Math.round(t.sec / 60)) : null;
   if (t.status === 'reached') return 'Reached';

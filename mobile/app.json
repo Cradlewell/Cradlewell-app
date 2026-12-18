@@ -26,10 +26,8 @@
         {
           "locationWhenInUsePermission": "Cradlewell uses your location to fill in the address where the nurse will come."
         }
-      ],
-      "expo-web-browser"
+      ]
     ],
-    "scheme": "cradlewell",
     "extra": {
       "apiUrl": ""
     }

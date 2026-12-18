@@ -1,10 +1,8 @@
 // Customer accounts: sign in with the mobile number and a 6-digit code sent by SMS (MSG91); someone new then adds
-// their name and email once. Or Continue with Google (then the mobile number is confirmed with an SMS code once).
+// their name and email once.
 // - No passwords. (Older accounts may still have a password hash: it only keeps their earlier sign-ins valid.)
 // - After signing in the app gets a token (signed with AUTH_SECRET from .env.local, valid 90 days) and sends it
 //   with every call. A customer with an account can only be read or saved with their own token.
-// - Google: set GOOGLE_CLIENT_ID in .env.local (Google Cloud Console > APIs & Services > Credentials > OAuth client
-//   ID, type "Web application", authorised redirect URI: <server address>/api/app/google/callback).
 import { randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { buildSeed } from '../src/lib/seed.js';
@@ -18,7 +16,8 @@ if (!process.env.AUTH_SECRET) {
 const TOKEN_DAYS = 90;
 const b64 = (x) => Buffer.from(x).toString('base64url');
 const sign = (kind, s) => createHmac('sha256', process.env.AUTH_SECRET).update(`${kind}:${s}`).digest('base64url');
-const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Byte lengths, not string lengths: "é" is 1 character but 2 bytes, and timingSafeEqual throws on unequal lengths.
+const same = (a, b) => { const x = Buffer.from(String(a ?? '')), y = Buffer.from(String(b ?? '')); return x.length === y.length && timingSafeEqual(x, y); };
 
 // --- tokens ---------------------------------------------------------------------------------
 // The token is signed together with the end of the account's old password hash (null for accounts made without a
@@ -49,7 +48,7 @@ export function nurseClaim(token) {
 }
 export const nurseTokenValid = (claim, key) => same(claim.sig, sign('nurse', `${claim.body}|${String(key ?? '').toLowerCase()}`));
 
-// Short-lived signed notes (Google sign-in, a confirmed mobile number for a new account).
+// Short-lived signed notes (a confirmed mobile number for a new account).
 function note(kind, obj, minutes) {
   const body = b64(JSON.stringify({ ...obj, exp: Date.now() + minutes * 60e3 }));
   return `${body}.${sign(kind, body)}`;
@@ -64,9 +63,6 @@ function readNote(kind, t) {
 export const signupTicket = (mobile) => note('signup', { mobile }, 30);
 export const readSignupTicket = (t) => readNote('signup', t);
 
-// After Google confirms who someone is: a short-lived signed note of it, handed to the app.
-export const googleTicket = (g) => note('google', g, 15);
-export const readTicket = (t) => readNote('google', t);
 
 // --- checking what people type ---------------------------------------------------------------
 const fail = (message) => Object.assign(new Error(message), { status: 400 });
@@ -125,17 +121,6 @@ export function newAccountData({ id, seq, name, mobile, email }, today) {
     counter: seq * 10000,
     notifications: d.notifications.map((n) => ({ ...n, date: today })),
   };
-}
-
-// Google's answer about an ID token (checks the signature and expiry for us).
-export async function verifyGoogleIdToken(idToken, nonce) {
-  let r;
-  try { r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, { signal: AbortSignal.timeout(15000) }); } catch { return null; }
-  if (!r.ok) return null;
-  const t = await r.json().catch(() => null);
-  if (!t || t.aud !== process.env.GOOGLE_CLIENT_ID || !['accounts.google.com', 'https://accounts.google.com'].includes(t.iss)) return null;
-  if (String(t.email_verified) !== 'true' || !t.email || !t.sub || t.nonce !== nonce) return null;
-  return { sub: t.sub, email: t.email.toLowerCase(), name: t.name || t.email.split('@')[0] };
 }
 
 // --- SMS codes (sign in) ------------------------------------------------------------------------

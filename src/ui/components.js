@@ -305,7 +305,7 @@ function googleTracking({ div, m, g }) {
 //     label: a dark tag above it (HTML; changes when a new one is given).
 //     Same name again: slides there over a second (as on a delivery app); spot null: removed.
 //   line(name, spots, { color, dashed }): a route line; same name again: redrawn; spots null: removed.
-export async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
+async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
   const key = google && !googleRefused && await mapsKey();
   if (key) {
     try {

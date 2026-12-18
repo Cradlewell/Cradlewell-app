@@ -128,6 +128,9 @@ function VisitCalendar({ db, visits, plan, now, initial }) {
   const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const cells = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => `${ym}-${String(i + 1).padStart(2, '0')}`)];
   const byDate = (d) => visits.find((v) => v.date === d && v.status !== 'cancelled');
+  // Done: both PINs entered (the nurse checked in and checked out).
+  const done = (d) => { const v = byDate(d); return !!v && !!(db.visitPins ?? []).find((x) => x.bookingId === v.bookingId && x.date === d)?.checkedOutAt; };
+  const anyDone = visits.some((v) => done(v.date));
   const visit = byDate(sel);
   return html`<div class="stack">
     <section class="card visit-cal">
@@ -140,11 +143,11 @@ function VisitCalendar({ db, visits, plan, now, initial }) {
       </div>
       <div class="vc-grid">
         ${WD.map((d) => html`<span class="vc-wd">${d}</span>`)}
-        ${cells.map((d) => !d ? html`<span></span>` : html`<button class=${`vc-day ${byDate(d) ? 'has' : ''} ${d === sel ? 'sel' : ''} ${d === now.date ? 'today' : ''}`}
-          aria-label=${`${fmtDate(d, 'long')}${byDate(d) ? ': nurse visit' : ''}`} aria-pressed=${d === sel} onClick=${() => setSel(d)}>
+        ${cells.map((d) => !d ? html`<span></span>` : html`<button class=${`vc-day ${byDate(d) ? 'has' : ''} ${done(d) ? 'done' : ''} ${d === sel ? 'sel' : ''} ${d === now.date ? 'today' : ''}`}
+          aria-label=${`${fmtDate(d, 'long')}${done(d) ? ': visit completed' : byDate(d) ? ': nurse visit' : ''}`} aria-pressed=${d === sel} onClick=${() => setSel(d)}>
           ${Number(d.slice(8))}${byDate(d) && html`<i></i>`}</button>`)}
       </div>
-      <div class="vc-legend"><i></i>Scheduled nurse visit</div>
+      <div class="vc-legend"><span><i></i>Scheduled nurse visit</span>${anyDone && html`<span><i class="done"></i>Completed visit</span>`}</div>
     </section>
     <h2 class="section-title">${fmtDate(sel, 'long')}</h2>
     ${visit ? html`<${VisitDayCard} db=${db} visit=${visit} index=${visits.filter((v) => v.status !== 'cancelled').indexOf(visit) + 1} total=${visits.filter((v) => v.status !== 'cancelled').length} now=${now} />`

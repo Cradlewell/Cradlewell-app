@@ -133,7 +133,6 @@ const SCHEMA = [
     id VARCHAR(20) PRIMARY KEY,
     name VARCHAR(80) NOT NULL, mobile VARCHAR(20) NULL, email VARCHAR(120) NULL, area VARCHAR(60) NULL,
     password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password',
-    google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google',
     state JSON NOT NULL COMMENT 'profile, addresses, family, notifications, settings',
     version INT NOT NULL DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT 'when the account was made (Reports page)',
@@ -189,7 +188,8 @@ const SCHEMA = [
   // Chat between a family and a nurse who visits them (server/api.mjs). sender: 'family' | 'nurse'; read_ms: when the other side read it.
   `CREATE TABLE IF NOT EXISTS chat_messages (
     id INT AUTO_INCREMENT PRIMARY KEY, customer_id VARCHAR(20) NOT NULL, nurse_id VARCHAR(20) NOT NULL, sender VARCHAR(6) NOT NULL,
-    body VARCHAR(1000) NOT NULL, at_ms BIGINT NOT NULL, read_ms BIGINT NULL, INDEX chat_pair (customer_id, nurse_id, id)
+    body VARCHAR(1000) NOT NULL, at_ms BIGINT NOT NULL, read_ms BIGINT NULL, INDEX chat_pair (customer_id, nurse_id, id),
+    INDEX chat_nurse (nurse_id) COMMENT 'her app marks her waiting messages delivered on every call'
   )`,
   // A file sent in a chat (photo, PDF or Word file, up to 10 MB); its message's body is the file name. This server
   // deletes chat messages and their files 48 hours after they were sent (see sweepChats in api.mjs).
@@ -304,37 +304,28 @@ async function open() {
   // already there keeps a lock on it until the booking ends, which would make every other booking wait.
   await p.query(`INSERT IGNORE INTO meta (k, v) VALUES ('booking-seq', 0)`);
   // Nurses no longer have service areas (they work anywhere in Bengaluru): drop the old column.
-  const [[old]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'service_areas'`, [config.database]);
-  if (old.n) await p.query('ALTER TABLE professionals DROP COLUMN service_areas');
+  if (await hasColumn(p, 'professionals', 'service_areas')) await p.query('ALTER TABLE professionals DROP COLUMN service_areas');
   // Older databases: add the sample flag and mark the built-in demo people.
-  const [[hasSample]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'sample'`, [config.database]);
-  if (!hasSample.n) {
+  if (!await hasColumn(p, 'professionals', 'sample')) {
     await p.query("ALTER TABLE professionals ADD COLUMN sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile'");
     await p.query('UPDATE professionals SET sample = 1 WHERE id IN (?)', [[...professionals, ...nurses].map((x) => x.id)]);
   }
   // Older databases: payments made through Razorpay keep its payment and order IDs.
-  const [[hasGateway]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'gateway'`, [config.database]);
-  if (!hasGateway.n) {
+  if (!await hasColumn(p, 'payments', 'gateway')) {
     await p.query("ALTER TABLE payments ADD COLUMN gateway VARCHAR(12) NULL COMMENT 'razorpay for a real payment; empty for a simulated (demo) one', ADD COLUMN gateway_payment_id VARCHAR(40) NULL, ADD COLUMN gateway_order_id VARCHAR(40) NULL");
   }
   // ...and the bank's reference for it (UPI reference number and the like), shown on the invoice.
-  const [[hasRef]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'gateway_ref'`, [config.database]);
-  if (!hasRef.n) await p.query("ALTER TABLE payments ADD COLUMN gateway_ref VARCHAR(40) NULL COMMENT 'bank reference: UPI RRN, bank transaction ID or card authorisation code'");
-  const [[hasTime]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'payments' AND column_name = 'time'`, [config.database]);
-  if (!hasTime.n) await p.query("ALTER TABLE payments ADD COLUMN time VARCHAR(5) NULL COMMENT 'HH:MM paid'");
+  if (!await hasColumn(p, 'payments', 'gateway_ref')) await p.query("ALTER TABLE payments ADD COLUMN gateway_ref VARCHAR(40) NULL COMMENT 'bank reference: UPI RRN, bank transaction ID or card authorisation code'");
+  if (!await hasColumn(p, 'payments', 'time')) await p.query("ALTER TABLE payments ADD COLUMN time VARCHAR(5) NULL COMMENT 'HH:MM paid'");
   // A nurse's own ID typed by the care team (e.g. a staff number), shown in the dashboard. The system ID (CW-N-…) stays
   // the link for bookings, shifts and chat.
-  const [[hasStaff]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'staff_id'`, [config.database]);
-  if (!hasStaff.n) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse or expert ID typed by the care team'");
+  if (!await hasColumn(p, 'professionals', 'staff_id')) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse or expert ID typed by the care team'");
   // A nurse asking for a profile: the documents on her account on the old nurse server (paths there), for the care team.
-  const [[hasDocs]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'nurse_requests' AND column_name = 'documents'`, [config.database]);
-  if (!hasDocs.n) await p.query("ALTER TABLE nurse_requests ADD COLUMN documents JSON NULL COMMENT 'paths of her documents on the old nurse server'");
+  if (!await hasColumn(p, 'nurse_requests', 'documents')) await p.query("ALTER TABLE nurse_requests ADD COLUMN documents JSON NULL COMMENT 'paths of her documents on the old nurse server'");
   // A service added in the dashboard may be a group class at fixed weekly times.
-  const [[hasGroup]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'custom_services' AND column_name = 'group_class'`, [config.database]);
-  if (!hasGroup.n) await p.query("ALTER TABLE custom_services ADD COLUMN group_class JSON NULL COMMENT 'a group class at fixed weekly times: {days, start, end}; null for one-to-one' AFTER options");
+  if (!await hasColumn(p, 'custom_services', 'group_class')) await p.query("ALTER TABLE custom_services ADD COLUMN group_class JSON NULL COMMENT 'a group class at fixed weekly times: {days, start, end}; null for one-to-one' AFTER options");
   // A service removed in the dashboard (kept, so past bookings and packages still name it).
-  const [[hasRemoved]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'custom_services' AND column_name = 'removed'`, [config.database]);
-  if (!hasRemoved.n) await p.query("ALTER TABLE custom_services ADD COLUMN removed TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'removed in the dashboard: no longer booked on its own (kept for past bookings and packages)' AFTER active");
+  if (!await hasColumn(p, 'custom_services', 'removed')) await p.query("ALTER TABLE custom_services ADD COLUMN removed TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'removed in the dashboard: no longer booked on its own (kept for past bookings and packages)' AFTER active");
   // Offer banners can use a photo uploaded in the dashboard (a longer path than the built-in names).
   const [[offerPhoto]] = await p.query(`SELECT CHARACTER_MAXIMUM_LENGTH AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = 'photo'`, [config.database]);
   if (offerPhoto && offerPhoto.n < 80) await p.query("ALTER TABLE offers MODIFY photo VARCHAR(80) NOT NULL DEFAULT 'care' COMMENT 'a banner photo name (assets/home/banners/<name>.jpg) or an uploaded assets/uploads/ path'");
@@ -342,38 +333,36 @@ async function open() {
   // ...and offers for some months of pregnancy (month_from–month_to) or some nurse packages (packages: ids); empty: all.
   for (const [c, def] of [['shift', "VARCHAR(5) NOT NULL DEFAULT 'any'"], ['image', 'VARCHAR(80) NULL'], ['ratio', "VARCHAR(5) NOT NULL DEFAULT '3:2'"],
     ['month_from', 'TINYINT NULL'], ['month_to', 'TINYINT NULL'], ['packages', 'JSON NULL']]) {
-    const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'offers' AND column_name = ?`, [config.database, c]);
-    if (!has.n) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
+    if (!await hasColumn(p, 'offers', c)) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
   }
   // An expert's own session prices, set in the dashboard (empty: the standard prices).
-  const [[hasPrices]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'professionals' AND column_name = 'prices'`, [config.database]);
-  if (!hasPrices.n) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
+  if (!await hasColumn(p, 'professionals', 'prices')) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
   // Chat messages that were edited (edited_ms) or deleted by the family (deleted_ms; the text becomes "This message was
   // deleted."), and the one pinned message of a chat (pinned_ms). The nurse app's server adds edited_ms and pinned_ms too.
   // delivered_ms: when a family's message reached the nurse app (she was online), for the family's ticks.
   for (const c of ['edited_ms', 'pinned_ms', 'deleted_ms', 'delivered_ms']) {
-    const [[has]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'chat_messages' AND column_name = ?`, [config.database, c]);
-    if (!has.n) await p.query(`ALTER TABLE chat_messages ADD COLUMN ${c} BIGINT NULL`);
+    if (!await hasColumn(p, 'chat_messages', c)) await p.query(`ALTER TABLE chat_messages ADD COLUMN ${c} BIGINT NULL`);
   }
   // Email codes were for password sign-up and reset, which are gone (sign-in is by SMS code now).
   await p.query('DROP TABLE IF EXISTS email_codes');
   // Older databases: sign-in columns for customer accounts.
-  const [[hasAuth]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'password_hash'`, [config.database]);
-  if (!hasAuth.n) {
-    await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password', ADD COLUMN google_sub VARCHAR(64) NULL UNIQUE COMMENT 'Google account ID, for Continue with Google'");
+  if (!await hasColumn(p, 'customers', 'password_hash')) {
+    await p.query("ALTER TABLE customers ADD COLUMN password_hash VARCHAR(200) NULL COMMENT 'scrypt; set when the customer signs up with a password'");
   }
+  // Continue with Google is gone: drop its account-ID column from older databases.
+  if (await hasColumn(p, 'customers', 'google_sub')) await p.query('ALTER TABLE customers DROP COLUMN google_sub');
   // Older databases: no sign-up date on accounts. Existing ones get the earliest date known for them (first app open,
   // first booking, else the last change).
-  const [[hasMade]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = 'customers' AND column_name = 'created_at'`, [config.database]);
-  if (!hasMade.n) {
+  if (!await hasColumn(p, 'customers', 'created_at')) {
     await p.query("ALTER TABLE customers ADD COLUMN created_at TIMESTAMP NULL COMMENT 'when the account was made (Reports page)' AFTER version");
     await p.query(`UPDATE customers c SET created_at = LEAST(COALESCE((SELECT MIN(first_seen) FROM app_installs a WHERE a.customer_id = c.id), c.updated_at),
       COALESCE((SELECT MIN(created_at) FROM bookings b WHERE b.customer_id = c.id), c.updated_at), c.updated_at)`);
     await p.query('ALTER TABLE customers MODIFY created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT \'when the account was made (Reports page)\'');
   }
   // Older databases: enquiries had no customer_id index, so each family save locked the whole table.
-  const [[enqIdx]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = 'enquiries' AND column_name = 'customer_id'`, [config.database]);
-  if (!enqIdx.n) await p.query('ALTER TABLE enquiries ADD INDEX (customer_id)');
+  if (!await hasIndex(p, 'enquiries', { column: 'customer_id' })) await p.query('ALTER TABLE enquiries ADD INDEX (customer_id)');
+  // Older databases: chat messages had no nurse index, so every call from the nurse app scanned the whole table.
+  if (!await hasIndex(p, 'chat_messages', { name: 'chat_nurse' })) await p.query('ALTER TABLE chat_messages ADD INDEX chat_nurse (nurse_id)');
   await oneAccountPerContact(p);
   await retireSampleExperts(p);
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
@@ -385,13 +374,23 @@ async function open() {
   return pool;
 }
 
+// Schema checks for older databases (this database only).
+async function hasColumn(p, table, column) {
+  const [[r]] = await p.query('SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_name = ?', [config.database, table, column]);
+  return r.n > 0;
+}
+// An index by its name, or any index on a column.
+async function hasIndex(p, table, { name, column }) {
+  const [[r]] = await p.query(`SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND ${name ? 'index_name' : 'column_name'} = ?`, [config.database, table, name ?? column]);
+  return r.n > 0;
+}
+
 // One account per mobile number and per email, kept by the database itself (two sign-ups at the same moment
 // cannot both pass). Empty values become NULL, which never clash. Existing duplicates are left alone with a warning.
 async function oneAccountPerContact(p) {
   for (const col of ['mobile', 'email']) {
     const key = `one_account_per_${col}`;
-    const [[has]] = await p.query('SELECT COUNT(*) AS n FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?', [config.database, 'customers', key]);
-    if (has.n) continue;
+    if (await hasIndex(p, 'customers', { name: key })) continue;
     await p.query(`UPDATE customers SET ${col} = NULL WHERE ${col} = ''`);
     const [dups] = await p.query(`SELECT LOWER(${col}) AS v FROM customers WHERE ${col} IS NOT NULL GROUP BY LOWER(${col}) HAVING COUNT(*) > 1`);
     if (dups.length) { console.log(`Warning: ${dups.length} ${col} value(s) are used by more than one customer; fix them, then restart to add ${key}.`); continue; }

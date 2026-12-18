@@ -6,8 +6,8 @@ import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
 import { familyPins, verifyPin, nurseVisits, missedPins, heldVisits } from './visit-codes.mjs';
 import { razorpayOn, createOrder, fetchPayment, orderPayments, capturePayment, refundPayment, signatureOk, methodLabel, paymentRef } from './razorpay.mjs';
 import {
-  sessionToken, tokenClaim, tokenValid, bearer, googleTicket, readTicket, signupTicket, readSignupTicket,
-  cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData, verifyGoogleIdToken,
+  sessionToken, tokenClaim, tokenValid, bearer, signupTicket, readSignupTicket,
+  cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData,
   sendCode, useCode, lastTestCode, nurseToken, nurseClaim, nurseTokenValid,
 } from './accounts.mjs';
 import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
@@ -48,8 +48,6 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
   const chunks = [];
   for await (const c of req) { size += c.length; if (size > limit) throw fail(413, 'Too large.'); chunks.push(c); }
   if (!size) return {};
-  // Google posts its sign-in answer as a form.
-  if (/^application\/x-www-form-urlencoded/.test(req.headers['content-type'] ?? '')) return Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail(400, 'Invalid JSON.'); }
 }
 
@@ -100,7 +98,7 @@ export async function handleApi(req, res, url) {
     const p = url.pathname;
     // A chat file upload without a family sign-in is refused before its (up to 14 MB) body is read into memory.
     if (p === '/api/app/chat/file' && req.method === 'POST' && !tokenClaim(bearer(req)) && !isAdmin(req)) return send(res, 401, { error: 'Please sign in again.' });
-    const maxBody = /^\/api\/app\/(otp|google)/.test(p) ? 16e3 : p === '/api/app/chat/file' ? 14e6 : p.startsWith('/api/app/') ? 1e6 : 8e6;
+    const maxBody = /^\/api\/app\/otp/.test(p) ? 16e3 : p === '/api/app/chat/file' ? 14e6 : p.startsWith('/api/app/') ? 1e6 : 8e6;
     const body = ['POST', 'PUT', 'DELETE'].includes(req.method) ? await readJson(req, maxBody) : {};
     const out = await r.handler({ req, res, params, query: url.searchParams, body });
     if (out !== undefined) send(res, 200, out);
@@ -459,7 +457,12 @@ const money2 = (v) => (v == null ? null : Math.round(Number(v) * 100) / 100);
 async function travelAll() {
   const [bills] = await db().query(`SELECT id, nurse_id, date, status, amount, ocr_state, ocr_amount, ocr_date, copy_of, note
     FROM nurse_travel_bills WHERE status <> 'draft' ORDER BY date DESC, id DESC`).catch(noTable);
-  const [reqs] = await db().query('SELECT id, nurse_id, date, type, other, details, amount, status, reply FROM nurse_travel_requests ORDER BY date DESC, id DESC').catch(noTable);
+  // has_photo: she sent a photo with the request (the nurse server keeps it in nurse_travel_request_photos; until that
+  // table is made, the requests are read without it).
+  const REQ = 'SELECT r.id, r.nurse_id, r.date, r.type, r.other, r.details, r.amount, r.status, r.reply';
+  const [reqs] = await db().query(`${REQ}, EXISTS(SELECT 1 FROM nurse_travel_request_photos x WHERE x.request_id = r.id) AS has_photo
+    FROM nurse_travel_requests r ORDER BY r.date DESC, r.id DESC`)
+    .catch((e) => (e.errno === 1146 ? db().query(`${REQ} FROM nurse_travel_requests r ORDER BY r.date DESC, r.id DESC`).catch(noTable) : Promise.reject(e)));
   const open = new Set(reqs.filter((r) => r.status === 'open').map((r) => `${r.nurse_id}|${r.date}`));
   // A request asking for the amount of a bill she sent that day (not sent back): maybe the same bill twice.
   const billed = new Set(bills.filter((b) => b.status !== 'returned').map((b) => `${b.nurse_id}|${b.date}|${money2(b.amount ?? b.ocr_amount)}`));
@@ -474,11 +477,11 @@ async function travelAll() {
     }),
     requests: reqs.map((r) => ({ id: r.id, nurseId: r.nurse_id, date: r.date, type: r.type, label: r.type === 'other' ? r.other : REQUEST_LABELS[r.type] ?? r.type,
       details: r.details, amount: money2(r.amount), status: r.status === 'open' ? 'waiting' : ['accepted', 'paid'].includes(r.status) ? 'approved' : 'rejected',
-      paid: r.status === 'paid', reply: r.reply ?? '', sameBill: r.amount != null && billed.has(`${r.nurse_id}|${r.date}|${money2(r.amount)}`) })),
+      paid: r.status === 'paid', reply: r.reply ?? '', hasPhoto: !!r.has_photo, sameBill: r.amount != null && billed.has(`${r.nurse_id}|${r.date}|${money2(r.amount)}`) })),
   };
 }
 // GET /api/admin/travel -> { bills: [{ id, nurseId, date, state: added | waiting | rejected, paid, amount, read, why, note }],
-//   requests: [{ id, nurseId, date, type, label, details, amount, status: waiting | approved | rejected, paid, reply, sameBill }] }
+//   requests: [{ id, nurseId, date, type, label, details, amount, status: waiting | approved | rejected, paid, reply, hasPhoto, sameBill }] }
 route('GET', '/api/admin/travel', travelAll);
 // GET /api/admin/travel/count -> { waiting }: bills and requests waiting for approval (the sidebar badge).
 route('GET', '/api/admin/travel/count', async () => {
@@ -488,9 +491,16 @@ route('GET', '/api/admin/travel/count', async () => {
 // GET /api/admin/travel/photo?id -> the bill photo.
 route('GET', '/api/admin/travel/photo', async ({ res, query }) => {
   const [[b]] = await db().query('SELECT photo FROM nurse_travel_bills WHERE id = ?', [Number(query.get('id')) || 0]).catch(noTable);
-  if (!b) throw fail(404, 'Photo not found.');
+  if (!b?.photo) throw fail(404, 'Photo not found.'); // also a photo let go 90 days after the bill was paid
   res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': b.photo.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
   res.end(b.photo);
+});
+// GET /api/admin/travel/request-photo?id -> the photo she sent with a request.
+route('GET', '/api/admin/travel/request-photo', async ({ res, query }) => {
+  const [[p]] = await db().query('SELECT photo FROM nurse_travel_request_photos WHERE request_id = ?', [Number(query.get('id')) || 0]).catch(noTable);
+  if (!p?.photo) throw fail(404, 'Photo not found.');
+  res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': p.photo.length, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.end(p.photo);
 });
 // POST /api/admin/travel/bill { id, approve: true, amount } | { id, approve: false, note } -> { ok }: a waiting bill.
 route('POST', '/api/admin/travel/bill', async ({ body }) => {
@@ -1098,7 +1108,7 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
   });
 }
 
-// ===== Customer accounts (sign up, sign in, Continue with Google) =============================
+// ===== Customer accounts (sign up and sign in by SMS code) ==================================
 // A customer's data can only be read or changed with their own sign-in token (or by the care team
 // signed in to the dashboard). Without a server the demo families still work in the app on their own.
 // The family's app reached this server (it checks in every 4 seconds while open), so they are online: the nurse's
@@ -1126,20 +1136,19 @@ async function taken(conn, { mobile, email }) {
 }
 
 // Makes the customer row (with their empty app data) for a new account, inside a transaction.
-async function createAccount(conn, who, extra) {
+async function createAccount(conn, who) {
   await taken(conn, who);
   await conn.query(`INSERT IGNORE INTO meta (k, v) VALUES ('account-seq', 10000)`);
   await conn.query(`UPDATE meta SET v = LAST_INSERT_ID(v + 1) WHERE k = 'account-seq'`);
   const [[{ seq }]] = await conn.query('SELECT LAST_INSERT_ID() AS seq');
   const id = `CW-C-${seq}`;
   await saveCustomer(conn, id, newAccountData({ id, seq: Number(seq), ...who }, now().date));
-  if (extra.googleSub) await conn.query('UPDATE customers SET google_sub = ? WHERE id = ?', [extra.googleSub, id]);
   return id;
 }
 
 // mapsKey: the Google key for the map in "Use my current location" (GOOGLE_MAPS_BROWSER_KEY, Maps JavaScript API). It is
 // sent to every phone, so restrict it in Google Cloud to that API and the Cradlewell websites; none = OpenStreetMap map.
-route('GET', '/api/app/auth/config', noDb(async () => ({ google: !!process.env.GOOGLE_CLIENT_ID || process.env.CRADLEWELL_GOOGLE_TEST === '1', razorpay: razorpayOn(), mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || null })), { admin: false });
+route('GET', '/api/app/auth/config', noDb(async () => ({ razorpay: razorpayOn(), mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || null })), { admin: false });
 
 // Sign in, step 1. Body: { mobile }. Sends a 6-digit code by SMS. Answers { sent: true, mobile }.
 // The same for a new or a known number (whether a number has an account is not told before the code is right).
@@ -1166,7 +1175,7 @@ route('POST', '/api/app/otp/signup', async ({ req, body }) => {
   const t = readSignupTicket(body.signupToken);
   if (!t) throw fail(401, 'This sign-in has expired. Please start again.');
   const who = { name: cleanName(body.name), mobile: t.mobile, email: cleanEmail(body.email) };
-  const id = await tx((conn) => createAccount(conn, who, {}));
+  const id = await tx((conn) => createAccount(conn, who));
   return signedIn(id, who.name);
 }, { admin: false });
 
@@ -1180,53 +1189,6 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
   // Moves a number's last send 31 seconds back, so a test can ask again without waiting (the hourly count stays).
   route('POST', '/api/app/test/age-code', async ({ body }) => { await db().query('UPDATE sms_codes SET sent_at = sent_at - 31000 WHERE mobile = ?', [cleanMobile(body.mobile)]); return { ok: true }; }, { admin: false });
 }
-
-// --- Continue with Google ---
-// The app opens /api/app/google/start?nonce=<random>&from=web|app. Google sends the person back to /callback.
-// Web: the browser comes back to the app with a ticket. Phone app: Google opens in the phone's sign-in browser
-// (started by the app itself) and the ticket goes straight back into the app through its own link (exp:// or
-// cradlewell://), never to a web page. The app then calls POST /api/app/google with the nonce only it knows.
-const APP_LINK = /^(exp|exps|cradlewell):\/\/[\w.:@%/?=&+-]{1,300}$/;
-const publicUrl = (req) => (process.env.PUBLIC_URL || `http://${req.headers.host}`).replace(/\/$/, '');
-const redirect = (res, url) => { res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' }).end(); };
-const page = (res, text) => {
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cradlewell</title><body style="font-family:system-ui,sans-serif;text-align:center;padding:64px 24px;color:#252332"><h2>Cradlewell</h2><p style="font-size:17px">${text}</p></body>`);
-};
-// Google said who it is: hand the app a ticket.
-function googleDone(res, req, g, from, nonce, ret) {
-  const ticket = g ? googleTicket({ ...g, nonce }) : 'failed';
-  if (from === 'app') {
-    if (!APP_LINK.test(ret ?? '')) return page(res, 'Google sign-in did not work. Go back to the Cradlewell app and try again.');
-    return redirect(res, `${ret}${ret.includes('?') ? '&' : '?'}ticket=${encodeURIComponent(ticket)}`);
-  }
-  return redirect(res, `${publicUrl(req)}/#/auth/google/${ticket}`);
-}
-const b64 = (x) => Buffer.from(x).toString('base64url');
-const unb64 = (x) => { try { return Buffer.from(x ?? '', 'base64url').toString('utf8'); } catch { return ''; } };
-
-route('GET', '/api/app/google/start', noDb(async ({ req, res, query }) => {
-  const nonce = query.get('nonce') ?? ''; const from = query.get('from') === 'app' ? 'app' : 'web';
-  const ret = from === 'app' ? query.get('ret') ?? '' : '';
-  if (!/^[\w-]{16,64}$/.test(nonce)) throw fail(400, 'nonce is required.');
-  if (from === 'app' && !APP_LINK.test(ret)) throw fail(400, 'Please update the Cradlewell app and try again.');
-  // Test servers only (CRADLEWELL_GOOGLE_TEST=1): pretend Google answered for test_email / test_name.
-  if (process.env.CRADLEWELL_GOOGLE_TEST === '1' && query.get('test_email')) {
-    const email = query.get('test_email').toLowerCase();
-    return googleDone(res, req, { sub: `test-${email}`, email, name: query.get('test_name') || 'Test User' }, from, nonce, ret);
-  }
-  if (!process.env.GOOGLE_CLIENT_ID) return page(res, 'Google sign-in is not set up yet. Please sign in with your email or mobile number.');
-  redirect(res, `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
-    client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: `${publicUrl(req)}/api/app/google/callback`,
-    response_type: 'id_token', response_mode: 'form_post', scope: 'openid email profile', nonce, state: `${from}.${nonce}.${b64(ret)}`, prompt: 'select_account',
-  })}`);
-}), { admin: false });
-
-route('POST', '/api/app/google/callback', noDb(async ({ req, res, body }) => {
-  const [from, nonce, ret] = String(body.state ?? '').split('.');
-  const g = body.id_token && nonce ? await verifyGoogleIdToken(body.id_token, nonce) : null;
-  googleDone(res, req, g, from, nonce, unb64(ret));
-}), { admin: false });
 
 // "Use my current location" on the address forms: turns the phone's position into an address.
 // Uses OpenStreetMap's free lookup (at most about 1 request a second; for a big launch use a paid
@@ -1281,34 +1243,6 @@ route('GET', '/api/app/geocode', async ({ req, query }) => {
   if (placeCache.size > 500) placeCache.clear();
   placeCache.set(key, out);
   return out;
-}, { admin: false });
-
-
-// Body: { ticket, nonce, mobile?, code? }. A known Google account (or the same email on an older password account)
-// signs in straight away. Someone new: answers { needsMobile, name, email } first; the app then sends an SMS code to
-// their number (/otp/start) and calls again with { mobile, code }. If that number already has an account, Google is
-// added to it; otherwise a new account is made. (The number is confirmed first, so nobody can take someone else's.)
-route('POST', '/api/app/google', async ({ req, body }) => {
-  rateLimit(clientIp(req), 'google', 30, 15 * 60e3);
-  const g = readTicket(body.ticket);
-  if (!g || g.nonce !== body.nonce) throw fail(401, 'Google sign-in expired. Please try again.');
-  const [[known]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE google_sub = ? OR (email = ? AND password_hash IS NOT NULL) ORDER BY google_sub IS NULL LIMIT 1', [g.sub, g.email]);
-  if (known) {
-    if (!known.google_sub) await db().query('UPDATE customers SET google_sub = ? WHERE id = ?', [g.sub, known.id]);
-    return signedIn(known.id, known.name, known.password_hash);
-  }
-  if (!body.mobile) return { needsMobile: true, name: g.name, email: g.email };
-  const mobile = cleanMobile(body.mobile);
-  await useCode(mobile, body.code);
-  const [[byMobile]] = await db().query('SELECT id, name, google_sub, password_hash FROM customers WHERE mobile = ? LIMIT 1', [mobile]);
-  if (byMobile) {
-    if (byMobile.google_sub) throw fail(409, 'This mobile number is already linked to another Google account. Please sign in with your mobile number.');
-    await db().query('UPDATE customers SET google_sub = ? WHERE id = ?', [g.sub, byMobile.id]);
-    return signedIn(byMobile.id, byMobile.name, byMobile.password_hash);
-  }
-  const who = { name: cleanName(g.name), mobile, email: g.email };
-  const id = await tx((conn) => createAccount(conn, who, { googleSub: g.sub }));
-  return signedIn(id, who.name);
 }, { admin: false });
 
 // ===== Cal.com (experts with a Cal.com link) ===================================================
@@ -1442,7 +1376,7 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
   rateLimit(clientIp(req), 'admin', 10, 15 * 60e3, 'Too many sign-in tries. Please wait 15 minutes.');
   const emailOk = timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest((process.env.ADMIN_EMAIL ?? '').toLowerCase()));
   const passOk = timingSafeEqual(digest(body.password ?? ''), digest(process.env.ADMIN_PASSWORD));
-  if (!process.env.ADMIN_EMAIL || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
+  if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
   const token = randomBytes(24).toString('base64url');
   sessions.set(token, Date.now() + SESSION_HOURS * 3600e3);
   res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}${secure(req)}`);
@@ -1604,7 +1538,7 @@ route('GET', '/api/admin/overview', async () => {
   const toSchedule = await packagesToSchedule(L, bookings);
 
   // Registered families (signed up), and how many of them paid for a booking they kept.
-  const [fam] = await db().query(`SELECT id FROM customers WHERE password_hash IS NOT NULL OR google_sub IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(state, '$.persona')) = 'account'`);
+  const [fam] = await db().query(`SELECT id FROM customers WHERE password_hash IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(state, '$.persona')) = 'account'`);
   const payers = new Set(paid.map((p) => p.customer_id));
 
   return {
@@ -1791,7 +1725,7 @@ route('POST', '/api/admin/packages/:id/sessions', async ({ params, body }) => {
 // Family accounts, for the Families page: who they are, what they booked, and whether they asked to be deleted.
 route('GET', '/api/admin/customers', async () => {
   const t = now();
-  const [rows] = await db().query(`SELECT c.id, c.name, c.mobile, c.email, c.area, (c.password_hash IS NOT NULL OR c.google_sub IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(c.state, '$.persona')) = 'account') AS signedUp,
+  const [rows] = await db().query(`SELECT c.id, c.name, c.mobile, c.email, c.area, (c.password_hash IS NOT NULL OR JSON_UNQUOTE(JSON_EXTRACT(c.state, '$.persona')) = 'account') AS signedUp,
       (SELECT COUNT(*) FROM bookings b WHERE b.customer_id = c.id) AS bookings,
       (SELECT COUNT(*) FROM nurse_shifts s WHERE s.customer_id = c.id AND s.date >= ?) AS visitsLeft,
       (SELECT COUNT(*) FROM sessions s WHERE s.customer_id = c.id AND s.status = 'confirmed' AND s.date >= ?) AS sessionsLeft,

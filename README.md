@@ -62,13 +62,15 @@ node scripts/e2e.mjs [dir]    # 225-check app walkthrough in headless Chrome (se
 npm run test:admin [dir]      # 54-check dashboard walkthrough
 npm run test:security         # server checks: sign-in, other families' data, prices, Cal.com, PINs
 npm run test:auth             # sign-in walkthrough in the browser
+npm run test:pay              # Razorpay payments and refunds (stand-in Razorpay, no money)
+MYSQL_DATABASE=cradlewell_test npm run test:all   # everything above in one go, each on its own new test database
 ```
 
 The last four change data. Run them against a test server and a fresh test database, never the live one (admin first):
 
 ```bash
 MYSQL_DATABASE=cradlewell_test npm run db:reset
-CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_GOOGLE_TEST=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 BASE=http://localhost:5198/ npm run test:admin   # then test:security, test:auth, node scripts/e2e.mjs
 ```
 
@@ -98,7 +100,7 @@ Profile photos load from `assets/profiles/expert-001.jpg` … `expert-009.jpg` a
 
 The demo deliberately simplifies the following. Replace each before going live:
 
-- **Backend.** Families sign in with their mobile number and an SMS code (or Google), see only their own data, and every booking, price and payment is checked on the server. Before going live: run behind HTTPS, and set `TRUST_PROXY=1` in `.env.local` when a proxy (nginx, Caddy) handles HTTPS, or all visitors share one sign-in and SMS-code limit.
+- **Backend.** Families sign in with their mobile number and an SMS code, see only their own data, and every booking, price and payment is checked on the server. Before going live: run behind HTTPS, and set `TRUST_PROXY=1` in `.env.local` when a proxy (nginx, Caddy) handles HTTPS, or all visitors share one sign-in and SMS-code limit.
 - **SMS codes (MSG91).** Put `MSG91_AUTH_KEY` and `MSG91_TEMPLATE_ID` in `.env.local`. The template is your DLT-approved OTP message with `##OTP##` where the code goes. Until then, `CRADLEWELL_SMS_CONSOLE=1` in `.env.local` prints each code in the server's window, so you can try sign-in on this computer (never use it on a public server). Also give each staff member their own dashboard login instead of the shared password.
 - **Payments (Razorpay).** Put `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `.env.local` (Test mode keys `rzp_test_…` first, Live `rzp_live_…` at launch). Without them, payments stay simulated. The server prices every booking, creates the Razorpay order, checks Checkout's signature and the payment with Razorpay, then books; if the booking cannot be made, the payment is refunded at once, and every 10 minutes a sweep refunds payments whose booking never came (e.g. the app was closed while paying). Tests use a local stand-in: see `scripts/pay-e2e.mjs`.
 - **Cal.com.** An expert with a Cal.com link is booked on their real Cal.com calendar after payment; others use the app's demo calendar.

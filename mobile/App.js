@@ -7,8 +7,6 @@ import { WebView } from 'react-native-webview';
 import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
-import * as WebBrowser from 'expo-web-browser';
-import * as ExpoLinking from 'expo-linking';
 import APP_HTML from './webapp';
 
 // Where the Cradlewell server is.
@@ -65,24 +63,10 @@ export default function App() {
     if (msg?.type === 'print' && typeof msg.html === 'string') Print.printAsync({ html: msg.html }).catch(() => {});
     if (msg?.type === 'exit') BackHandler.exitApp();
     if (msg?.type === 'locate') locate();
-    if (msg?.type === 'google' && typeof msg.url === 'string' && API && msg.url.startsWith(`${API}/api/app/google/start?`)) google(msg.url);
     if (msg?.type === 'open' && typeof msg.url === 'string') {
       if (MEETING_HOSTS.test(msg.url)) setMeeting({ url: msg.url, back: msg.back });
       else if (/^https:\/\//.test(msg.url)) Linking.openURL(msg.url).catch(() => {}); // any other link: the phone's browser, no camera
     }
-  };
-
-  // Continue with Google: the phone's own sign-in browser (Google does not allow sign-in inside an app's web
-  // view). The server sends the answer straight back to this app's link, so only this app receives it.
-  const google = async (url) => {
-    const ret = ExpoLinking.createURL('auth');
-    let ticket = 'failed';
-    try {
-      const r = await WebBrowser.openAuthSessionAsync(`${url}&ret=${encodeURIComponent(ret)}`, ret);
-      if (r.type === 'success') ticket = new URL(r.url).searchParams.get('ticket') ?? 'failed';
-      else return; // closed by the person: stay on the sign-in page
-    } catch { /* show the "did not work" message */ }
-    web.current?.injectJavaScript(`location.hash = ${JSON.stringify(`#/auth/google/${ticket}`)}; true;`);
   };
 
   // "Use my current location" on the address forms: asks for permission, then sends the position to the page.

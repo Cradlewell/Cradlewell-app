@@ -1,7 +1,7 @@
 // Server checks for the security and booking fixes, straight against the API (no browser).
 // Runs only against a TEST server and a fresh test database (it books nurses and makes accounts):
 //   MYSQL_DATABASE=cradlewell_test npm run db:reset
-//   PINS_REQUIRED_FROM=2026-12-01 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_GOOGLE_TEST=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 NURSE_BACKEND_URL=http://localhost:5196 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+//   PINS_REQUIRED_FROM=2026-12-01 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 NURSE_BACKEND_URL=http://localhost:5196 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 //   BASE=http://localhost:5198 npm run test:security
 // (Cal.com calls go to a stand-in this script runs on port 5197, never to the real Cal.com; the nurse app's own
 // sign-in server is a stand-in on port 5196, never the real one.)
@@ -214,18 +214,22 @@ await step('Cal.com: booked only after payment, moved only after the app rules (
     if (!calls.length) { check('08 Cal.com stand-in reached (start the test server with CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2)', false); return; }
     const consult = (date, time, extra = {}) => ({ draft: { kind: 'consult', serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-single', date, time, ...extra }, method: 'UPI' });
     const past = await act(A, 'pay', consult('2026-12-03', '10:00'));
+    check('08 Cal.com expert: a payment the app refuses never books on Cal.com', past.status === 409 && /passed/.test(past.data.error) && count('book') === 0,
+      `${past.status} ${JSON.stringify(past.data).slice(0, 120)} books=${count('book')}`);
+    // A pack of 3 private sessions: only the first is booked now (the family books each next one after it).
     const multi = await act(A, 'pay', consult('2026-12-04', '11:30', { optionId: 'lac-3' }));
-    check('08 Cal.com expert: a payment the app refuses never books on Cal.com', past.status === 409 && /passed/.test(past.data.error) && multi.status === 409 && count('book') === 0,
-      `${past.status} ${multi.status} ${JSON.stringify(multi.data).slice(0, 120)} books=${count('book')}`);
+    const pack = multi.data.customer?.sessions.filter((x) => x.bookingId === multi.data.result?.booking?.id) ?? [];
+    check('    A 3-session pack books only its first session on Cal.com', multi.status === 200 && multi.data.result.booking.sessionsTotal === 3 && pack.length === 1 && count('book') === 1,
+      `${multi.status} sessions=${pack.length} books=${count('book')} ${JSON.stringify(multi.data).slice(0, 120)}`);
     const taken = await act(A, 'pay', consult('2026-12-04', '16:00'));
     const afterTaken = (await call(`/api/app/state?customer=${A.customerId}`, { token: A.token })).data.customer;
     check('    Cal.com says the time is gone: nothing is paid or booked', taken.status === 400 && !afterTaken.sessions.some((s) => s.proId === 'CW-E-002' && s.start === '16:00'), `${taken.status} ${JSON.stringify(taken.data).slice(0, 120)}`);
     const good = await act(A, 'pay', consult('2026-12-04', '10:00', { cal: { uid: 'made-up', date: '2026-12-04', start: '10:00', end: '10:45' } }));
     const s = good.data.customer?.sessions.find((x) => x.bookingId === good.data.result?.booking?.id);
-    check('    Paid: booked on Cal.com once, by the server (an app-sent Cal.com booking is ignored)', good.status === 200 && count('book') === 2 && s?.calUid?.startsWith('stub-'),
+    check('    Paid: booked on Cal.com once, by the server (an app-sent Cal.com booking is ignored)', good.status === 200 && count('book') === 3 && s?.calUid?.startsWith('stub-'),
       `${good.status} books=${count('book')} uid=${s?.calUid} ${JSON.stringify(good.data).slice(0, 120)}`);
     const again = await act(A, 'pay', consult('2026-12-04', '10:00'));
-    check('    Paying again for the same time does not book Cal.com a second time', again.status === 409 && /already booked/.test(again.data.error) && count('book') === 2, `${again.status} books=${count('book')}`);
+    check('    Paying again for the same time does not book Cal.com a second time', again.status === 409 && /already booked/.test(again.data.error) && count('book') === 3, `${again.status} books=${count('book')}`);
     const late = await act(A, 'reschedule', { sessionId: s.id, date: '2026-12-05', time: '11:30' }, { date: '2026-12-04', time: '09:30' });
     check('    Reschedule inside the 1-hour cutoff: refused before Cal.com is asked', late.status === 409 && /can no longer be rescheduled/.test(late.data.error) && count('reschedule') === 0,
       `${late.status} ${JSON.stringify(late.data).slice(0, 120)} moves=${count('reschedule')}`);
@@ -236,19 +240,10 @@ await step('Cal.com: booked only after payment, moved only after the app rules (
   }).finally(() => stub.close());
 });
 
-await step('Google sign-in in the phone app (#4)', async () => {
-  const nonce = `n${tag}0000000000000000`;
-  const noRet = await call(`/api/app/google/start?nonce=${nonce}&from=app&test_email=g.${tag}@example.net`, { redirect: 'manual' });
-  const web = await call(`/api/app/google/start?nonce=${nonce}&from=app&ret=${encodeURIComponent('https://evil.example/x')}&test_email=g.${tag}@example.net`, { redirect: 'manual' });
-  const app = await call(`/api/app/google/start?nonce=${nonce}&from=app&ret=${encodeURIComponent('exp://192.168.1.5:8081/--/auth')}&test_email=g.${tag}@example.net`, { redirect: 'manual' });
-  const loc = app.headers.get('location') ?? '';
-  const polling = await call(`/api/app/google/result?nonce=${nonce}`);
-  check('09 Google (phone app): the answer only goes back into the app\'s own link', noRet.status === 400 && web.status === 400 && app.status === 302 && loc.startsWith('exp://192.168.1.5:8081/--/auth?ticket='), `${noRet.status} ${web.status} ${app.status} ${loc.slice(0, 60)}`);
-  check('    The old "ask for the result with the nonce" route is gone', polling.status === 404, polling.status);
-  const ticket = decodeURIComponent(loc.split('ticket=')[1] ?? '');
-  const wrongNonce = await call('/api/app/google', { method: 'POST', body: { ticket, nonce: 'someone-elses-nonce-000' } });
-  const rightNonce = await call('/api/app/google', { method: 'POST', body: { ticket, nonce } });
-  check('    The ticket works only with the nonce the app kept', wrongNonce.status === 401 && rightNonce.status === 200, `${wrongNonce.status} ${rightNonce.status}`);
+await step('Sign-in is by mobile number only (#4)', async () => {
+  const start = await call(`/api/app/google/start?nonce=n${tag}0000000000000000&from=web`, { redirect: 'manual' });
+  const post = await call('/api/app/google', { method: 'POST', body: { ticket: 'x', nonce: 'y' } });
+  check('09 Continue with Google is gone from the server', start.status === 404 && post.status === 404, `${start.status} ${post.status}`);
 });
 
 await step('SMS codes (#8)', async () => {
@@ -405,7 +400,7 @@ await step('missed PINs: shown to the care team, entered late, and they hold bac
   pins = await pinsOf(D); list = await admin();
   const todayIn = await call('/api/app/nurse/check', { method: 'POST', token: N7.token, body: { bookingId: id, date: '2026-12-03', pin: at(pins, '2026-12-03')?.pin } });
   check('    After the late check-out, the visit leaves the dashboard and the family\'s app shows today\'s PIN, which works',
-    lateOut.data.ok === true && !at(pins, '2026-12-01') && !at(list, '2026-12-01') && !at(list, '2026-12-03') && !!at(pins, '2026-12-03')?.pin && todayIn.data.ok === true,
+    lateOut.data.ok === true && at(pins, '2026-12-01')?.step === null && at(pins, '2026-12-01')?.pin === null && !!at(pins, '2026-12-01')?.checkedOutAt && !at(list, '2026-12-01') && !at(list, '2026-12-03') && !!at(pins, '2026-12-03')?.pin && todayIn.data.ok === true,
     `${JSON.stringify(lateOut.data)} ${JSON.stringify(pins)} ${JSON.stringify(list)} ${JSON.stringify(todayIn.data)}`);
 });
 
@@ -480,7 +475,9 @@ await step('expert booking: sessions checked on the server (audit 4)', () => wit
   const three = await act(B, 'pay', draft({ sessions: [{ date: '2026-12-21', start: '10:00' }, { date: '2026-12-22', start: '10:00' }, { date: '2026-12-23', start: '10:00' }] }));
   const notOffered = await act(B, 'pay', draft({ proId: 'CW-E-003' }));
   const twice = await act(B, 'pay', draft({ optionId: 'lac-3', sessions: [{ date: '2026-12-21', start: '10:00' }, { date: '2026-12-21', start: '10:00' }, { date: '2026-12-28', start: '10:00' }] }));
-  check('23 Three sessions for a one-session price are refused', three.status === 409 && /Not every session/.test(three.data.error), JSON.stringify(three.data));
+  const got = three.data.customer?.sessions.filter((x) => x.bookingId === three.data.result?.booking?.id) ?? [];
+  check('23 Three sessions sent for a one-session price: only one session is booked, at that price', three.status === 200 && got.length === 1
+    && got[0].date === '2026-12-21' && three.data.result.booking.sessionsTotal === 1 && three.data.result.booking.amount === 1000, JSON.stringify(three.data).slice(0, 300));
   check('    An expert who does not offer the service is refused', notOffered.status === 409 && /does not offer/.test(notOffered.data.error), JSON.stringify(notOffered.data));
   check('    Two sessions at the same time are refused', twice.status === 409, JSON.stringify(twice.data));
 }));
@@ -539,9 +536,10 @@ await step('two nurses added at the same moment (audit 11)', async () => {
 
 await step('chat ticks: sent, delivered, seen', async () => {
   const F = await newFamily('Tick Family');
-  const N = await nurseSignIn('CW-N-003');
-  await addShifts(F, `TK-${tag}`, 'CW-N-003', [{ date: '2026-12-05', start: '09:00', end: '17:00' }]);
-  const q = { customer: F.customerId, nurse: 'CW-N-003' };
+  // CW-N-002: no earlier step signs her in, so she starts offline (and CW-N-003 is booked on this day by the next step).
+  const N = await nurseSignIn('CW-N-002');
+  await addShifts(F, `TK-${tag}`, 'CW-N-002', [{ date: '2026-12-05', start: '09:00', end: '17:00' }]);
+  const q = { customer: F.customerId, nurse: 'CW-N-002' };
   const send = (text) => call('/api/app/chat', { method: 'POST', token: F.token, body: { ...q, text } });
   const status = async (id) => (await call(`/api/app/chat?${new URLSearchParams({ ...q, after: 0 })}`, { token: F.token })).data.messages.find((m) => m.id === id)?.status;
   // A nurse who has not called in for 2 minutes is offline (her sign-in above does not count as being online).
@@ -566,7 +564,8 @@ await step('chat: files, edit, delete and pin (family side)', async () => {
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]).toString('base64');
   const photo = await post('/file', { name: 'rash.png', data: png });
   const page = await post('/file', { name: 'note.html', data: Buffer.from('<script>alert(1)</script>').toString('base64') });
-  const served = await fetch(`${BASE}${photo.data.message?.file?.url}`);
+  if (!photo.data.message?.file) throw new Error(`photo not sent: ${saved.status} ${photo.status} ${JSON.stringify(photo.data)}`);
+  const served = await fetch(`${BASE}${photo.data.message.file.url}`);
   const badSig = await call(`/api/app/chat/file?id=${photo.data.message?.id}&exp=${Date.now() + 1e6}&sig=x`);
   check('43 A family sends a photo; a web page is refused; the photo opens only through its signed link, as an image',
     saved.status === 200 && photo.status === 200 && photo.data.message.file.type === 'image/png' && page.status === 400
@@ -623,6 +622,24 @@ await step('the nurse app shows the Nurse ID set in the dashboard', async () => 
   const fam = (await call(`/api/app/state?customer=${A.customerId}`, { token: A.token })).data.shared.pros.find((p) => p.id === 'CW-N-007');
   check('49 A Nurse ID changed in the dashboard reaches the nurse app (and never the family app)', saved.status === 200 && v.data.nurse?.staffId === staffId && fam && !('staffId' in fam),
     `${saved.status} ${JSON.stringify(v.data.nurse)}`);
+});
+
+await step('where an unpaid family stopped booking (Unpaid customers > Status)', async () => {
+  const F = await newFamily('Funnel Test');
+  const stepOf = async () => (await call('/api/admin/customers', { cookie: ADMIN_COOKIE })).data.find((c) => c.customerId === F.customerId || c.id === F.customerId)?.stopped;
+  const fresh = await stepOf();
+  const send = (step, service) => call('/api/app/step', { method: 'POST', token: F.token, body: { customer: F.customerId, step, service } });
+  await send(3, 'Lactation Consultation');
+  await send(2, 'Mental Wellness');
+  const kept = await stepOf();
+  await send(4, 'Newborn nursing');
+  const higher = await stepOf();
+  const other = await call('/api/app/step', { method: 'POST', token: A.token, body: { customer: F.customerId, step: 5 } });
+  const bad = await send(9, 'x');
+  check('49 New family: status "only signed up"', fresh?.step === 0, JSON.stringify(fresh));
+  check('    A later, earlier step does not lower the furthest step or change its service', kept?.step === 3 && kept.service === 'Lactation Consultation', JSON.stringify(kept));
+  check('    A further step moves it on, with its service', higher?.step === 4 && higher.service === 'Newborn nursing', JSON.stringify(higher));
+  check('    Another family cannot set it (401); a step outside 1-5 is refused (400)', other.status === 401 && bad.status === 400, `${other.status} ${bad.status}`);
 });
 
 const ok = results.filter((r) => r.startsWith('PASS')).length;

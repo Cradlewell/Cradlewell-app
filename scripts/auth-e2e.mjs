@@ -6,7 +6,7 @@
 import { open } from './cdp.mjs';
 
 const OUT = process.argv[2];
-const BASE = process.env.BASE || 'http://localhost:5198/';
+const BASE = (process.env.BASE || 'http://localhost:5198/').replace(/\/?$/, '/'); // always ends with /
 if (/:5173\b/.test(BASE)) { console.error('Run this against a test server, not the live one.'); process.exit(1); }
 const p = await open({ port: 9351 });
 const results = [];

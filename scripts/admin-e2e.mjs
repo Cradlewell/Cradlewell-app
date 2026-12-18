@@ -25,6 +25,8 @@ const step = async (name, fn) => { try { await fn(); } catch (e) { results.push(
 const t = () => p.text();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const shot = async (name) => { if (OUT) await p.screenshot(`${OUT}/${name}.png`); };
+// A board cell by its label, e.g. cell('Suma P.', 'Fri, 4 Dec'): the board's first day can move, so never by position.
+const cell = (nurse, day) => `document.querySelector('button.cell[aria-label^="${nurse}, ${day} "]')`;
 const api = (path, method = 'GET', body) => p.evaluate(`fetch('/api${path}', { method: '${method}', headers: {'Content-Type':'application/json'}, body: ${body ? `'${JSON.stringify(body)}'` : 'undefined'} }).then(r => r.json())`);
 
 // The demo database starts with every nurse free. This test needs nurses at work, so it books them first through
@@ -68,7 +70,7 @@ await step('login', async () => {
   check('    Wrong password refused', (await t()).includes('Wrong email or password.'));
   await type('input[type=password]', PW);
   await p.click('Sign in'); await sleep(1200);
-  check('    Signed in to Overview', (await t()).includes("Today's nurse check-ins"));
+  check('    Signed in to Overview', (await t()).includes("Today's care schedule"));
   // Deepa is on leave for the rest of the month.
   await api('/admin/pros/CW-N-006/leave', 'POST', { from: '2026-12-03', to: '2026-12-31', reason: 'Leave' });
   await p.goto(`${BASE}/admin#/`); await sleep(1200);
@@ -76,18 +78,13 @@ await step('login', async () => {
 
 await step('overview', async () => {
   const x = await t();
-  check('02 KPIs', ['Sessions today', 'Nurses on duty today', 'Active nursing plans', 'Collected today', 'Needs action', 'Collected this month', 'Refunds this month', 'App downloads'].every((k) => x.includes(k)));
+  check('02 KPIs', ['Registered families', 'Paid', 'Unpaid', 'Nurse visits today', 'Expert sessions today', 'Collected today'].every((k) => x.includes(k)), x.slice(0, 400));
   // Fixed clock: Thu 3 Dec, 3:52 PM. Suma's day shift started at 9:00 with no check-in; Lakshmi's night shift starts at 9:00 PM.
-  check('    Check-ins: late nurse and later today', x.includes('Suma P. · Meghna Das') && x.includes('6 h 52 min late') && x.includes('Lakshmi K. · Fatima Khan') && x.includes('Check-in PIN opens 8:00 PM'), x.slice(x.indexOf("Today's nurse check-ins"), x.indexOf("Today's nurse check-ins") + 400));
-  check('    The three package cards', ['Pregnancy packages', 'Nursing care packages', 'Expert session packages', 'Month 3–4', '3-Day Trial', 'Care extensions', 'Postnatal Yoga · 4 sessions'].every((k) => x.includes(k)));
-  const before = (await api('/admin/overview')).downloads;
-  await api('/app/install', 'POST', { installId: 'test-phone-0001', platform: 'android' });
-  await api('/app/install', 'POST', { installId: 'test-phone-0001', platform: 'android' });
-  await api('/app/install', 'POST', { installId: 'test-browser-01', platform: 'web' });
-  const after = (await api('/admin/overview')).downloads;
-  check('    App downloads: each phone counted once, browsers apart', after.total === before.total + 1 && after.android === before.android + 1 && after.web === before.web + 1, JSON.stringify({ before, after }));
+  const today = x.slice(x.indexOf("Today's care schedule"));
+  check('    Care schedule: late nurse and later today', today.includes('Suma P.') && today.includes('Family: Meghna Das') && today.includes('6 h 52 min late') && today.includes('Not checked in')
+    && today.includes('Lakshmi K.') && today.includes('Family: Fatima Khan') && today.includes('9:00 PM – 6:00 AM'), today.slice(0, 400));
+  check('    Package sales table', ['Package sales', 'Pregnancy care', 'Nurse only', 'Nurse + Expert'].every((k) => x.includes(k)));
   check('    Action needed: enquiry and care ending soon', x.includes('Nursing enquiries') && x.includes('Nursing care ending soon'));
-  check('    Charts', x.includes('New bookings, last 14 days') && x.includes('Revenue by service') && (await p.evaluate('document.querySelectorAll(".chart rect").length')) === 28);
   await shot('a01-overview');
 });
 
@@ -95,40 +92,48 @@ await step('absence → backup', async () => {
   await p.hash('/nurses'); await sleep(600);
   const x = await t();
   check('03 Availability board: booked days blocked', x.includes('Kavitha') && (await p.evaluate('document.querySelectorAll(".cell.needs_cover").length')) === 0 && (await p.evaluate('document.querySelectorAll(".cell.booked").length')) > 10);
-  check('    Deepa on leave all month', (await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Deepa N.")).querySelectorAll(".cell.leave").length')) === 14);
+  // The board shows 1–15 December; Deepa is on leave from the 3rd.
+  const deepa = await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Deepa N.")).querySelectorAll(".cell.leave").length');
+  check('    Deepa on leave all month', deepa === 13, deepa);
   await shot('a02-board');
   // Suma (Meghna's nurse) cannot come tomorrow.
-  await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Suma P.")).querySelectorAll(".cell")[1].click()');
+  await p.evaluate(`${cell('Suma P.', 'Fri, 4 Dec')}.click()`);
   await sleep(300);
   check('04 Day panel for Suma, Fri 4 Dec', (await t()).includes('Suma P. · Friday, 4 December') && (await t()).includes('Mark absent'));
   await p.click('Mark absent and find backup'); await sleep(900);
   const c = await t();
-  check('    Backup suggestions shown (free nurses in Indiranagar)', c.includes('Suma P. absent') && c.includes('Priya R.') && c.includes('Free on every day') && c.includes('See all 6 nurses'), c.slice(c.indexOf('Suma P. absent'), c.indexOf('Suma P. absent') + 500));
+  const at = c.indexOf('is away but still booked');
+  check('    Backup suggested: the best free nurse, with a link to the others', at > 0 && c.includes('Reshma S.') && c.includes('Free on every day') && c.includes('See all 4 free nurses'), c.slice(at - 20, at + 500));
   await shot('a03-backup');
-  await p.click('See all 6 nurses'); await sleep(300);
-  const all = await t();
-  check('    Full list: every nurse, grouped, with reasons', ['Free on every day', 'Not available', 'Reshma S.', 'Asha V.', 'On leave on 4 December'].every((x) => all.includes(x)), all.slice(-700));
+  await p.click('See all 4 free nurses'); await sleep(300);
+  const all = await p.evaluate('[...document.querySelectorAll(".scrim")].pop().innerText');
+  // Only the best group is listed: the 4 nurses free that day (Lakshmi is booked, Deepa on leave).
+  check('    Full list: every free nurse', all.includes('Free on every day (4)') && ['Reshma S.', 'Priya R.', 'Asha V.', 'Sneha M.'].every((x) => all.includes(x)) && !all.includes('Deepa N.') && !all.includes('Lakshmi K.'), all.slice(0, 500));
   await shot('a03b-all-nurses');
-  // Send any free nurse from the full list (here Reshma).
+  // Send any free nurse from the full list (here Reshma), then confirm.
   await p.evaluate('[...document.querySelectorAll(".scrim")].pop().querySelectorAll(".cand").forEach(r => { if (r.innerText.includes("Reshma S.")) r.querySelector("button").click(); })');
-  await sleep(1200);
+  await sleep(300);
+  await p.click('Send', '.ask-box button'); await sleep(1200);
   check('    Any free nurse can be sent from the full list', (await api('/app/state?customer=CW-C-0106')).customer.nurseShifts.some((x) => x.date === '2026-12-04' && x.nurseId === 'CW-N-004'));
   await p.evaluate('document.querySelector(".scrim .icon-btn")?.click()'); await sleep(600);
-  const cell = await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Reshma S.")).querySelectorAll(".cell")[1].className');
-  check('    Reshma S. now blocked as backup on 4 Dec', cell.includes('cover'), cell);
-  const absent = await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Suma P.")).querySelectorAll(".cell")[1].className');
+  const backup = await p.evaluate(`${cell('Reshma S.', 'Fri, 4 Dec')}.className`);
+  check('    Reshma S. now blocked as backup on 4 Dec', backup.includes('cover'), backup);
+  const absent = await p.evaluate(`${cell('Suma P.', 'Fri, 4 Dec')}.className`);
   check('    Suma shows absent', absent.includes('absent'), absent);
   const fam = await api('/app/state?customer=CW-C-0106');
-  check('    Family notified in the app', fam.customer.notifications[0].title === 'Backup nurse arranged' && fam.customer.notifications[0].body.includes('Reshma S. will come instead'), JSON.stringify(fam.customer.notifications[0]));
+  check('    Family notified in the app', fam.customer.notifications[0].title === 'Backup nurse arranged' && fam.customer.notifications[0].body.includes('Reshma S. will cover for Suma P.'), JSON.stringify(fam.customer.notifications[0]));
 });
 
 await step('auto-assign', async () => {
   // Reshma (Ritu, 10–12 Dec) away for two days: auto-assign from the Overview.
   await api('/admin/pros/CW-N-004/leave', 'POST', { from: '2026-12-10', to: '2026-12-11', kind: 'absence', reason: 'Family emergency' });
   await p.hash('/'); await sleep(900);
-  check('05 Overview: cover needed for Ritu', (await t()).includes('Reshma S. absent') && (await t()).includes('Ritu Verma'));
+  const ov = await t();
+  const need = ov.slice(ov.indexOf('Backup nurse required'), ov.indexOf('Action needed'));
+  check('05 Overview: cover needed for Ritu', need.includes('Reshma S.') && need.includes('Ritu Verma') && need.includes('10–11 December'), need.slice(0, 400));
   await shot('a04-cover-needed');
-  await p.click('Auto-assign all'); await sleep(1500);
+  await p.click('Auto-assign all'); await sleep(300);
+  await p.click('Send', '.ask-box button'); await sleep(1500);
   const cover = await api('/admin/cover');
   check('    Auto-assign covered every shift', Array.isArray(cover) && cover.length === 0, JSON.stringify(cover).slice(0, 200));
   const ritu = await api('/app/state?customer=CW-C-0103');
@@ -136,15 +141,17 @@ await step('auto-assign', async () => {
   check('    Two shifts moved to a backup nurse', moved.length === 2 && moved.every((s) => s.nurseId !== 'CW-N-004'), JSON.stringify(moved));
 });
 
+// Nurses and experts are edited in a pop-up (.modal) opened from their lists.
+let rekhaId = null;
 await step('team', async () => {
-  await p.hash('/team'); await sleep(600);
+  await p.hash('/nurse-list'); await sleep(800);
   const team = await t();
-  check('06 Nurses list', ['Priya R.', 'Lakshmi K.', 'Suma P.', 'CW-N-007'].every((n) => team.includes(n)));
-  await p.click('Add nurse'); await sleep(300);
+  check('06 Nurses list', ['7 nurses', 'Priya R.', 'Lakshmi K.', 'Suma P.'].every((n) => team.includes(n)), team.slice(0, 300));
+  await p.click('Add nurse'); await sleep(400);
   // Fill the form.
   await p.evaluate(`(() => {
     const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
-    const field = (label) => [...document.querySelectorAll('.drawer label.f')].find(l => l.innerText.startsWith(label)).querySelector('input, textarea');
+    const field = (label) => [...document.querySelectorAll('.modal label.f')].find(l => l.innerText.startsWith(label)).querySelector('input, textarea');
     set(field('Full name'), 'Rekha T.');
     set(field('Qualification'), 'B.Sc. Nursing');
     set(field('Experience'), '5');
@@ -157,40 +164,43 @@ await step('team', async () => {
     const c = Object.assign(document.createElement('canvas'), { width: 200, height: 200 }); const g = c.getContext('2d');
     g.fillStyle = '#C9A8E3'; g.fillRect(0, 0, 200, 200); g.fillStyle = '#79549E'; g.beginPath(); g.arc(100, 80, 40, 0, 7); g.fill();
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg'));
-    const input = document.querySelector('.drawer input[type=file]'); const dt = new DataTransfer(); dt.items.add(new File([blob], 'rekha.jpg', { type: 'image/jpeg' }));
+    const input = document.querySelector('.modal input[type=file]'); const dt = new DataTransfer(); dt.items.add(new File([blob], 'rekha.jpg', { type: 'image/jpeg' }));
     input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
   await sleep(1200);
-  check('    Photo uploaded and previewed', await p.evaluate('!!document.querySelector(".drawer img.avatar[src*=uploads]")'));
+  check('    Photo uploaded and previewed', await p.evaluate('!!document.querySelector(".modal img.avatar[src*=uploads]")'));
+  check('    Nurse form: ID box instead of designation', await p.evaluate("[...document.querySelectorAll('.modal label.f')].some(l => l.innerText.startsWith('Nurse ID')) && ![...document.querySelectorAll('.modal label.f')].some(l => l.innerText.startsWith('Designation'))"));
   await shot('a05-add-nurse');
-  await p.click('Add', '.drawer-f button'); await sleep(1200);
-  check('    Nurse form: ID box instead of designation', !(await t()).includes('Designation'));
-  check('07 New nurse saved and listed', (await t()).includes('Rekha T.') && (await t()).includes('CW-N-008'));
+  await p.click('Add', '.modal button.primary'); await sleep(1200);
+  const rekha0 = (await api('/admin/pros')).pros.find((x) => x.name === 'Rekha T.');
+  rekhaId = rekha0?.id;
+  check('07 New nurse saved and listed', (await t()).includes('Rekha T.') && (await t()).includes('8 nurses') && /^CW-N-\d+$/.test(rekhaId ?? ''), rekhaId);
   const app = await api('/app/state?customer=CW-C-0001');
   const rekha = app.shared.pros.find((x) => x.name === 'Rekha T.');
   check('    Available to the app with photo and fields', rekha && rekha.photo.startsWith('assets/uploads/') && !('serviceAreas' in rekha) && rekha.shiftTypes[0] === 'day', JSON.stringify(rekha));
 
-  await p.click('Experts', '[role=tab]'); await sleep(200);
-  await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Meera S.")).click()'); await sleep(400);
-  await p.evaluate(`(() => { const el = document.querySelector('.drawer input[type=url]'); el.value = 'https://cal.com/meera/lactation'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await p.hash('/expert-list'); await sleep(800);
+  await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Meera S.")).click()'); await sleep(500);
+  await p.evaluate(`(() => { const el = document.querySelector('.modal input[type=url]'); el.value = 'https://cal.com/meera/lactation'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   // Phone and email are required: the sample expert has none yet.
   await p.click('Save changes'); await sleep(600);
   check('    Phone and email are required', (await t()).includes('Phone and email are required.'));
   await p.evaluate(`(() => {
     const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
-    set(document.querySelector('.drawer input[type=tel]'), '9845012346'); set(document.querySelector('.drawer input[type=email]'), 'meera@example.net');
+    set(document.querySelector('.modal input[type=tel]'), '9845012346'); set(document.querySelector('.modal input[type=email]'), 'meera@example.net');
   })()`);
-  check('    Expert with a Cal.com link: no demo calendar or leave', !(await t()).includes('Availability (demo calendar)') && !(await t()).includes('Leave and absence'));
+  const form = await p.evaluate('document.querySelector(".modal").innerText');
+  check('    Expert with a Cal.com link: no demo calendar or leave', !form.includes('Availability (demo calendar)') && !form.includes('Leave and absence') && form.includes('Families book from this Cal.com calendar'));
   await shot('a06-edit-expert');
   await p.click('Save changes'); await sleep(1000);
   check('08 Expert Cal.com link saved', (await api('/admin/pros')).pros.find((x) => x.id === 'CW-E-002').calUrl === 'https://cal.com/meera/lactation');
 });
 
 await step('experts calendar', async () => {
-  await p.hash('/experts'); await sleep(700);
+  await p.hash('/experts'); await sleep(900);
   const x = await t();
-  check('09 Expert calendar: slots, leave and Cal.com status', x.includes('Cal.com linked') && x.includes('Demo calendar') && x.includes('Leave'));
-  check('    Booked slots shown', (await p.evaluate('document.querySelectorAll(".slot.booked").length')) >= 3);
+  check('09 Expert calendar: open, booked and leave days', ['1 – 15', 'Open', 'Booked', 'Off / leave', 'Meera S.', 'Leave'].every((k) => x.includes(k)), x.slice(0, 300));
+  check('    Booked slots shown', (await p.evaluate('document.querySelectorAll(".xb").length')) >= 3);
   await shot('a07-experts');
 });
 
@@ -206,23 +216,23 @@ await step('new nurse in the customer app', async () => {
     localStorage.setItem('cradlewell:session', JSON.stringify(s));
   })()`);
   await p.goto(`${BASE}/#/home`); await sleep(2500);
-  await p.hash('/pro/CW-N-008'); await sleep(500);
+  await p.hash(`/pro/${rekhaId}`); await sleep(500);
   const x = await p.text();
   check('12 App shows the nurse added in the dashboard (real profile, no sample label)', x.includes('Rekha T.') && x.includes('Calm and experienced with newborn routines.') && !x.includes('Fictional demonstration profile') && !x.includes('Sample profile'), x.slice(0, 300));
   // The profile page no longer shows the sample label; lists and checkout still do, from this flag.
   const priya = (await api('/app/state?customer=CW-C-0001')).shared.pros.find((x) => x.id === 'CW-N-001');
   check('    Built-in sample nurses keep the sample flag', priya?.sample === true, JSON.stringify(priya?.sample));
-  await p.goto(`${BASE}/admin#/bookings`); await sleep(800);
+  await p.goto(`${BASE}/admin#/`); await sleep(800);
 });
 
 await step('remove account', async () => {
   // Refused while upcoming work is assigned.
   const meera = await api('/admin/pros/CW-E-002', 'DELETE');
   check('13 Remove refused while sessions are upcoming', /upcoming session/.test(meera.error ?? ''), JSON.stringify(meera));
-  // Remove Rekha (no bookings) with the button.
-  await p.hash('/team'); await sleep(600);
-  await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Rekha T.")).click()'); await sleep(400);
-  await p.click('Remove account', '.drawer button'); await sleep(200);
+  // Remove Rekha (no bookings) with the button in her pop-up.
+  await p.hash('/nurse-list'); await sleep(800);
+  await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Rekha T.")).click()'); await sleep(500);
+  await p.click('Remove account', '.modal button'); await sleep(200);
   await shot('a10-remove');
   await p.click('Yes, remove account'); await sleep(1200);
   check('    Removed from the database and the list', !(await t()).includes('Rekha T.') && !(await api('/admin/pros')).pros.some((x) => x.name === 'Rekha T.'));
@@ -236,8 +246,10 @@ await step('remove account', async () => {
 });
 
 await step('payments', async () => {
-  await p.hash('/payments'); await sleep(600);
-  check('11 Payments', (await t()).includes('Collected in December') && (await t()).includes('Demo payments only'));
+  await p.hash('/payments'); await sleep(900);
+  const x = await t();
+  // The nursing bookings made at the top: EXT-4 (Divya Menon, Weekly Day Care, ₹15,000) is in the list with its invoice.
+  check('11 Payments', ['Collected, all time', 'Refunded, all time', 'EXT-4', 'Divya Menon', '₹15,000', 'Invoice'].every((k) => x.includes(k)), x.slice(0, 400));
   await shot('a09-payments');
 });
 

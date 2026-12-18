@@ -78,14 +78,14 @@ async function withStates(rows, now) {
 // later PINs), and always yesterday (a night shift may still be going).
 const earliest = (today) => [pinsFrom(), addDays(today, -60), addDays(today, -1)].sort()[1];
 
-// For the family's app: missed visits, yesterday's (a night shift may still be going), today's and tomorrow's.
+// For the family's app: missed visits, finished visits (the calendar shows them green), yesterday's (a night shift may still be going), today's and tomorrow's.
 // step: which PIN is due ('check-in', 'check-out', or null once the nurse has checked out). pin: null while held or
 // after the app stops showing it (see the top); the app itself waits for the opening time.
 // missed: the shift is over and that PIN is still to be entered. required: the visit can be missed (see the top). blockedBy: the date of the same nurse's earlier visit
 // whose PINs must be entered first.
 export async function familyPins(customerId, today, now = { date: today, time: '00:00' }) {
   const rows = await withStates(await shiftRows('customer', customerId, earliest(today), addDays(today, 1)), now);
-  return rows.filter((r) => r.date >= addDays(today, -1) || r.missed).map((r) => ({
+  return rows.filter((r) => r.date >= addDays(today, -1) || r.missed || r.checked_out_at).map((r) => ({
     bookingId: r.booking_id, date: r.date, start: r.start, end: r.end, nurseId: r.nurse_id, step: r.step,
     pin: r.step && !r.blockedBy && nowAbsOf(now) < r.closes ? visitPin(r.booking_id, r.date, r.step) : null, missed: r.missed, required: r.required, blockedBy: r.blockedBy,
     checkedInAt: r.checked_in_at ?? null, checkedOutAt: r.checked_out_at ?? null, arrivedAt: r.arrived_at ?? null }));

@@ -415,9 +415,13 @@ h2.section-title { margin: 0; }
 .vc-day.today { color: var(--text); font-weight: 700; }
 .vc-day.has { background: var(--lavender); color: var(--primary); font-weight: 700; }
 .vc-day.has i { position: absolute; left: 50%; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+.vc-day.has.done { background: var(--ok-bg); color: var(--ok); }
 .vc-day.sel { background: var(--primary); color: #fff; font-weight: 700; }
+.vc-day.done.sel { background: var(--ok); color: #fff; }
 .vc-day:not(.sel):not(.has):hover { background: #F1F3F9; }
-.vc-legend { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; color: var(--muted); padding-top: 4px; }
+.vc-legend { display: flex; align-items: center; justify-content: center; gap: 16px; font-size: 12.5px; color: var(--muted); padding-top: 4px; }
+.vc-legend span { display: flex; align-items: center; gap: 8px; }
+.vc-legend i.done { background: var(--ok); }
 .vc-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
 .vd-card { gap: 12px; }
 .vd-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; }
@@ -748,8 +752,6 @@ button.visit { cursor: pointer; }
 .auth-err { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius); background: var(--bad-bg); color: var(--bad); font-size: 14px; font-weight: 500; line-height: 1.45; }
 .auth-err svg { flex: none; margin-top: 1px; }
 .auth-back { width: 40px; height: 40px; border-radius: 50%; border: 0; background: #F1F2F6; display: grid; place-items: center; color: #3B3F50; cursor: pointer; }
-.auth-note { display: flex; gap: 10px; padding: 12px 14px; border-radius: var(--radius); background: #EEF1FB; color: var(--primary-dark); font-size: 13.5px; line-height: 1.45; }
-.auth-note svg { flex: none; }
 .auth .req { color: var(--bad); font-weight: 700; }
 .auth-in.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 .auth-small.left { text-align: left; margin-top: -4px; }
@@ -830,8 +832,6 @@ button.visit { cursor: pointer; }
 .map-live { position: absolute; top: 12px; left: 12px; z-index: 500; display: inline-flex; align-items: center; gap: 6px; background: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; color: var(--text); box-shadow: 0 1px 4px rgba(41, 45, 64, .18); }
 .map-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #2F9E5B; }
 .map-live.stale .map-live-dot { background: #9AA2B4; }
-.leaflet-tooltip.map-label { background: #fff; border: 0; border-radius: 8px; padding: 4px 10px; font: 600 12px/1.3 inherit; color: var(--text); box-shadow: 0 1px 4px rgba(41, 45, 64, .2); }
-.leaflet-tooltip.map-label::before { display: none; }
 /* Ride-app look: the nurse's scooter, the dark "8 mins away" bubble above her, the dark "Your home | address" tag. */
 .map-ride { width: 72px; height: 57px; display: grid; place-items: center; filter: drop-shadow(0 3px 4px rgba(41, 45, 64, .4)); }
 .map-ride img { width: 72px; height: 57px; display: block; user-select: none; }
