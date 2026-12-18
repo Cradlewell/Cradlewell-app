@@ -1,8 +1,7 @@
-// Sign in with mobile number + SMS code, new accounts, and Continue with Google, in headless Chrome against a TEST
+// Sign in with mobile number + SMS code and new accounts, in headless Chrome against a TEST
 // server (never the live one):
-//   CRADLEWELL_GOOGLE_TEST=1 CRADLEWELL_MAIL_TEST=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+//   CRADLEWELL_MAIL_TEST=1 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 //   BASE=http://localhost:5198/ node scripts/auth-e2e.mjs [screenshotDir]
-// CRADLEWELL_GOOGLE_TEST=1 lets the test stand in for Google (/api/app/google/start?test_email=...).
 // CRADLEWELL_MAIL_TEST=1: codes are not sent by SMS; the test reads them from /api/app/test/code.
 import { open } from './cdp.mjs';
 
@@ -44,8 +43,8 @@ await p.goto(`${BASE}#/home`); await sleep(600);
 
 // --- sign in screen first ---
 let t = await body();
-check('01 With the server and nobody signed in, the app opens on Sign in: mobile number, Send OTP, Google', t.includes('Welcome to Cradlewell') && t.includes('Mobile number') && t.includes('Send OTP')
-  && t.includes('Continue with Google') && !/password/i.test(t) && !t.includes('My Bookings'), t.slice(0, 200));
+check('01 With the server and nobody signed in, the app opens on Sign in: mobile number, Send OTP, no Google', t.includes('Welcome to Cradlewell') && t.includes('Mobile number') && t.includes('Send OTP')
+  && !/google/i.test(t) && !/password/i.test(t) && !t.includes('My Bookings'), t.slice(0, 200));
 await shot('auth-01-sign-in');
 await submit('Send OTP');
 check('    Empty: "Mobile number is required." under that field', (await body()).includes('Mobile number is required.') && (await p.evaluate('document.querySelectorAll(".auth-in.bad").length')) === 1);
@@ -136,52 +135,6 @@ const right = await lastCode(victim);
 const guesses = await Promise.all(Array.from({ length: 8 }, (_, i) => post('/app/otp/verify', { mobile: victim, code: String((Number(right) + 1 + i) % 1e6).padStart(6, '0') })));
 const late = await post('/app/otp/verify', { mobile: victim, code: right });
 check('06 After 5 wrong codes even the right one is refused (ask for a new code)', guesses.every((g) => g.status === 400) && late.status === 400 && /Too many wrong codes/.test(late.data.error), JSON.stringify(late.data));
-
-// --- Continue with Google ---
-const google = async (gEmail, gName, nonce = 'n' + Math.random().toString(16).slice(2).padEnd(20, '0')) => {
-  await p.evaluate(`localStorage.setItem("cradlewell:google-nonce", ${JSON.stringify(nonce)})`);
-  await p.goto(`${BASE}api/app/google/start?nonce=${nonce}&from=web&test_email=${encodeURIComponent(gEmail)}&test_name=${encodeURIComponent(gName)}`);
-  await sleep(900);
-};
-const gEmail = `meera.${tag}@gmail.com`;
-await google(gEmail, 'Meera Nair');
-t = await body();
-check('07 Google, new person: only the mobile number is asked', t.includes('One last step') && t.includes('Meera Nair') && t.includes(gEmail) && t.includes('Mobile number') && !/password/i.test(t), t.slice(0, 200));
-await shot('auth-04-google-phone');
-await type('input[autocomplete=tel-national]', '12345');
-await submit('Send OTP');
-check('    Wrong mobile number is refused', (await body()).includes('Enter a valid 10-digit mobile number.'));
-const gMobile = `8${tag}22`.slice(0, 10);
-await type('input[autocomplete=tel-national]', gMobile);
-await submit('Send OTP');
-check('    The number is confirmed with an SMS code first', (await body()).includes('Confirm your mobile number') && (await body()).includes(`+91 ${gMobile}`));
-const noCode = await post('/app/google', { ticket: 'x', nonce: 'y', mobile: gMobile });
-check('    (The server refuses a Google sign-up without the code)', noCode.status === 401 || noCode.status === 400, noCode.status);
-await type('input[autocomplete=one-time-code]', await lastCode(gMobile));
-await submit('Verify and continue'); await sleep(600);
-const s2 = await session();
-check('    Then signed in, on Home', (await hash()) === '#/home' && s2?.customerId && s2.customerId !== s1.customerId && (await body()).includes('Meera'), JSON.stringify(s2));
-await signOut();
-await google(gEmail, 'Meera Nair'); await sleep(500);
-check('08 Google again: straight into the app', (await hash()) === '#/home' && (await session())?.customerId === s2.customerId);
-await signOut();
-await google(`asha.g.${tag}@gmail.com`, 'Asha V');
-await type('input[autocomplete=tel-national]', mobile);
-await forgetCode(mobile);
-await submit('Send OTP');
-await type('input[autocomplete=one-time-code]', await lastCode(mobile));
-await submit('Verify and continue'); await sleep(600);
-check('    Google with a number that already has an account: Google is added to that account', (await session())?.customerId === s1.customerId);
-await signOut();
-await google(`asha.g.${tag}@gmail.com`, 'Asha V'); await sleep(500);
-check('    ...and next time Google signs straight into it', (await session())?.customerId === s1.customerId);
-await signOut();
-await p.evaluate('localStorage.setItem("cradlewell:google-nonce", "someone-elses-nonce-000")');
-await p.goto(`${BASE}api/app/google/start?nonce=n00000000000000000000&from=web&test_email=${encodeURIComponent(gEmail)}`); await sleep(900);
-check('    A Google answer meant for another browser is refused', (await body()).includes('Google sign-in expired') && !(await session()));
-await p.hash('/auth/google/failed'); await sleep(300);
-check('    Google failed: message and Back to sign in', (await body()).includes('Google sign-in did not work'));
-await p.hash('/signin'); await p.reload(); await sleep(500);
 
 // --- offline demo is unchanged ---
 await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off")');

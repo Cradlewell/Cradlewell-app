@@ -57,15 +57,13 @@ async function call(base, path, init, auth = token) {
   return data;
 }
 
-// Sign up, sign in and Continue with Google. Each answers { customerId, name, token }
-// (Google: { needsMobile, name, email } first when the person is new).
+// Sign up and sign in. Each answers { customerId, name, token }.
 const post = (base, path, body) => call(base, path, { method: 'POST', body: JSON.stringify(body) });
 export const authConfig = (base) => call(base, '/app/auth/config');
 // Sign in with the mobile number: an SMS code, then (new numbers only) name and email.
 export const otpStart = (base, body) => post(base, '/app/otp/start', body);
 export const otpVerify = (base, body) => post(base, '/app/otp/verify', body);
 export const otpSignup = (base, body) => post(base, '/app/otp/signup', body);
-export const googleSignIn = (base, body) => post(base, '/app/google', body);
 // Nurses: same sign-in as families; an account whose email is a nurse's gets a nurse token for her visits and check-in / check-out.
 // Live nurse tracking (src/lib/tracking.js): the nurse's phone sends its position; the family's map reads it.
 export const trackNurse = (base, q) => call(base, `/app/track?${new URLSearchParams(q)}`);

@@ -86,16 +86,18 @@ function Loading({ state }) {
 }
 
 // ---------- router ----------
+// [path, label, icon, group]. Pages of one group share one sidebar item and switch with tabs at the top of the page.
+const GROUPS = { customers: ['Customers', 'house'], nurses: ['Nurses', 'users'], experts: ['Experts', 'graduation-cap'] };
 const PAGES = [
   ['/', 'Overview', 'layout-dashboard'],
-  ['/families', 'Unpaid customers', 'house'],
-  ['/paid-customers', 'Paid customers', 'wallet'],
-  ['/nurse-list', 'Nurses', 'users'],
-  ['/expert-list', 'Experts', 'graduation-cap'],
-  ['/nurses', 'Nurse availability', 'calendar-days'],
+  ['/paid-customers', 'Paid customers', 'wallet', 'customers'],
+  ['/families', 'Unpaid customers', 'house', 'customers'],
+  ['/nurses', 'Nurse availability', 'calendar-days', 'nurses'],
+  ['/nurse-list', 'Nurses', 'users', 'nurses'],
+  ['/experts', 'Expert calendar', 'calendar-clock', 'experts'],
+  ['/expert-list', 'Experts', 'graduation-cap', 'experts'],
   ['/nurse-requests', 'Nurse requests', 'clipboard-list'],
   ['/missed-pins', 'Missed PINs', 'key-round'],
-  ['/experts', 'Expert calendar', 'calendar-clock'],
   ['/services', 'Services & packages', 'stethoscope'],
   ['/payments', 'Payments & invoices', 'indian-rupee'],
   ['/attendance', 'Attendance', 'calendar-check'],
@@ -154,21 +156,38 @@ function App() {
   if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const nurseTab = path.startsWith('/nurse-app') ? (NURSE_PAGES.find(([t]) => path === '/nurse-app/' + t) ?? NURSE_PAGES[0])[0] : null;
   const page = nurseTab ? ['/nurse-app', 'Nurse app · ' + NURSE_PAGES.find(([t]) => t === nurseTab)[1]] : PAGES.find(([p]) => p === ({ '/expert-bookings': '/experts', '/bookings': '/payments', '/packages': '/services', '/offers': '/services', '/team': '/nurse-list' }[path] ?? path)) ?? PAGES[0];
+  // Red counts: per page, and on a group's sidebar item the sum of its pages.
+  const counts = { '/nurse-requests': reqCount, '/nurses': lowToday, '/travel': travelWaiting.data?.waiting ?? 0, '/missed-pins': missed.data?.list?.length ?? 0 };
+  const countLabel = { '/nurse-requests': (n) => `${n} nurse requests waiting`, '/nurses': (n) => `${n} new rating${n === 1 ? '' : 's'} under 4 stars today`,
+    '/travel': (n) => `${n} travel bills or requests waiting for approval`, '/missed-pins': (n) => `${n} visits with missed PINs` };
+  const badge = (paths) => {
+    const n = paths.reduce((a, p) => a + (counts[p] ?? 0), 0);
+    return n > 0 && html`<span class="count" aria-label=${countLabel[paths.find((p) => counts[p] > 0)](n)}>${n}</span>`;
+  };
+  const group = page[3];
+  const members = group ? PAGES.filter((x) => x[3] === group) : [];
+  const nav = PAGES.filter((x, i) => !x[3] || PAGES.findIndex((y) => y[3] === x[3]) === i); // a group shows once, linking to its first page
   const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
-      ${PAGES.map(([p, label, icon]) => html`<a class=${`nav ${p === page[0] ? 'on' : ''}`} href=${`#${p}`} aria-current=${p === page[0] ? 'page' : undefined}><${Icon} name=${icon} />${label}${p === '/nurse-requests' && reqCount > 0 && html`<span class="count" aria-label=${`${reqCount} nurse requests waiting`}>${reqCount}</span>`}${p === '/nurses' && lowToday > 0 && html`<span class="count" aria-label=${`${lowToday} new rating${lowToday === 1 ? '' : 's'} under 4 stars today`}>${lowToday}</span>`}${p === '/travel' && travelWaiting.data?.waiting > 0 && html`<span class="count" aria-label=${`${travelWaiting.data.waiting} travel bills or requests waiting for approval`}>${travelWaiting.data.waiting}</span>`}${p === '/missed-pins' && missed.data?.list?.length > 0 && html`<span class="count" aria-label=${`${missed.data.list.length} visits with missed PINs`}>${missed.data.list.length}</span>`}</a>`)}
+      ${nav.map(([p, label, icon, g]) => {
+        const on = g ? g === group : p === page[0];
+        return html`<a class=${`nav ${on ? 'on' : ''}`} href=${`#${p}`} aria-current=${on ? 'page' : undefined}><${Icon} name=${g ? GROUPS[g][1] : icon} />${g ? GROUPS[g][0] : label}${badge(g ? PAGES.filter((x) => x[3] === g).map((x) => x[0]) : [p])}</a>`;
+      })}
       <div class="side-foot">
         <button class="nav" style="border:0;background:none;width:100%" onClick=${() => api('/admin/logout', { method: 'POST' }).finally(() => setAuth(false))}><${Icon} name="log-out" />Sign out</button>
       </div>
     </aside>
     <main class="main">
       <header class="top">
-        <div><h1>${page[1]}</h1></div>
+        <div><h1>${group ? GROUPS[group][0] : page[1]}</h1></div>
         <${LiveClock} />
       </header>
-      <div class="content"><${View} path=${path} tab=${nurseTab} /></div>
+      <div class="content">
+        ${group && html`<div class="seg page-tabs" role="tablist" aria-label=${GROUPS[group][0]}>${members.map(([p, label, icon]) => html`<button role="tab" class=${p === page[0] ? 'on' : ''} aria-selected=${p === page[0]} onClick=${() => { location.hash = p; }}>
+          <${Icon} name=${icon} size=${16} />${label}${badge([p])}</button>`)}</div>`}
+        <${View} path=${path} tab=${nurseTab} /></div>
     </main>
   </div>
   ${q && html`<${AskBox} q=${q} onDone=${() => setQ(null)} />`}

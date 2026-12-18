@@ -6,7 +6,7 @@
 // Messages and files are deleted by the server 48 hours after they were sent. Needs the server.
 import { html, useState, useEffect, useRef, Icon } from '../core.js';
 import { useStore } from '../../store.js';
-import { TopBar, Empty } from '../components.js';
+import { TopBar, Empty, Avatar } from '../components.js';
 import { getPerson } from '../../lib/catalog.js';
 import { chatContact, chatRead, chatSend, chatFile, chatEdit, chatDelete, chatPin } from '../../lib/sync.js';
 import { fmtDate } from '../../lib/dates.js';
@@ -40,7 +40,7 @@ function FileLink({ file, fileUrl }) {
 }
 
 // me: 'family' | 'nurse'. api: { read(), send(text), file({name,data}), edit(id,text), remove(id), pin(id,on), fileUrl(path) }.
-function ChatView({ title, phone, me, api }) {
+function ChatView({ title, person, phone, me, api }) {
   const [msgs, setMsgs] = useState(null);
   const [pinned, setPinned] = useState(null);
   const [text, setText] = useState('');
@@ -117,7 +117,7 @@ function ChatView({ title, phone, me, api }) {
   const open = (m) => setMenu({ m });
   let day = '';
   return html`<div class="chat-page">
-    <${TopBar} title=${title} right=${tel && html`<a class="icon-btn" href=${tel} aria-label=${`Call ${title}`}><${Icon} name="phone" size=${20} /></a>`} />
+    <${TopBar} title=${html`<span class="chat-who"><${Avatar} person=${person} name=${title} size=${36} /><span>${title}</span></span>`} right=${tel && html`<a class="icon-btn" href=${tel} aria-label=${`Call ${title}`}><${Icon} name="phone" size=${20} /></a>`} />
     ${pinned && html`<button type="button" class="chat-pin" onClick=${toPinned}>
       <${Icon} name="pin" size=${18} /><span><small>Pinned message</small><b>${preview(pinned)}</b></span></button>`}
     <div class="chat-list" aria-live="polite">
@@ -187,7 +187,8 @@ function Ticks({ status = 'sent' }) {
 export function FamilyChat({ nurseId }) {
   const { db, apiBase } = useStore();
   const [phone, setPhone] = useState('');
-  const name = getPerson(nurseId)?.name ?? 'Your nurse';
+  const nurse = getPerson(nurseId);
+  const name = nurse?.name ?? 'Your nurse';
   const q = { customer: db.customer.id, nurse: nurseId };
   useEffect(() => { if (apiBase != null) chatContact(apiBase, q).then((c) => setPhone(c.phone), () => {}); }, [nurseId]);
   if (apiBase == null) return html`<div><${TopBar} title=${name} /><div class="page"><${Empty} title="Chat works when the app is connected to Cradlewell." /></div></div>`;
@@ -200,5 +201,5 @@ export function FamilyChat({ nurseId }) {
     pin: (id, pin) => chatPin(apiBase, { ...q, id, pin }),
     fileUrl: (path) => `${apiBase}${path}`,
   };
-  return html`<${ChatView} title=${name} phone=${phone} me="family" api=${api} />`;
+  return html`<${ChatView} title=${name} person=${nurse} phone=${phone} me="family" api=${api} />`;
 }
