@@ -107,6 +107,26 @@ export function registerInstall(base, customerId) {
   call(base, '/app/install', { method: 'POST', body: JSON.stringify({ installId, platform, customerId }) }).catch(() => {});
 }
 
+// Push alerts on the phone app: once signed in, the page asks the app shell (mobile/App.js) for the phone's push token
+// and registers it for this family. Sign-out removes it, so a shared phone stops getting this family's alerts.
+const PUSH_KEY = 'cradlewell:push';
+export function registerPush(base, customerId) {
+  if (typeof window === 'undefined' || !window.ReactNativeWebView) return;
+  window.cradlewellPush = (pushToken) => {
+    if (!pushToken) return; // no permission, Expo Go, or no EAS project yet
+    try { localStorage.setItem(PUSH_KEY, pushToken); } catch { /* storage blocked */ }
+    call(base, '/app/device', { method: 'POST', body: JSON.stringify({ customer: customerId, token: pushToken }) }).catch(() => {});
+  };
+  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'push' }));
+}
+export function forgetPush(base, customerId) {
+  let pushToken = null;
+  try { pushToken = localStorage.getItem(PUSH_KEY); localStorage.removeItem(PUSH_KEY); } catch { /* storage blocked */ }
+  if (pushToken && base != null && customerId) {
+    call(base, '/app/device', { method: 'POST', body: JSON.stringify({ customer: customerId, token: pushToken, remove: true }) }).catch(() => {});
+  }
+}
+
 // Chat between a family and a nurse who visits them (server/api.mjs). Family: the session token; nurse: her nurse token.
 export const chatContact = (base, q) => call(base, `/app/chat/contact?${new URLSearchParams(q)}`);
 export const chatRead = (base, q) => call(base, `/app/chat?${new URLSearchParams(q)}`);

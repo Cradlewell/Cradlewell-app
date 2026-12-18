@@ -1,23 +1,33 @@
 {
   "expo": {
     "name": "Cradlewell",
-    "slug": "cradlewell-demo",
-    "version": "1.0.9",
+    "slug": "cradlewell",
+    "version": "1.0.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.cradlewell.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
-      "package": "com.aits.carecradle",
+      "package": "com.cradlewell.app",
+      "versionCode": 1,
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#ECEAFC",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 8
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ]
     },
     "splash": {
       "backgroundColor": "#6488FF"
@@ -28,10 +38,22 @@
         {
           "locationWhenInUsePermission": "Cradlewell uses your location to fill in the address where the nurse will come."
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/android-icon-monochrome.png",
+          "color": "#5965C9",
+          "defaultChannel": "default"
+        }
       ]
     ],
     "extra": {
-      "apiUrl": "https://admin.cradlewell.com"
-    }
+      "apiUrl": "https://admin.cradlewell.com",
+      "eas": {
+        "projectId": "2b286ff9-5b45-4aa5-847c-c1b511246d23"
+      }
+    },
+    "owner": "lokesh-promise"
   }
 }

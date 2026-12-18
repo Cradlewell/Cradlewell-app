@@ -6,7 +6,7 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST } from './lib/dates.js';
-import { apiBase, isLive, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, setToken, authConfig, payOrder } from './lib/sync.js';
+import { apiBase, isLive, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, registerPush, forgetPush, setToken, authConfig, payOrder } from './lib/sync.js';
 import { setCatalog } from './lib/catalog.js';
 import { openCheckout } from './lib/razorpay.js';
 import {
@@ -87,6 +87,7 @@ export function StoreProvider({ children }) {
   const needsAuth = sync.current.base !== null && !session;
   const online = () => sync.current.base !== null && !!sessionRef.current;
   const forget = () => {
+    forgetPush(sync.current.base, sessionRef.current?.customerId); // before the sign-in token is dropped
     localStorage.removeItem(SESSION_KEY); localStorage.removeItem(SYNC_KEY); setToken(null); sessionRef.current = null; setSession(null);
     Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
     commit({ db: buildSeed('new'), draft: emptyDraft() });
@@ -140,7 +141,7 @@ export function StoreProvider({ children }) {
         if (S.lastKey && ownKey(ref.current.db) !== before) return;
         S.on = true;
         applyServer(st);
-        if (!S.installed) { S.installed = true; registerInstall(S.base, id()); }
+        if (!S.installed) { S.installed = true; registerInstall(S.base, id()); registerPush(S.base, id()); }
       } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: try again shortly */ }
     };
     S.connect = connect;

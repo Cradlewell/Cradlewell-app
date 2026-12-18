@@ -7,6 +7,7 @@ import { WebView } from 'react-native-webview';
 import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
 import APP_HTML from './webapp';
 
 // Where the Cradlewell server is.
@@ -28,6 +29,29 @@ const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'}; windo
 const SECURE = !DEV_API || !!RELEASE_API;
 const BASE_URL = SECURE ? 'https://cradlewell-app.invalid/' : 'http://cradlewell-demo.invalid/';
 
+// Push alerts (store and development builds; Expo Go on Android cannot receive them). While the app is open the
+// family sees the alert in the app's own list, so the phone shows no banner then.
+const EXPO_GO = Constants.appOwnership === 'expo';
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false }),
+});
+// Asks permission (Android 13 and later show the prompt only once a channel exists) and answers the phone's Expo push
+// token, or null: no permission, Expo Go, or no EAS project yet (the first eas build adds extra.eas.projectId).
+async function pushToken() {
+  if (EXPO_GO) return null;
+  try {
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('default', { name: 'Care updates', importance: Notifications.AndroidImportance.HIGH });
+    }
+    let { status } = await Notifications.getPermissionsAsync();
+    if (status !== 'granted') ({ status } = await Notifications.requestPermissionsAsync());
+    if (status !== 'granted') return null;
+    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
+    if (!projectId) return null;
+    return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  } catch { return null; }
+}
+
 // Session links that may open inside the app (with camera and microphone): video-call sites only, over https.
 const MEETING_HOSTS = /^https:\/\/(meet\.google\.com|([\w-]+\.)?cal\.com|([\w-]+\.)?cal\.video)(\/|$)/i;
 
@@ -43,6 +67,20 @@ export default function App() {
       web.current?.injectJavaScript("if (!window.cradlewellBack || !window.cradlewellBack()) window.ReactNativeWebView.postMessage('{\"type\":\"exit\"}'); true;");
       return true;
     });
+    return () => sub.remove();
+  }, []);
+
+  // Tapping an alert opens the app on the screen it is about (its link, e.g. /home or /chat/...). A tap that started
+  // the app waits until the page is ready (it asks for push after sign-in, see onMessage).
+  const pendingLink = useRef(null);
+  const openLink = (link) => {
+    if (typeof link !== 'string' || !link.startsWith('/')) return;
+    if (web.current) web.current.injectJavaScript(`location.hash = ${JSON.stringify('#' + link)}; true;`);
+  };
+  useEffect(() => {
+    if (EXPO_GO) return undefined;
+    Notifications.getLastNotificationResponseAsync().then((r) => { pendingLink.current = r?.notification.request.content.data?.link ?? null; }).catch(() => {});
+    const sub = Notifications.addNotificationResponseReceivedListener((r) => openLink(r.notification.request.content.data?.link));
     return () => sub.remove();
   }, []);
 
@@ -65,6 +103,11 @@ export default function App() {
     if (msg?.type === 'print' && typeof msg.html === 'string') Print.printAsync({ html: msg.html }).catch(() => {});
     if (msg?.type === 'exit') BackHandler.exitApp();
     if (msg?.type === 'locate') locate();
+    // Signed in: the page asks for this phone's push token, to register it for this family.
+    if (msg?.type === 'push') {
+      pushToken().then((token) => web.current?.injectJavaScript(`window.cradlewellPush && window.cradlewellPush(${JSON.stringify(token)}); true;`));
+      if (pendingLink.current) { openLink(pendingLink.current); pendingLink.current = null; }
+    }
     if (msg?.type === 'open' && typeof msg.url === 'string') {
       if (MEETING_HOSTS.test(msg.url)) setMeeting({ url: msg.url, back: msg.back });
       else if (/^https:\/\//.test(msg.url)) Linking.openURL(msg.url).catch(() => {}); // any other link: the phone's browser, no camera

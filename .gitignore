@@ -6,6 +6,7 @@ qr/
 .claude/
 mobile/.claude/
 .vscode/
-# Local secrets and uploaded profile photos (dashboard)
+# Local secrets and uploaded profile photos (dashboard). Firebase app settings: kept off GitHub, sent to store builds (.easignore)
+mobile/google-services.json
 .env.local
 assets/uploads/

@@ -12,7 +12,7 @@ const DB = process.env.MYSQL_DATABASE ?? '';
 if (!/test/.test(DB)) { console.error('Set MYSQL_DATABASE to a test database (its name must contain "test").'); process.exit(1); }
 const PORT = 5198;
 const BASE = `http://localhost:${PORT}`;
-const TEST_ENV = { PORT: String(PORT), CRADLEWELL_DEMO: '1', PINS_REQUIRED_FROM: '2026-12-01', CRADLEWELL_FIXED_CLOCK: '1', CRADLEWELL_MAIL_TEST: '1',
+const TEST_ENV = { PORT: String(PORT), CRADLEWELL_DEMO: '1', EXPO_PUSH_URL: 'http://localhost:5194/push', PINS_REQUIRED_FROM: '2026-12-01', CRADLEWELL_FIXED_CLOCK: '1', CRADLEWELL_MAIL_TEST: '1',
   CRADLEWELL_CAL_TEST_URL: 'http://localhost:5197/v2', NURSE_BACKEND_URL: 'http://localhost:5196' };
 // The payment test needs Razorpay switched on (its stand-in); the others need it off (they pay without Razorpay).
 const PAY_ENV = { RAZORPAY_KEY_ID: 'rzp_test_stub', RAZORPAY_KEY_SECRET: 'stub_secret', CRADLEWELL_RAZORPAY_TEST_URL: 'http://localhost:5195/v1' };

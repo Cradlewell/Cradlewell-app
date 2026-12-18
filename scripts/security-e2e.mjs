@@ -642,6 +642,46 @@ await step('where an unpaid family stopped booking (Unpaid customers > Status)',
   check('    Another family cannot set it (401); a step outside 1-5 is refused (400)', other.status === 401 && bad.status === 400, `${other.status} ${bad.status}`);
 });
 
+// Push alerts go to a stand-in for Expo's push service on port 5194 (the test server runs with
+// EXPO_PUSH_URL=http://localhost:5194/push), never to real phones.
+const pushed = [];
+const pushStandIn = createServer((req, res) => {
+  let raw = ''; req.on('data', (d) => (raw += d));
+  req.on('end', () => { const msgs = JSON.parse(raw || '[]'); pushed.push(...msgs); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: msgs.map(() => ({ status: 'ok' })) })); });
+}).listen(5194);
+const pushesTo = async (to, ms = 3000) => { // alerts are sent just after the change is saved: wait for them
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (pushed.some((m) => m.to === to)) break;
+  await new Promise((r) => setTimeout(r, 300));
+  return pushed.filter((m) => m.to === to);
+};
+await step('push alerts to a family phone', async () => {
+  const P = await newFamily('Push Family');
+  await addAddress(P);
+  const phone = `ExponentPushToken[push-${tag}-abcdef]`;
+  const device = (customer, token, extra = {}, by = P) => call('/api/app/device', { method: 'POST', token: by.token, body: { customer, token, ...extra } });
+  const reg = await device(P.customerId, phone);
+  const other = await device(P.customerId, phone, {}, A);
+  const bad = await device(P.customerId, 'not-a-token');
+  pushed.length = 0;
+  const booked = await act(P, 'pay', nursing('CW-N-005', '2027-01-04', '2027-01-06'));
+  const alerts = await pushesTo(phone);
+  check('51 Push: a family registers its phone (another family cannot, nor a bad token); a booking sends its new notifications (at most 3), each opening its screen',
+    reg.status === 200 && other.status === 401 && bad.status === 400 && booked.status === 200 && alerts.length >= 1 && alerts.length <= 3
+      && alerts.every((m) => m.title && m.data?.link?.startsWith('/')),
+    `${reg.status} ${other.status} ${bad.status} ${booked.status} ${JSON.stringify(booked.data).slice(0, 120)} ${JSON.stringify(alerts)}`);
+  const N = await nurseSignIn('CW-N-005');
+  pushed.length = 0;
+  await call('/api/app/nurse/chat', { method: 'POST', token: N.token, body: { customer: P.customerId, text: 'On my way' } });
+  const chat = await pushesTo(phone);
+  check('    A nurse\'s chat message reaches the family\'s phone and opens that chat', chat.length === 1 && chat[0].body === 'On my way' && chat[0].data?.link === '/chat/CW-N-005', JSON.stringify(chat));
+  const off = await device(P.customerId, phone, { remove: true });
+  pushed.length = 0;
+  await call('/api/app/nurse/chat', { method: 'POST', token: N.token, body: { customer: P.customerId, text: 'Are you there?' } });
+  const after = await pushesTo(phone, 800);
+  check('    After sign-out the phone gets no more alerts', off.status === 200 && after.length === 0, `${off.status} ${JSON.stringify(after)}`);
+});
+pushStandIn.close();
+
 const ok = results.filter((r) => r.startsWith('PASS')).length;
 console.log(results.join('\n'));
 console.log(`\n${ok}/${results.length} passed`);

@@ -10,7 +10,7 @@ import {
   cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData,
   sendCode, useCode, lastTestCode, nurseToken, nurseClaim, nurseTokenValid,
 } from './accounts.mjs';
-import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, loadCustomer, saveCustomer, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
+import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, moveToExtraDays, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY } from '../src/config.js';
 import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange } from '../src/lib/dates.js';
@@ -232,21 +232,31 @@ route('POST', '/api/app/nurse/device', async ({ req, body }) => {
 // Push alerts through Expo's push service (EXPO_PUSH_URL: a stand-in for tests). Android needs the app's Firebase (FCM V1)
 // key uploaded to EAS once; until then Expo answers an error and the alert is skipped (the message is still saved).
 // Answers true when Expo accepted the alert for at least one of her phones.
-async function pushNurse(nurseId, { title, body, data }) {
+const pushNurse = (nurseId, msg) => pushTo('nurse_devices', 'nurse_id', nurseId, msg, 'Nurse');
+// The same for a family's phones (the Cradlewell app): their new notifications and nurses' chat messages.
+const pushFamily = (customerId, msg) => pushTo('customer_devices', 'customer_id', customerId, msg, 'Family');
+async function pushTo(table, column, ownerId, { title, body, data }, who) {
   try { // never throws: a failed alert must not break sending the message
-    const [rows] = await db().query('SELECT token FROM nurse_devices WHERE nurse_id = ?', [nurseId]);
+    const [rows] = await db().query(`SELECT token FROM ${table} WHERE ${column} = ?`, [ownerId]);
     if (!rows.length) return false;
     const url = process.env.EXPO_PUSH_URL || 'https://exp.host/--/api/v2/push/send';
     const msgs = rows.map((r) => ({ to: r.token, title, body, data, sound: 'default', priority: 'high', channelId: 'default' }));
     const res = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(10000), headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(msgs) });
     const out = await res.json().catch(() => ({}));
     const gone = (out?.data ?? []).map((x, i) => (x?.details?.error === 'DeviceNotRegistered' ? rows[i].token : null)).filter(Boolean);
-    if (gone.length) await db().query('DELETE FROM nurse_devices WHERE token IN (?)', [gone]);
+    if (gone.length) await db().query(`DELETE FROM ${table} WHERE token IN (?)`, [gone]);
     const bad = (out?.data ?? []).find((x) => x?.status === 'error' && x?.details?.error !== 'DeviceNotRegistered');
-    if (bad || !res.ok) console.log('Nurse push failed:', bad?.message ?? res.status);
+    if (bad || !res.ok) console.log(`${who} push failed:`, bad?.message ?? res.status);
     return res.ok && (out?.data ?? []).some((x) => x?.status === 'ok');
-  } catch (e) { console.log('Nurse push failed:', e.message); return false; }
+  } catch (e) { console.log(`${who} push failed:`, e.message); return false; }
 }
+// A family's new in-app notifications (booking confirmed, nurse arriving, nurse changed …) also reach their phone.
+// At most the 3 newest of one change, so a big change never floods the phone. Tapping opens the notification's screen.
+onNewNotifications((customerId, notes) => {
+  for (const n of notes.slice(0, 3)) {
+    pushFamily(customerId, { title: n.title ?? 'Cradlewell', body: n.body ?? '', data: { type: n.type ?? 'notification', link: n.link ?? '/notifications' } });
+  }
+});
 
 // ===== Live nurse tracking (rules: src/lib/tracking.js) =========================================================
 // Shifts from yesterday (a night shift may still be going) to today, with check-in / check-out times.
@@ -741,7 +751,24 @@ route('POST', '/api/app/nurse/chat', async ({ req, body }) => {
   rateLimit(n.id, 'chat-send', 30, 60e3);
   const text = chatBody(body);
   if (!await chatPair(id, n.id)) throw fail(404, 'This family has no visits with you.');
-  return { message: await chatSend(id, n.id, 'nurse', text) };
+  const message = await chatSend(id, n.id, 'nurse', text);
+  pushFamily(id, { title: n.name ?? 'Your nurse', body: text.length > 140 ? `${text.slice(0, 137)}...` : text, data: { type: 'chat', link: `/chat/${n.id}` } }); // not awaited
+  return { message };
+}, { admin: false });
+
+// The Cradlewell app on a phone registers its push token for the signed-in family, and removes it on sign-out.
+// Body: { customer, token: 'ExponentPushToken[…]', remove? }. A phone used by another family moves to that family.
+route('POST', '/api/app/device', async ({ req, body }) => {
+  const id = body?.customer;
+  await ownOnly(req, id);
+  rateLimit(id, 'device', 20, 3600e3);
+  const token = String(body?.token ?? '');
+  if (!/^Expo(nent)?PushToken\[[\w-]{10,200}\]$/.test(token)) throw fail(400, 'A push token is required.');
+  if (body.remove) { await db().query('DELETE FROM customer_devices WHERE token = ? AND customer_id = ?', [token, id]); return { ok: true }; }
+  await db().query(`INSERT INTO customer_devices (token, customer_id, updated_at) VALUES (?,?,NOW())
+    ON DUPLICATE KEY UPDATE customer_id = VALUES(customer_id), updated_at = NOW()`, [token, id]);
+  await db().query('DELETE FROM customer_devices WHERE customer_id = ? AND token NOT IN (SELECT t FROM (SELECT token AS t FROM customer_devices WHERE customer_id = ? ORDER BY updated_at DESC LIMIT 3) x)', [id, id]);
+  return { ok: true };
 }, { admin: false });
 
 // The app says "I'm here" once per launch: counts phones (Android, iPhone) and browsers for App downloads.
@@ -1841,7 +1868,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
       await conn.query('DELETE FROM messages WHERE booking_id IN (?)', [ids]);
     }
     await conn.query("DELETE FROM messages WHERE recipient_kind = 'family' AND recipient_id = ?", [id]);
-    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries', 'visit_ratings', 'booking_steps']) {
+    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries', 'visit_ratings', 'booking_steps', 'customer_devices']) {
       await conn.query(`DELETE FROM ${table} WHERE customer_id = ?`, [id]);
     }
     await conn.query("UPDATE bookings SET status = 'cancelled' WHERE customer_id = ? AND status <> 'completed'", [id]);

@@ -92,8 +92,20 @@ export async function loadCustomer(id, conn = db()) {
 
 // Replaces everything stored for one customer with `data` (inside the caller's transaction).
 // The UNIQUE (nurse_id, date) key makes MySQL refuse a nurse booked twice on one day.
+// Push alerts for a family's new notifications: set once by server/api.mjs (onNewNotifications).
+let newNotesHook = null;
+export const onNewNotifications = (fn) => { newNotesHook = fn; };
+
 export async function saveCustomer(conn, id, data) {
   const state = Object.fromEntries(STATE_KEYS.filter((k) => k in data).map((k) => [k, data[k]]));
+  // Notifications added by this change (not in the saved copy, still unread) go out as push alerts once the change
+  // is committed (txOnce); a change that is rolled back sends nothing. A new account sends none.
+  const [[old]] = await conn.query("SELECT JSON_EXTRACT(state, '$.notifications[*].id') AS ids FROM customers WHERE id = ?", [id]);
+  if (old && newNotesHook) {
+    const had = new Set(Array.isArray(old.ids) ? old.ids : []);
+    const fresh = (data.notifications ?? []).filter((n) => n?.id && !n.read && !had.has(n.id));
+    if (fresh.length) (conn.afterCommit ??= []).push(() => newNotesHook(id, fresh));
+  }
   const c = data.customer ?? {};
   const area = data.addresses?.[0]?.area ?? null;
   // Updated by ID, or added when new. (Not "ON DUPLICATE KEY": a mobile or email already used by another
@@ -175,11 +187,13 @@ async function txOnce(fn) {
     await conn.beginTransaction();
     const out = await fn(conn);
     await conn.commit();
+    for (const run of conn.afterCommit ?? []) Promise.resolve().then(run).catch((e) => console.log('After commit:', e.message));
     return out;
   } catch (e) {
     await conn.rollback();
     throw e;
   } finally {
+    conn.afterCommit = null; // pooled connection: nothing carries over to the next transaction
     conn.release();
   }
 }

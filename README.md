@@ -70,7 +70,7 @@ The last four change data. Run them against a test server and a fresh test datab
 
 ```bash
 MYSQL_DATABASE=cradlewell_test npm run db:reset
-CRADLEWELL_DEMO=1 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
+CRADLEWELL_DEMO=1 EXPO_PUSH_URL=http://localhost:5194/push CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 BASE=http://localhost:5198/ npm run test:admin   # then test:security, test:auth, node scripts/e2e.mjs
 ```
 

@@ -1,6 +1,6 @@
 # EAS (Expo store builds) uploads the repo with these rules instead of every .gitignore: both lists (this folder and
 # mobile/), plus the built app page (mobile/webapp.js, from npm run build:mobile), which must be included.
-# Secrets (.env.local), signing keys and uploaded photos stay out.
+# Firebase app settings (mobile/google-services.json) go too. Secrets (.env.local), signing keys and uploaded photos stay out.
 node_modules/
 mobile/webapp.js
 qr/
@@ -31,3 +31,4 @@ yarn-error.*
 mobile/ios
 mobile/android
 !mobile/webapp.js
+!mobile/google-services.json

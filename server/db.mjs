@@ -206,6 +206,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS nurse_devices (
     token VARCHAR(250) PRIMARY KEY, nurse_id VARCHAR(20) NOT NULL, updated_at DATETIME NOT NULL, INDEX (nurse_id)
   )`,
+  // Families' phones for push alerts (Expo push tokens from the store app); at most 3 per family, removed on sign-out.
+  `CREATE TABLE IF NOT EXISTS customer_devices (
+    token VARCHAR(250) PRIMARY KEY, customer_id VARCHAR(20) NOT NULL, updated_at DATETIME NOT NULL, INDEX (customer_id)
+  )`,
   // Phones and browsers that opened the app (one row each), for "App downloads" on the dashboard.
   // The app makes up a random ID the first time it opens; no personal data. Store download counts can replace this later.
   `CREATE TABLE IF NOT EXISTS app_installs (
