@@ -1,14 +1,12 @@
 // Live nurse tracking: the family sees where their nurse is on a map before the visit. Rules (decided 2026-12-12):
-//  - Starting point: where the nurse sets out from, saved once from her phone's GPS the first time her app is open
-//    within 2 hours before a shift (and before she checks in). It is kept and used for every day and every family.
-//    Families never see it on the map, only how far away it is.
-//  - Live position: from 1 hour before the shift starts until she checks in at the family's home (she has arrived);
-//    the app sends her phone's GPS position. If she never checks in, tracking stops 2 hours after the shift's end.
+//  - Starting point: where the nurse sets out from, saved once by the nurse server from her phone's GPS within 3 hours
+//    before a shift. Families never see it on the map: her position shows only once she is 300 m away from it.
+//  - Live position: from 3 hours before the shift starts until she checks in at the family's home (she has arrived);
+//    the nurse app sends her phone's GPS position to the nurse server. If she never checks in, tracking stops 2 hours after the shift's end.
 // Used by the server (which decides) and by the app (to show the Track button and the nurse's "Sharing" note).
 import { absMin, shiftEndAbs } from './dates.js';
 
-const START_SAVE_BEFORE_MIN = 120;
-export const TRACK_BEFORE_MIN = 60;
+export const TRACK_BEFORE_MIN = 180;
 const TRACK_AFTER_END_MIN = 120;
 
 // Live tracking is on for this shift ({ date, start, end }) now.
@@ -16,14 +14,6 @@ export function trackOpen(s, checkedInAt, now) {
   if (checkedInAt) return false;
   const n = absMin(now.date, now.time);
   return n >= absMin(s.date, s.start) - TRACK_BEFORE_MIN && n < shiftEndAbs(s.date, s.start, s.end) + TRACK_AFTER_END_MIN;
-}
-
-// The nurse's starting point may be saved now (she has not set out for this shift yet).
-export function startSaveOpen(s, checkedInAt, now) {
-  if (checkedInAt) return false;
-  const n = absMin(now.date, now.time);
-  const start = absMin(s.date, s.start);
-  return n >= start - START_SAVE_BEFORE_MIN && n < start;
 }
 
 // The nearest point on a route line ([{ lat, lng }]) to p: { point, offM (metres from the line), leftM (metres of route

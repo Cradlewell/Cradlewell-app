@@ -5,7 +5,7 @@ import { setOffers } from '../src/lib/offers.js';
 
 const STATE_KEYS = ['schema', 'persona', 'loggedIn', 'demoClock', 'customer', 'addresses', 'family', 'notifications', 'careTeam', 'settings', 'counter'];
 
-const shiftRow = (r) => ({
+export const shiftRow = (r) => ({
   nurseId: r.nurse_id, date: r.date, start: r.start, end: r.end, shiftType: r.shift_type, customerId: r.customer_id, bookingId: r.booking_id,
   ...(r.original_nurse_id ? { originalNurseId: r.original_nurse_id, coverReason: r.cover_reason } : {}),
 });
@@ -148,10 +148,14 @@ export async function saveProfile(conn, id, data, stored) {
   const area = data.addresses?.[0]?.area ?? null;
   await conn.query('UPDATE customers SET name = ?, area = ?, state = ?, version = version + 1 WHERE id = ?',
     [String(state.customer.name ?? 'Customer').slice(0, 120), area, JSON.stringify(state), id]);
+  // New requests from the profile screens (e.g. delete my account): at most 5 a save, 10 open in all, each under 4 KB.
   const known = new Set((stored.enquiries ?? []).map((e) => e.id));
-  for (const e of (data.enquiries ?? []).filter((x) => /^Q-\d{1,15}$/.test(x?.id ?? '') && !known.has(x.id)).slice(0, 5)) {
+  const room = Math.max(0, 10 - (stored.enquiries ?? []).filter((e) => e.status === 'received').length);
+  for (const e of (data.enquiries ?? []).filter((x) => /^Q-\d{1,15}$/.test(x?.id ?? '') && !known.has(x.id)).slice(0, Math.min(5, room))) {
     const { id: eid, status, createdAt, ...rest } = e;
-    await conn.query('INSERT IGNORE INTO enquiries (id, customer_id, status, created_at, data) VALUES (?,?,?,?,?)', [String(eid).slice(0, 40), id, 'received', String(createdAt ?? '').slice(0, 10), JSON.stringify(rest)]);
+    const json = JSON.stringify(rest);
+    if (json.length > 4000) continue;
+    await conn.query('INSERT IGNORE INTO enquiries (id, customer_id, status, created_at, data) VALUES (?,?,?,?,?)', [String(eid).slice(0, 40), id, 'received', String(createdAt ?? '').slice(0, 10), json]);
   }
   // Only this family's data changed: other families' phones do not reload (see appVersion); the dashboard does.
   await conn.query(`INSERT INTO meta (k, v) VALUES ('profiles', 1) ON DUPLICATE KEY UPDATE v = v + 1`);

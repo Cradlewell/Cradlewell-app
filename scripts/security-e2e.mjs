@@ -3,8 +3,8 @@
 //   MYSQL_DATABASE=cradlewell_test npm run db:reset
 //   PINS_REQUIRED_FROM=2026-12-01 CRADLEWELL_FIXED_CLOCK=1 CRADLEWELL_MAIL_TEST=1 CRADLEWELL_CAL_TEST_URL=http://localhost:5197/v2 NURSE_BACKEND_URL=http://localhost:5196 MYSQL_DATABASE=cradlewell_test PORT=5198 node server.mjs
 //   BASE=http://localhost:5198 npm run test:security
-// (Cal.com calls go to a stand-in this script runs on port 5197, never to the real Cal.com; the nurse app's own
-// sign-in server is a stand-in on port 5196, never the real one.)
+// (Cal.com calls go to a stand-in this script runs on port 5197, never to the real Cal.com. NURSE_BACKEND_URL points at
+// a port where nothing runs, so no link in the tests names the nurse app's real sign-in server.)
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { getNursingPackage, packagePrice } from '../src/lib/catalog.js';
@@ -72,29 +72,8 @@ async function withCalLink(url, fn) {
   try { await fn(); } finally { await put(p.calUrl); }
 }
 
-// Stand-in for the nurse app's own sign-in server: its token here is the nurse's { phone, email } as JSON (base64url).
-const nurseServer = createServer((req, res) => {
-  let p = null;
-  try { p = JSON.parse(Buffer.from(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '', 'base64url').toString()); } catch { /* not a stand-in token */ }
-  res.writeHead(p ? 200 : 401, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(p ? { profile: { phoneNumber: p.phone, email: p.email } } : { message: 'Unauthorized' }));
-});
-await new Promise((ok) => nurseServer.listen(Number(process.env.NURSE_STUB_PORT || 5196), ok));
-nurseServer.unref();
-// The nurse app's sign-in: what /nurse/link answers for a nurse signed in to the nurse server with this phone and email.
-const nurseLink = (phone, email) => call('/api/app/nurse/link', { method: 'POST', body: { token: Buffer.from(JSON.stringify({ phone, email })).toString('base64url') } });
-let nurseN = 0;
-// The care team saves a mobile number and email for the nurse, and she signs in to the nurse app. Answers { nurseId, name, token, email }.
-async function nurseSignIn(id, email = `${id.toLowerCase()}.${tag}@example.net`) {
-  nurseN += 1;
-  const phone = `8${tag}${String(nurseN).padStart(3, '0')}`.slice(0, 10);
-  const p = await proNow(id);
-  const saved = await call(`/api/admin/pros/${id}`, { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone, email } });
-  if (saved.status !== 200) throw new Error(`nurse email ${id}: ${JSON.stringify(saved.data)}`);
-  const v = await nurseLink(phone, email);
-  if (!v.data?.nurse) throw new Error(`nurse sign-in ${id}: ${JSON.stringify(v.data)}`);
-  return { ...v.data.nurse, email };
-}
+// What the nurse server records when a nurse enters a PIN, or when her app calls in (test servers only).
+const nurseDid = (body) => call('/api/app/test/nurse', { method: 'POST', body });
 // Adds a nursing booking with the given shifts to a family (as the care team can), for PIN tests.
 async function addShifts(f, id, nurseId, shifts) {
   const { data: { customer: d } } = await call(`/api/app/state?customer=${f.customerId}`, { cookie: ADMIN_COOKIE });
@@ -225,7 +204,10 @@ await step('Cal.com: booked only after payment, moved only after the app rules (
     const afterTaken = (await call(`/api/app/state?customer=${A.customerId}`, { token: A.token })).data.customer;
     check('    Cal.com says the time is gone: nothing is paid or booked', taken.status === 400 && !afterTaken.sessions.some((s) => s.proId === 'CW-E-002' && s.start === '16:00'), `${taken.status} ${JSON.stringify(taken.data).slice(0, 120)}`);
     const good = await act(A, 'pay', consult('2026-12-04', '10:00', { cal: { uid: 'made-up', date: '2026-12-04', start: '10:00', end: '10:45' } }));
-    const s = good.data.customer?.sessions.find((x) => x.bookingId === good.data.result?.booking?.id);
+    const stored = async () => (await call(`/api/app/test/sessions?customer=${A.customerId}`)).data;
+    const s = (await stored()).find((x) => x.bookingId === good.data.result?.booking?.id);
+    const shown = good.data.customer?.sessions.find((x) => x.bookingId === good.data.result?.booking?.id);
+    check('    The app is told the session is on Cal.com, never its Cal.com ID', shown?.calUid === 'cal', shown?.calUid);
     check('    Paid: booked on Cal.com once, by the server (an app-sent Cal.com booking is ignored)', good.status === 200 && count('book') === 3 && s?.calUid?.startsWith('stub-'),
       `${good.status} books=${count('book')} uid=${s?.calUid} ${JSON.stringify(good.data).slice(0, 120)}`);
     const again = await act(A, 'pay', consult('2026-12-04', '10:00'));
@@ -234,7 +216,7 @@ await step('Cal.com: booked only after payment, moved only after the app rules (
     check('    Reschedule inside the 1-hour cutoff: refused before Cal.com is asked', late.status === 409 && /can no longer be rescheduled/.test(late.data.error) && count('reschedule') === 0,
       `${late.status} ${JSON.stringify(late.data).slice(0, 120)} moves=${count('reschedule')}`);
     const moved = await act(A, 'reschedule', { sessionId: s.id, date: '2026-12-05', time: '11:30' });
-    const m = moved.data.customer?.sessions.find((x) => x.id === s.id);
+    const m = (await stored()).find((x) => x.id === s.id);
     check('    Reschedule allowed: moved on Cal.com, and the app shows the new time', moved.status === 200 && count('reschedule') === 1 && m?.date === '2026-12-05' && m.start === '11:30' && m.calUid !== s.calUid,
       `${moved.status} moves=${count('reschedule')} ${JSON.stringify(m).slice(0, 160)}`);
   }).finally(() => stub.close());
@@ -261,11 +243,18 @@ await step('SMS codes (#8)', async () => {
   check('    A right code works once, even when sent twice at the same moment', twice.filter((r) => r.status === 200).length === 1, twice.map((r) => r.status).join(' '));
   const mobile3 = `8${tag}779`.slice(0, 10);
   const sends = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 11; i++) {
     sends.push((await call('/api/app/otp/start', { method: 'POST', body: { mobile: mobile3 } })).status);
     await call('/api/app/test/age-code', { method: 'POST', body: { mobile: mobile3 } }); // skips the 30-second gap
   }
-  check('    At most 5 codes an hour to one number', sends.slice(0, 5).every((x) => x === 200) && sends[5] === 429, sends.join(' '));
+  check('    At most 10 codes an hour to one number', sends.slice(0, 10).every((x) => x === 200) && sends[10] === 429, sends.join(' '));
+  const mobile4 = `8${tag}776`.slice(0, 10);
+  const one = [];
+  for (let i = 0; i < 4; i++) {
+    one.push((await call('/api/app/otp/start', { method: 'POST', ip: `10.3.${tag.slice(-2)}.9`, body: { mobile: mobile4 } })).status);
+    await call('/api/app/test/age-code', { method: 'POST', body: { mobile: mobile4 } });
+  }
+  check('    At most 3 codes an hour to one number from one visitor', one.slice(0, 3).every((x) => x === 200) && one[3] === 429, one.join(' '));
 });
 
 await step('limits per visitor (#15)', async () => {
@@ -312,63 +301,6 @@ await step('admin login guesses (audit 2)', async () => {
   check('21 Admin login: 10 tries per visitor, then wait', tries.slice(0, 10).every((x) => x === 401) && tries[10] === 429 && right.status === 200, tries.join(' ') + ' ' + right.status);
 });
 
-await step('visit PIN guessed in parallel (audit 3)', async () => {
-  // A day shift today (fixed test clock 2026-12-03 15:52): check-in is open.
-  const id = `PIN-${tag}`; const date = '2026-12-03';
-  const saved = await addShifts(C, id, 'CW-N-006', [{ date, start: '09:00', end: '17:00' }]);
-  const pin = await pinOf(C, id, date);
-  const N6 = await nurseSignIn('CW-N-006');
-  const wrong = Array.from({ length: 40 }, (_, i) => String(i).padStart(4, '0')).filter((x) => x !== pin);
-  const answers = await Promise.all(wrong.map((x) => call('/api/app/nurse/check', { method: 'POST', token: N6.token, body: { bookingId: id, date, pin: x } })));
-  const tried = answers.filter((a) => a.status === 200).length;
-  const right = await call('/api/app/nurse/check', { method: 'POST', token: N6.token, body: { bookingId: id, date, pin } });
-  check('22 40 PINs sent at once: only 5 are tried, the rest wait', saved.status === 200 && !!pin && tried === 5 && answers.filter((a) => a.status === 429).length === wrong.length - 5, `${saved.status} ${pin} tried=${tried}`);
-  check('    Even the right PIN waits until the lock ends', right.status === 429, right.status);
-});
-
-await step('nurse sign-in, visits and check-in / check-out in the same app', async () => {
-  // Fixed test clock 2026-12-03 15:52. Today 16:00-23:00: check-in opened 15:00, check-out opens 22:00.
-  // Tomorrow 09:00-17:00: check-in opens tomorrow 08:00.
-  const id = `NV-${tag}`; const today = '2026-12-03'; const tomorrow = '2026-12-04';
-  const saved = await addShifts(C, id, 'CW-N-005', [{ date: today, start: '16:00', end: '23:00' }, { date: tomorrow, start: '09:00', end: '17:00' }]);
-  const N5 = await nurseSignIn('CW-N-005');
-  const N4 = await nurseSignIn('CW-N-004');
-  const oldRoute = await call('/api/app/nurse/start', { method: 'POST', body: { email: N5.email } });
-  check('29 Nurse signs in with her own account; the old email-code nurse sign-in is gone', saved.status === 200 && !!N5.token && N5.nurseId === 'CW-N-005' && oldRoute.status === 404, `${saved.status} ${oldRoute.status}`);
-
-  const noToken = await call('/api/app/nurse/visits');
-  const familyToken = await call('/api/app/nurse/visits', { token: C.token });
-  const nurseAsFamily = await call(`/api/app/state?customer=${C.customerId}`, { token: N5.token });
-  check('    Nurse screens need a nurse sign-in; a nurse cannot open a family account', noToken.status === 401 && familyToken.status === 401 && nurseAsFamily.status === 401,
-    `${noToken.status} ${familyToken.status} ${nurseAsFamily.status}`);
-
-  const list = (await call('/api/app/nurse/visits', { token: N5.token })).data;
-  const v1 = list.visits?.find((v) => v.bookingId === id && v.date === today);
-  const v2 = list.visits?.find((v) => v.bookingId === id && v.date === tomorrow);
-  const other = (await call('/api/app/nurse/visits', { token: N4.token })).data;
-  check('30 Nurse sees her visits with family, address and phone; another nurse does not', v1?.family === 'Gamma Family' && /Whitefield/.test(v1?.address) && !!v1?.familyPhone
-    && !other.visits?.some((v) => v.bookingId === id), JSON.stringify(v1));
-  check('    Check-in is open from 1 hour before the start; tomorrow\'s is not yet', v1?.step === 'check-in' && v1.open === true && v2?.step === 'check-in' && v2.open === false && v2.opensAt === '08:00',
-    JSON.stringify([v1, v2]));
-
-  const pinIn = await pinOf(C, id, today);
-  const byOther = await call('/api/app/nurse/check', { method: 'POST', token: N4.token, body: { bookingId: id, date: today, pin: pinIn } });
-  const early = await call('/api/app/nurse/check', { method: 'POST', token: N5.token, body: { bookingId: id, date: tomorrow, pin: await pinOf(C, id, tomorrow) } });
-  const checkIn = await call('/api/app/nurse/check', { method: 'POST', token: N5.token, body: { bookingId: id, date: today, step: 'check-in', pin: pinIn } });
-  check('31 Only her own visit, only once open; the family\'s PIN checks her in', byOther.status === 403 && early.status === 409 && /opens at 8:00 AM/.test(early.data.error) && checkIn.data.ok === true,
-    `${byOther.status} ${early.status} ${JSON.stringify(early.data)} ${JSON.stringify(checkIn.data)}`);
-
-  const after = (await call('/api/app/nurse/visits', { token: N5.token })).data.visits.find((v) => v.bookingId === id && v.date === today);
-  const pinOut = await pinOf(C, id, today);
-  const out = await call('/api/app/nurse/check', { method: 'POST', token: N5.token, body: { bookingId: id, date: today, step: 'check-out', pin: pinOut } });
-  check('    Then check-out waits until 1 hour before the end, with a new PIN', after?.step === 'check-out' && after.open === false && after.opensAt === '22:00' && pinOut !== pinIn
-    && out.status === 409 && /opens at 10:00 PM/.test(out.data.error), `${JSON.stringify(after)} ${out.status} ${JSON.stringify(out.data)}`);
-
-  await nurseSignIn('CW-N-005', `changed.${tag}@example.net`);
-  const old = await call('/api/app/nurse/visits', { token: N5.token });
-  check('32 Changing a nurse\'s email ends her older sign-ins', old.status === 401, old.status);
-});
-
 await step('missed PINs: shown to the care team, entered late, and they hold back the same nurse\'s next PINs', async () => {
   // Fixed test clock 2026-12-03 15:52, PINs required from 2026-12-01. Kilo's usual nurse missed both PINs on 1 Dec;
   // she is back today 09:00-17:00 (check-in opened 08:00); a backup nurse comes tomorrow (her own PINs).
@@ -377,7 +309,6 @@ await step('missed PINs: shown to the care team, entered late, and they hold bac
   const saved = await addShifts(D, id, 'CW-N-007', [{ date: '2026-12-01', start: '09:00', end: '17:00' },
     { date: '2026-12-03', start: '09:00', end: '17:00' },
     { date: '2026-12-04', start: '09:00', end: '17:00', nurseId: 'CW-N-001', originalNurseId: 'CW-N-007' }]);
-  const N7 = await nurseSignIn('CW-N-007');
   const at = (list, date) => list.find((v) => v.bookingId === id && v.date === date);
   const admin = async () => (await call('/api/admin/missed-pins', { cookie: ADMIN_COOKIE })).data.list ?? [];
   let pins = await pinsOf(D);
@@ -391,17 +322,16 @@ await step('missed PINs: shown to the care team, entered late, and they hold bac
   check('    The care team sees both visits with nurse, family, shift and both PINs (not the backup\'s); families cannot',
     m1?.why === 'missed' && m1.nurse && m1.family === 'Kilo Family' && m1.start === '09:00' && /^\d{4}$/.test(m1.checkInPin) && /^\d{4}$/.test(m1.checkOutPin)
     && m3?.why === 'held' && m3.blockedBy === '2026-12-01' && !at(list, '2026-12-04') && noAdmin.status === 401, `${JSON.stringify(list)} ${noAdmin.status}`);
-  const lateIn = await call('/api/app/nurse/check', { method: 'POST', token: N7.token, body: { bookingId: id, date: '2026-12-01', pin: m1.checkInPin } });
+  const lateIn = await nurseDid({ bookingId: id, date: '2026-12-01', step: 'check-in', nurseId: 'CW-N-007' });
   pins = await pinsOf(D); list = await admin();
-  check('42 The missed check-in PIN from the dashboard works days later; the family\'s app then shows the check-out PIN',
+  check('42 A missed check-in entered days later: the family\'s app then shows the check-out PIN',
     lateIn.data.ok === true && at(pins, '2026-12-01')?.step === 'check-out' && at(pins, '2026-12-01')?.pin === m1.checkOutPin
     && at(list, '2026-12-01')?.checkedInAt && at(list, '2026-12-01')?.step === 'check-out', `${JSON.stringify(lateIn.data)} ${JSON.stringify(list)}`);
-  const lateOut = await call('/api/app/nurse/check', { method: 'POST', token: N7.token, body: { bookingId: id, date: '2026-12-01', step: 'check-out', pin: m1.checkOutPin } });
+  const lateOut = await nurseDid({ bookingId: id, date: '2026-12-01', step: 'check-out', nurseId: 'CW-N-007' });
   pins = await pinsOf(D); list = await admin();
-  const todayIn = await call('/api/app/nurse/check', { method: 'POST', token: N7.token, body: { bookingId: id, date: '2026-12-03', pin: at(pins, '2026-12-03')?.pin } });
-  check('    After the late check-out, the visit leaves the dashboard and the family\'s app shows today\'s PIN, which works',
-    lateOut.data.ok === true && at(pins, '2026-12-01')?.step === null && at(pins, '2026-12-01')?.pin === null && !!at(pins, '2026-12-01')?.checkedOutAt && !at(list, '2026-12-01') && !at(list, '2026-12-03') && !!at(pins, '2026-12-03')?.pin && todayIn.data.ok === true,
-    `${JSON.stringify(lateOut.data)} ${JSON.stringify(pins)} ${JSON.stringify(list)} ${JSON.stringify(todayIn.data)}`);
+  check('    After the late check-out, the visit leaves the dashboard and the family\'s app shows today\'s PIN',
+    lateOut.data.ok === true && at(pins, '2026-12-01')?.step === null && at(pins, '2026-12-01')?.pin === null && !!at(pins, '2026-12-01')?.checkedOutAt && !at(list, '2026-12-01') && !at(list, '2026-12-03') && !!at(pins, '2026-12-03')?.pin,
+    `${JSON.stringify(lateOut.data)} ${JSON.stringify(pins)} ${JSON.stringify(list)}`);
 });
 
 await step('one family cannot take booking or enquiry numbers from another (audit 2)', async () => {
@@ -433,41 +363,6 @@ await step('one family cannot take booking or enquiry numbers from another (audi
   const installs = await Promise.all(Array.from({ length: 25 }, (_, i) => call('/api/app/install', { method: 'POST', ip, body: { installId: `flood-${tag}-${i}`, platform: 'android' } })));
   check('39 One device cannot add endless app downloads', installs.filter((r) => r.status === 200).length === 20 && installs.filter((r) => r.status === 429).length === 5,
     installs.map((r) => r.status).join(' '));
-});
-
-await step('a nurse signs in from the nurse app (/nurse/link)', async () => {
-  // The care team saves her mobile number and email; the nurse app sends its own sign-in, which the nurse server answers with her profile.
-  const p = await proNow('CW-N-003');
-  const phone = '9845012991'; const email = `lakshmi.${tag}@example.net`;
-  const before = await nurseLink(phone, email);
-  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone, email } });
-  const after = await nurseLink(phone, email.toUpperCase());
-  const visits = after.data.nurse ? await call('/api/app/nurse/visits', { token: after.data.nurse.token }) : { status: 0 };
-  check('33 A nurse whose mobile and email match gets her visits; before the care team saved them she is refused', before.status === 404
-    && after.data.nurse?.nurseId === 'CW-N-003' && visits.status === 200, `${before.status} ${JSON.stringify(after.data).slice(0, 80)} ${visits.status}`);
-  const badToken = await call('/api/app/nurse/link', { method: 'POST', body: { token: 'not-a-nurse-server-token' } });
-  const noToken = await call('/api/app/nurse/link', { method: 'POST', body: {} });
-  const familyToken = await call('/api/app/nurse/visits', { token: C.token });
-  check('    A sign-in the nurse server refuses, no sign-in, or a family sign-in gets no nurse screens', badToken.status === 401 && noToken.status === 400 && familyToken.status === 401,
-    `${badToken.status} ${noToken.status} ${familyToken.status}`);
-  const stale = await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, about: 'From an old copy of the form' } });
-  check('    Dashboard: a save from an older copy of a profile is refused, not written over the newer one', stale.status === 409 && /changed by someone else/.test(stale.data.error)
-    && (await proNow('CW-N-003')).email === email, `${stale.status} ${JSON.stringify(stale.data)}`);
-  const byMobile = await nurseLink(phone, `other.${tag}@example.net`);
-  check('    The same mobile number alone is not enough', byMobile.status === 404, `${byMobile.status} ${JSON.stringify(byMobile.data)}`);
-  // Her email with another mobile number is not enough either, and her old sign-in stops working once her phone changes.
-  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, key: (await proNow('CW-N-003')).key, phone: '9845012997', email } });
-  const byEmail = await nurseLink(phone, email);
-  const oldToken = await call('/api/app/nurse/visits', { token: after.data.nurse?.token });
-  check('    The same email alone is not enough; a changed phone ends her old sign-in', byEmail.status === 404 && oldToken.status === 401,
-    `${byEmail.status} ${oldToken.status}`);
-  // Two nurses cannot share an email or a mobile number (one of them could never sign in).
-  const n4 = await proNow('CW-N-004');
-  const dupEmail = await call('/api/admin/pros/CW-N-004', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...n4, phone: n4.phone || '9845012996', email: email.toUpperCase() } });
-  const dupPhone = await call('/api/admin/pros/CW-N-004', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...n4, phone: '+91 98450 12997', email: n4.email || `n4.${tag}@example.net` } });
-  check('40 Dashboard: a second nurse with the same email or mobile number is refused', dupEmail.status === 409 && /already uses this email/.test(dupEmail.data.error)
-    && dupPhone.status === 409 && /already uses this mobile/.test(dupPhone.data.error), `${dupEmail.status} ${JSON.stringify(dupEmail.data)} ${dupPhone.status} ${JSON.stringify(dupPhone.data)}`);
-  await call('/api/admin/pros/CW-N-003', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, key: (await proNow('CW-N-003')).key, phone: p.phone || '9845012998', email: p.email || `n3.${tag}@example.net` } });
 });
 
 await step('expert booking: sessions checked on the server (audit 4)', () => withCalLink('', async () => {
@@ -536,22 +431,20 @@ await step('two nurses added at the same moment (audit 11)', async () => {
 
 await step('chat ticks: sent, delivered, seen', async () => {
   const F = await newFamily('Tick Family');
-  // CW-N-002: no earlier step signs her in, so she starts offline (and CW-N-003 is booked on this day by the next step).
-  const N = await nurseSignIn('CW-N-002');
   await addShifts(F, `TK-${tag}`, 'CW-N-002', [{ date: '2026-12-05', start: '09:00', end: '17:00' }]);
   const q = { customer: F.customerId, nurse: 'CW-N-002' };
   const send = (text) => call('/api/app/chat', { method: 'POST', token: F.token, body: { ...q, text } });
   const status = async (id) => (await call(`/api/app/chat?${new URLSearchParams({ ...q, after: 0 })}`, { token: F.token })).data.messages.find((m) => m.id === id)?.status;
-  // A nurse who has not called in for 2 minutes is offline (her sign-in above does not count as being online).
+  // Sent: one tick, until her nurse app calls in (the nurse server marks it delivered), then read when she opens the chat.
   const one = (await send('hello while offline')).data.message;
   const s1 = await status(one.id);
-  await call('/api/app/nurse/chats', { token: N.token }); // her app calls in: she is online
+  await nurseDid({ chat: 'delivered', nurseId: 'CW-N-002' }); // her app calls in
   const s2 = await status(one.id);
-  const two = (await send('hello while online')).data.message;
-  await call(`/api/app/nurse/chat?customer=${F.customerId}`, { token: N.token }); // she opens the chat
+  const two = (await send('hello again')).data.message;
+  await nurseDid({ chat: 'read', nurseId: 'CW-N-002', customer: F.customerId }); // she opens the chat
   const s3 = [await status(one.id), await status(two.id)];
-  check('50 Chat ticks: one tick while the nurse is offline, two when her app is online, green when she opened the chat',
-    one.status === 'sent' && s1 === 'sent' && s2 === 'delivered' && two.status === 'delivered' && s3.every((x) => x === 'read'),
+  check('50 Chat ticks: one tick when sent, two once her nurse app has it, green when she opened the chat',
+    one.status === 'sent' && s1 === 'sent' && s2 === 'delivered' && two.status === 'sent' && s3.every((x) => x === 'read'),
     `${one.status} ${s1} ${s2} ${two.status} ${s3}`);
 });
 
@@ -614,16 +507,6 @@ await step('requests that could stop or overload the server (audit 2026-12-12)',
   check('48 Chat file upload without a sign-in: refused (401)', anon.status === 401, anon.status);
 });
 
-await step('the nurse app shows the Nurse ID set in the dashboard', async () => {
-  const N = await nurseSignIn('CW-N-007');
-  const staffId = `ST-${tag}`;
-  const saved = await call('/api/admin/pros/CW-N-007', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...(await proNow('CW-N-007')), staffId } });
-  const v = await call('/api/app/nurse/visits', { token: N.token });
-  const fam = (await call(`/api/app/state?customer=${A.customerId}`, { token: A.token })).data.shared.pros.find((p) => p.id === 'CW-N-007');
-  check('49 A Nurse ID changed in the dashboard reaches the nurse app (and never the family app)', saved.status === 200 && v.data.nurse?.staffId === staffId && fam && !('staffId' in fam),
-    `${saved.status} ${JSON.stringify(v.data.nurse)}`);
-});
-
 await step('where an unpaid family stopped booking (Unpaid customers > Status)', async () => {
   const F = await newFamily('Funnel Test');
   const stepOf = async () => (await call('/api/admin/customers', { cookie: ADMIN_COOKIE })).data.find((c) => c.customerId === F.customerId || c.id === F.customerId)?.stopped;
@@ -669,18 +552,40 @@ await step('push alerts to a family phone', async () => {
     reg.status === 200 && other.status === 401 && bad.status === 400 && booked.status === 200 && alerts.length >= 1 && alerts.length <= 3
       && alerts.every((m) => m.title && m.data?.link?.startsWith('/')),
     `${reg.status} ${other.status} ${bad.status} ${booked.status} ${JSON.stringify(booked.data).slice(0, 120)} ${JSON.stringify(alerts)}`);
-  const N = await nurseSignIn('CW-N-005');
-  pushed.length = 0;
-  await call('/api/app/nurse/chat', { method: 'POST', token: N.token, body: { customer: P.customerId, text: 'On my way' } });
-  const chat = await pushesTo(phone);
-  check('    A nurse\'s chat message reaches the family\'s phone and opens that chat', chat.length === 1 && chat[0].body === 'On my way' && chat[0].data?.link === '/chat/CW-N-005', JSON.stringify(chat));
   const off = await device(P.customerId, phone, { remove: true });
   pushed.length = 0;
-  await call('/api/app/nurse/chat', { method: 'POST', token: N.token, body: { customer: P.customerId, text: 'Are you there?' } });
+  const again = await act(P, 'pay', nursing('CW-N-005', '2027-01-11', '2027-01-13'));
   const after = await pushesTo(phone, 800);
-  check('    After sign-out the phone gets no more alerts', off.status === 200 && after.length === 0, `${off.status} ${JSON.stringify(after)}`);
+  check('    After sign-out the phone gets no more alerts', off.status === 200 && again.status === 200 && after.length === 0, `${off.status} ${again.status} ${JSON.stringify(after)}`);
 });
 pushStandIn.close();
+
+await step('Run-5 audit fixes', async () => {
+  // Sign out ends the session on every phone: the old sign-in no longer opens the account.
+  const L = await newFamily('Lata Logout');
+  const before = await call(`/api/app/state?customer=${L.customerId}`, { token: L.token });
+  const out = await call('/api/app/logout', { method: 'POST', token: L.token, body: { customer: L.customerId } });
+  const after = await call(`/api/app/state?customer=${L.customerId}`, { token: L.token });
+  const back = await confirmMobile(L.mobile);
+  const again = await call(`/api/app/state?customer=${L.customerId}`, { token: back.token });
+  check('60 Sign out ends that sign-in everywhere; signing in again works', before.status === 200 && out.status === 200 && after.status === 401 && again.status === 200,
+    `${before.status} ${out.status} ${after.status} ${again.status}`);
+
+  // The care team's sign-in changes data only from the dashboard page: not from a form on another site.
+  const enq = '/api/admin/enquiries/CW-Q-none';
+  const plain = await call(enq, { method: 'POST', cookie: ADMIN_COOKIE, headers: { 'Content-Type': 'text/plain' }, body: { status: 'closed' } });
+  const other = await call(enq, { method: 'POST', cookie: ADMIN_COOKIE, headers: { Origin: 'https://other.example' }, body: { status: 'closed' } });
+  const cross = await call(enq, { method: 'POST', cookie: ADMIN_COOKIE, headers: { 'Sec-Fetch-Site': 'cross-site' }, body: { status: 'closed' } });
+  const own = await call('/api/admin/pros', { cookie: ADMIN_COOKIE, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  check('61 Dashboard writes from another site are refused (text/plain, another Origin, cross-site); reading still works',
+    plain.status === 403 && other.status === 403 && cross.status === 403 && own.status === 200, `${plain.status} ${other.status} ${cross.status} ${own.status}`);
+
+  // An enquiry gets the server's own number and status, whatever the app sends.
+  const e = await act({ ...L, token: back.token }, 'enquire', { id: 'CW-Q-1', status: 'closed', type: 'nursing', note: 'x'.repeat(5000), bad: { nested: 1 } });
+  const q = e.data.customer?.enquiries?.at(-1);
+  check('62 An enquiry\'s number and status are the server\'s; long text is cut, nested data dropped',
+    e.status === 200 && q && q.id !== 'CW-Q-1' && q.status === 'received' && q.note.length === 1000 && !('bad' in q), `${e.status} ${JSON.stringify(q ?? e.data).slice(0, 160)}`);
+});
 
 const ok = results.filter((r) => r.startsWith('PASS')).length;
 console.log(results.join('\n'));

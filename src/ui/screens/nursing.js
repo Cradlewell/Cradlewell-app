@@ -1,6 +1,7 @@
 import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
+import { ProfileSheet } from './pro.js';
 import { nursingTarget } from '../../lib/offers.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
@@ -227,6 +228,7 @@ export function NursingDates() {
 
 export function NurseList() {
   const { db, now, nowMs, draft, setNursing, reserve, toast } = useStore();
+  const [profile, setProfile] = useState(null); // the nurse whose profile is open over the list
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
   const invalid = !pkg || nursingDatesError(pkg, n, now);
@@ -268,7 +270,7 @@ export function NurseList() {
   const changeTo = (next) => { setNursing({ start: next.start, end: next.end }); navigate(datesPage); };
   const meta = (x) => html`<span class="small muted">${x.qualification} · ${x.experience} years of experience</span>`;
   // A nurse who is not free for these dates: only when they are free next (start date) for this package.
-  const busyCard = ({ nurse, next }, mine) => html`<article class="card stack busy-nurse" style="background:#FCFDFE">
+  const busyCard = ({ nurse, next }, mine) => html`<article class="card stack busy-nurse tap-card" style="background:#FCFDFE" onClick=${() => setProfile(nurse)}>
     <div class="row top">
       <${Avatar} person=${nurse} size=${64} />
       <div class="grow stack-sm" style="gap:2px">
@@ -278,10 +280,10 @@ export function NurseList() {
       </div>
     </div>
     ${next && html`<div class="chip lav" style="align-self:flex-start"><${Icon} name="calendar" size=${14} /> Available from ${fmtDate(next.start, 'long')}</div>`}
-    <button class="btn soft block" disabled=${!next} onClick=${() => changeTo(next)}>${next ? `Change start date to ${fmtDate(next.start, 'short')}` : 'Change Dates'}</button>
+    <button class="btn soft block" disabled=${!next} onClick=${(e) => { e.stopPropagation(); changeTo(next); }}>${next ? `Change start date to ${fmtDate(next.start, 'short')}` : 'Change Dates'}</button>
   </article>`;
 
-  const card = ({ nurse, backupDates }) => html`<article class="card nurse-card">
+  const card = ({ nurse, backupDates }) => html`<article class="card nurse-card tap-card" onClick=${() => setProfile(nurse)}>
     <div class="nc-head">
       <${Avatar} person=${nurse} size=${60} />
       <div class="grow">
@@ -298,7 +300,7 @@ export function NurseList() {
     </ul>
     ${backupDates && html`<div class="backup-days"><${Icon} name="info" size=${15} /><span>${nurse.name} is away on <b>${fmtDateRuns(backupDates)}</b>. We will arrange a backup nurse on ${backupDates.length === 1 ? 'that day' : 'those days'}.</span></div>`}
     <div class="nc-actions">
-      <button class="btn primary block" onClick=${() => select(nurse)}>Select nurse</button>
+      <button class="btn primary block" onClick=${(e) => { e.stopPropagation(); select(nurse); }}>Select nurse</button>
     </div>
   </article>`;
 
@@ -322,5 +324,6 @@ export function NurseList() {
       ${busy.length > 0 && html`<div class="section-title" style="margin-top:8px">Unavailable for your dates (${busy.length})</div>`}
       ${busy.map((x) => busyCard(x))}
     </div>
+    ${profile && html`<${ProfileSheet} person=${profile} onClose=${() => setProfile(null)} />`}
   </div>`;
 }

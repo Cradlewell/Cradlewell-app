@@ -1,15 +1,15 @@
 import { describe, it } from 'node:test';
 import { expect } from './expect.js';
-import { trackOpen, startSaveOpen, distanceKm, snapToRoute, tripStatus } from '../src/lib/tracking.js';
+import { trackOpen, distanceKm, snapToRoute, tripStatus } from '../src/lib/tracking.js';
 
 const day = { date: '2026-12-12', start: '09:00', end: '21:00' };
 const night = { date: '2026-12-12', start: '21:00', end: '09:00' };
 const at = (date, time) => ({ date, time });
 
 describe('live nurse tracking window', () => {
-  it('opens 1 hour before the shift starts', () => {
-    expect(trackOpen(day, null, at('2026-12-12', '07:59'))).toBe(false);
-    expect(trackOpen(day, null, at('2026-12-12', '08:00'))).toBe(true);
+  it('opens 3 hours before the shift starts', () => {
+    expect(trackOpen(day, null, at('2026-12-12', '05:59'))).toBe(false);
+    expect(trackOpen(day, null, at('2026-12-12', '06:00'))).toBe(true);
     expect(trackOpen(day, null, at('2026-12-12', '15:00'))).toBe(true);
   });
   it('closes when the nurse checks in (she has arrived)', () => {
@@ -24,17 +24,10 @@ describe('live nurse tracking window', () => {
     expect(trackOpen(night, null, at('2026-12-13', '03:00'))).toBe(true);
     expect(trackOpen(night, null, at('2026-12-13', '11:00'))).toBe(false);
   });
-  it('the next day opens again 1 hour before that shift', () => {
+  it('the next day opens again 3 hours before that shift', () => {
     const next = { ...day, date: '2026-12-13' };
-    expect(trackOpen(next, null, at('2026-12-13', '07:30'))).toBe(false);
-    expect(trackOpen(next, null, at('2026-12-13', '08:00'))).toBe(true);
-  });
-  it('the starting point is taken from 2 hours before the start until she checks in', () => {
-    expect(startSaveOpen(day, null, at('2026-12-12', '06:59'))).toBe(false);
-    expect(startSaveOpen(day, null, at('2026-12-12', '07:00'))).toBe(true);
-    expect(startSaveOpen(day, null, at('2026-12-12', '08:59'))).toBe(true);
-    expect(startSaveOpen(day, '2026-12-12 08:50:00', at('2026-12-12', '08:55'))).toBe(false);
-    expect(startSaveOpen(day, null, at('2026-12-12', '09:00'))).toBe(false);
+    expect(trackOpen(next, null, at('2026-12-13', '05:30'))).toBe(false);
+    expect(trackOpen(next, null, at('2026-12-13', '06:00'))).toBe(true);
   });
   it('distance between two spots in km', () => {
     const km = distanceKm({ lat: 12.9166, lng: 77.6101 }, { lat: 12.9352, lng: 77.6245 }); // BTM Layout to Koramangala

@@ -1986,7 +1986,8 @@ function TravelDecide({ x, approve, who, onClose }) {
   const ok = !needs || (approve ? /^\d{1,5}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0 : v.trim().length >= 3);
   const save = async () => {
     setBusy(true);
-    const body = x.kind === 'bill' ? { id: x.id, approve, ...(approve ? { amount: v.trim() } : { note: v }) } : { id: x.id, approve, reply: v };
+    // A request is approved with the amount shown here: if the nurse changed it meanwhile, the server refuses.
+    const body = x.kind === 'bill' ? { id: x.id, approve, ...(approve ? { amount: v.trim() } : { note: v }) } : { id: x.id, approve, reply: v, amount: x.amount ?? null };
     if (await act(() => api(`/admin/travel/${x.kind}`, { method: 'POST', body }), approve ? 'Approved: the money is added.' : 'Rejected.')) onClose(); else setBusy(false);
   };
   return html`<${Modal} title=${`${approve ? 'Approve' : 'Reject'} ${x.kind === 'bill' ? 'bill' : 'request'} · ${who} · ${fmtDate(x.date, 'short')}`} onClose=${onClose}

@@ -22,31 +22,23 @@ const same = (a, b) => { const x = Buffer.from(String(a ?? '')), y = Buffer.from
 // --- tokens ---------------------------------------------------------------------------------
 // The token is signed together with the end of the account's old password hash (null for accounts made without a
 // password, which is every new one), so sign-ins from before the switch to SMS codes keep working.
+// It is also signed with the account's token version (customers.token_ver): signing out raises it, which ends every
+// earlier sign-in of that account on the server too (all its phones). Version 0 signs as before, so nobody is signed
+// out by this change.
 const pwTail = (passwordHash) => String(passwordHash ?? '').slice(-12);
-export function sessionToken(customerId, passwordHash) {
+const signed = (body, passwordHash, ver) => sign('session', `${body}|${pwTail(passwordHash)}${Number(ver) ? `|v${Number(ver)}` : ''}`);
+export function sessionToken(customerId, passwordHash, ver = 0) {
   const body = `${customerId}.${Date.now() + TOKEN_DAYS * 864e5}`;
-  return `${body}.${sign('session', `${body}|${pwTail(passwordHash)}`)}`;
+  return `${body}.${signed(body, passwordHash, ver)}`;
 }
 // The customer ID a token claims (not yet checked), or null. Check it with tokenValid.
 export function tokenClaim(token) {
   const m = /^(CW-C-\d+)\.(\d+)\.([\w-]+)$/.exec(token ?? '');
   return m && Number(m[2]) >= Date.now() ? { id: m[1], body: `${m[1]}.${m[2]}`, sig: m[3] } : null;
 }
-export const tokenValid = (claim, passwordHash) => same(claim.sig, sign('session', `${claim.body}|${pwTail(passwordHash)}`));
+export const tokenValid = (claim, passwordHash, ver = 0) => same(claim.sig, signed(claim.body, passwordHash, ver));
 export const bearer = (req) => /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
 
-// Nurse sign-in (given to the nurse app by /api/app/nurse/link when her email and mobile are a nurse's): signed together
-// with the nurse's email and phone (see nurseKey in api.mjs), so changing either in the dashboard ends older sign-ins.
-// A nurse token never passes as a family's token (other ID pattern).
-export const nurseToken = (nurseId, key) => {
-  const body = `${nurseId}.${Date.now() + TOKEN_DAYS * 864e5}`;
-  return `${body}.${sign('nurse', `${body}|${String(key).toLowerCase()}`)}`;
-};
-export function nurseClaim(token) {
-  const m = /^(CW-N-\d+)\.(\d+)\.([\w-]+)$/.exec(token ?? '');
-  return m && Number(m[2]) >= Date.now() ? { id: m[1], body: `${m[1]}.${m[2]}`, sig: m[3] } : null;
-}
-export const nurseTokenValid = (claim, key) => same(claim.sig, sign('nurse', `${claim.body}|${String(key ?? '').toLowerCase()}`));
 
 // Short-lived signed notes (a confirmed mobile number for a new account).
 function note(kind, obj, minutes) {
@@ -83,10 +75,11 @@ export function cleanName(v) {
   return n;
 }
 
-// Old entries are removed, so these lists cannot grow without end.
-const prune = (map) => { if (map.size > 5000) { const t = Date.now(); for (const [k, v] of map) if (v.until <= t) map.delete(k); } };
+// Old entries are removed once a minute (not on every request, which got slow with many visitors), so these lists
+// cannot grow without end. Past 100,000 live entries the oldest goes first.
+const prune = (map) => { const t = Date.now(); for (const [k, v] of map) if (v.until <= t) map.delete(k); };
 const count = (map, key, windowMs) => {
-  prune(map);
+  if (map.size >= 100000 && !map.has(key)) map.delete(map.keys().next().value);
   const m = map.get(key);
   map.set(key, m && m.until > Date.now() ? { n: m.n + 1, until: m.until } : { n: 1, until: Date.now() + windowMs });
 };
@@ -95,6 +88,7 @@ const over = (map, key, max) => { const m = map.get(key); return !!m && m.until 
 // Requests per visitor (IP address), e.g. at most 10 SMS codes an hour from one place, so a script cannot
 // run up the SMS bill or use up the account's credit and stop codes reaching real families.
 const hits = new Map();
+setInterval(() => prune(hits), 60e3).unref();
 export function rateLimit(ip, what, max, windowMs, message = 'Too many tries from this device. Please wait a while and try again.') {
   const key = `${what}|${ip}`;
   if (over(hits, key, max)) throw Object.assign(new Error(message), { status: 429 });
@@ -104,8 +98,17 @@ export function rateLimit(ip, what, max, windowMs, message = 'Too many tries fro
 // the one the proxy added (earlier entries are sent by the visitor and could be anything).
 // Test servers (CRADLEWELL_MAIL_TEST=1): a test names its visitor with X-Test-Ip; without it each request counts
 // as a new visitor, so long test runs from one computer are not slowed by these limits.
-export const clientIp = (req) => (process.env.CRADLEWELL_MAIL_TEST === '1' ? String(req.headers['x-test-ip'] ?? '') || randomBytes(6).toString('hex') : '')
-  || (process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() : '') || req.socket?.remoteAddress || '';
+// An IPv6 address counts by its first 64 bits: one home or phone gets a whole block of addresses, so counting each
+// address alone would let one visitor dodge every limit.
+export const clientIp = (req) => ipGroup((process.env.CRADLEWELL_MAIL_TEST === '1' ? String(req.headers['x-test-ip'] ?? '') || randomBytes(6).toString('hex') : '')
+  || (process.env.TRUST_PROXY === '1' ? String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim() : '') || req.socket?.remoteAddress || '');
+function ipGroup(ip) {
+  if (!ip.includes(':') || /^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(ip)) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return `${full.slice(0, 4).join(':')}::/64`;
+}
 
 // --- a new account ----------------------------------------------------------------------------
 // The app's data for a brand-new customer: no bookings, no address yet, a welcome note.
@@ -126,7 +129,7 @@ export function newAccountData({ id, seq, name, mobile, email }, today) {
 // --- SMS codes (sign in) ------------------------------------------------------------------------
 // A 6-digit code is sent by SMS through MSG91 (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID in .env.local; the template is
 // the DLT-approved OTP text with ##OTP## where the code goes). Only an HMAC of the code is stored. A code lasts
-// 10 minutes and allows 5 tries; a new one can be sent after 30 seconds, at most 5 an hour per number.
+// 10 minutes and allows 5 tries; a new one can be sent after 30 seconds, at most 10 an hour per number (3 from one visitor).
 // Test servers (CRADLEWELL_MAIL_TEST=1) send nothing: see lastTestCode. Before MSG91 is set up, CRADLEWELL_SMS_CONSOLE=1
 // prints the code in the server's own window instead (for trying the app on this computer only).
 const CODE_MIN = 10;
@@ -154,13 +157,30 @@ async function sms(mobile, code) {
   }
 }
 
-// Sends a new code to a 10-digit mobile number.
-export async function sendCode(mobile) {
+// All SMS codes this server sends: at most SMS_HOURLY_MAX an hour and SMS_DAILY_MAX a day (defaults 300 and 2000), so a
+// script using many addresses still cannot run up the MSG91 bill. shortcut: counted in this process (one server).
+const smsSent = { hour: { n: 0, until: 0 }, day: { n: 0, until: 0 } };
+function smsBudget() {
+  const t = Date.now();
+  for (const [k, ms] of [['hour', 3600e3], ['day', 864e5]]) if (smsSent[k].until <= t) smsSent[k] = { n: 0, until: t + ms };
+  const hourMax = Number(process.env.SMS_HOURLY_MAX) || 300, dayMax = Number(process.env.SMS_DAILY_MAX) || 2000;
+  if (smsSent.hour.n >= hourMax || smsSent.day.n >= dayMax) {
+    console.error('SMS budget reached: no more sign-in codes until it resets (SMS_HOURLY_MAX / SMS_DAILY_MAX).');
+    throw Object.assign(new Error('Sign-in is very busy right now. Please try again in a little while.'), { status: 503 });
+  }
+  smsSent.hour.n++; smsSent.day.n++;
+}
+
+// Sends a new code to a 10-digit mobile number. ip: who asked. One visitor can ask for one number at most 3 times an
+// hour, and a number gets at most 10 codes an hour, so one stranger cannot use up a family's codes.
+export async function sendCode(mobile, ip = '') {
   const now = Date.now();
   const [[row]] = await db().query('SELECT * FROM sms_codes WHERE mobile = ?', [mobile]);
   if (row && now - row.sent_at < 30e3) throw tooMany(`Please wait ${Math.ceil((30e3 - (now - row.sent_at)) / 1000)} seconds before asking for a new code.`);
   const count = row && now - row.sent_at < 3600e3 ? row.sent_count + 1 : 1;
-  if (count > 5) throw tooMany('Too many codes sent to this number. Please try again in an hour.');
+  if (count > 10) throw tooMany('Too many codes sent to this number. Please try again in an hour.');
+  rateLimit(`${ip}|${mobile}`, 'code-number', 3, 3600e3, 'Too many codes asked for this number from this device. Please try again in an hour.');
+  smsBudget();
   const code = String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
   // The send is claimed in one database step first, so two taps at the same moment send one SMS, not two.
   const fresh = [codeHash(mobile, code), count, now, now + CODE_MIN * 60e3];

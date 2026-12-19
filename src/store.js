@@ -6,7 +6,7 @@ import { html, createContext, useState, useEffect, useRef, useContext } from './
 import { buildSeed } from './lib/seed.js';
 import { STORAGE_KEY, FIXED_CLOCK_KEY } from './config.js';
 import { realNowIST } from './lib/dates.js';
-import { apiBase, isLive, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, registerPush, forgetPush, setToken, authConfig, payOrder } from './lib/sync.js';
+import { apiBase, isLive, adopt, ownKey, fetchState, fetchVersion, pushState, postAction, registerInstall, registerPush, forgetPush, signOutServer, setToken, authConfig, payOrder } from './lib/sync.js';
 import { setCatalog } from './lib/catalog.js';
 import { openCheckout } from './lib/razorpay.js';
 import {
@@ -272,7 +272,8 @@ export function StoreProvider({ children }) {
     enquire: (data) => run('enquire', data, (s) => ({ db: submitEnquiry(s.db, data, nowRef(s)) })),
     markRead: (id) => update((s) => ({ ...s, db: { ...s.db, notifications: readNotifications(s.db.notifications, [id], nowRef(s)) } })),
     markAllRead: () => update((s) => ({ ...s, db: { ...s.db, notifications: readNotifications(s.db.notifications, null, nowRef(s)) } })),
-    logout: () => (sessionRef.current ? forget() : update((s) => ({ ...s, db: { ...s.db, loggedIn: false } }))),
+    // Signing out also ends the sign-in on the server (before the token is dropped here).
+    logout: () => (sessionRef.current ? (signOutServer(sync.current.base, sessionRef.current.customerId), forget()) : update((s) => ({ ...s, db: { ...s.db, loggedIn: false } }))),
     // After sign up, sign in or Google: keep the account and load its data from the server.
     signedIn(out) {
       const next = { customerId: out.customerId, name: out.name, token: out.token };

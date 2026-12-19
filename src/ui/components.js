@@ -275,6 +275,7 @@ function googleTracking({ div, m, g }) {
       setLabel(label);
       return {
         set: (p) => { mk.at = p; mk.draw(); },
+        crawl: (on, dx) => crawl(mk.el.querySelector('.map-ride'), on, dx),
         color: (c) => { const b = mk.el.firstElementChild; if (b && !ride) b.style.background = c; },
         label: setLabel,
         drop: () => mk.setMap(null),
@@ -334,7 +335,7 @@ async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
     center: () => m.getCenter(), go: (p) => m.setView([p.lat, p.lng], 18),
     pin: pins(({ kind, color, label }) => {
       const ride = kind === 'nurse';
-      const icon = ride ? L.divIcon({ className: '', iconSize: [72, 57], iconAnchor: [36, 29], html: RIDE_HTML })
+      const icon = ride ? L.divIcon({ className: '', iconSize: [73, 58], iconAnchor: [36, 29], html: RIDE_HTML })
         : L.divIcon({ className: '', iconSize: [36, 36], iconAnchor: [18, 18], html: `<div class="map-pin" style="background:${color}">${PIN_SVG[kind]}</div>` });
       const mk = L.marker([0, 0], { icon, zIndexOffset: ride ? 1000 : 0, keyboard: false }).addTo(m);
       // The nurse: a dark bubble above her ("8 mins away"); the home: a dark tag above it ("Your home | address").
@@ -344,6 +345,7 @@ async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
       const box = () => mk.getElement()?.firstElementChild;
       return {
         set: (p) => { mk.setLatLng([p.lat, p.lng]); },
+        crawl: (on, dx) => crawl(mk.getElement()?.querySelector('.map-ride'), on, dx),
         color: (c) => { const b = box(); if (b && !ride) b.style.background = c; },
         label: setLabel,
         drop: () => mk.remove(),
@@ -363,7 +365,16 @@ async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
 }
 
 // The nurse on the map: a crawling baby (assets/map/baby-crawl.png, from the owner), sliding as she moves.
-const RIDE_HTML = '<div class="map-ride"><img src="assets/map/baby-crawl.png" width="72" height="57" alt="" draggable="false" /></div>';
+// The picture is shown four times, each cut to one part (styles.css, .map-ride): the body, and the two hands and the
+// foot, which swing while she is moving (class "moving"). The picture faces left; "east" turns it to face right.
+const RIDE_IMG = '<img src="assets/map/baby-crawl.png" width="73" height="58" alt="" draggable="false" class="';
+const RIDE_HTML = `<div class="map-ride"><div class="map-crawl">${['ride-body', 'ride-far', 'ride-leg', 'ride-near'].map((c) => `${RIDE_IMG}${c}" />`).join('')}</div></div>`;
+// on: crawling or still; dx: how far east she went (a clear move east or west turns the baby that way).
+function crawl(el, on, dx) {
+  if (!el) return;
+  el.classList.toggle('moving', on);
+  if (Math.abs(dx) > 1e-5) el.classList.toggle('east', dx > 0);
+}
 const PIN_SVG = {
   home: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="#fff"/></svg>',
 };
@@ -373,11 +384,18 @@ function pins(marker) {
   const all = {};
   return (name, p, opts) => {
     const d = all[name];
-    if (!p) { if (d) { cancelAnimationFrame(d.raf); d.mark.drop(); } delete all[name]; return; }
+    if (!p) { if (d) { cancelAnimationFrame(d.raf); clearTimeout(d.still); d.mark.drop(); } delete all[name]; return; }
     if (!d) { all[name] = { mark: marker(opts), at: p, color: opts.color, label: opts.label }; all[name].mark.set(p); return; }
     if (opts.color !== d.color) { d.color = opts.color; d.mark.color(opts.color); }
     if (opts.label !== d.label) { d.label = opts.label; d.mark.label(opts.label); }
     const from = d.at;
+    // The nurse moved (more than about 2 m): the baby crawls, and stops 20 seconds after her last move
+    // (her phone sends a new spot every few seconds while she travels).
+    if (d.mark.crawl && Math.abs(p.lat - from.lat) + Math.abs(p.lng - from.lng) > 2e-5) {
+      d.mark.crawl(true, p.lng - from.lng);
+      clearTimeout(d.still);
+      d.still = setTimeout(() => d.mark.crawl(false, 0), 20e3);
+    }
     cancelAnimationFrame(d.raf);
     const t0 = performance.now();
     const step = (t) => {

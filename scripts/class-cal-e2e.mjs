@@ -69,7 +69,8 @@ const CLOCK = { date: '2026-12-15', time: '10:00' };
 const act = (f, action, args) => call('/api/app/act', { method: 'POST', token: f.token, body: { customer: f.customerId, action, args, clock: CLOCK } });
 const yoga = (x = {}) => ({ kind: 'consult', serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-16', time: '18:30', sessions: [], ...x });
 const stateOf = (f) => call(`/api/app/state?customer=${f.customerId}`, { token: f.token }).then((r) => r.data.customer);
-const classesOf = async (f, bookingId) => (await stateOf(f)).sessions.filter((s) => s.bookingId === bookingId);
+// The sessions as stored on the server: the app itself gets no Cal.com IDs (calUid is just 'cal' there, no calSeatUid).
+const classesOf = async (f, bookingId) => (await call(`/api/app/test/sessions?customer=${f.customerId}`)).data.filter((s) => s.bookingId === bookingId);
 
 const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ADMIN) });
 const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
@@ -96,6 +97,8 @@ try {
   const a = await act(A, 'pay', { draft: yoga({ payKey: `K-a-${tag}` }), method: 'UPI' });
   const ca = a.status === 200 ? await classesOf(A, a.data.result.booking.id) : [];
   const want = ['2026-12-16', '2026-12-23', '2026-12-28', '2026-12-30', '2027-01-04', '2027-01-06', '2027-01-11', '2027-01-13'];
+  const seen = (await stateOf(A)).sessions.filter((s) => s.bookingId === a.data.result?.booking?.id);
+  check('    The family\'s app sees the classes are on Cal.com, but not their Cal.com IDs', seen.length === 8 && seen.every((s) => s.calUid === 'cal' && !('calSeatUid' in s)), JSON.stringify(seen[0] ?? {}).slice(0, 160));
   check('02 Booked: 8 classes at 6:30 PM on Mondays and Wednesdays, a full day skipped', a.status === 200 && ca.map((s) => s.date).join() === want.join() && ca.every((s) => s.start === '18:30' && s.end === '19:30'),
     `${a.status} ${a.data.error ?? ''} ${ca.map((s) => `${s.date} ${s.start}`)}`);
   check('    Each class has the family\'s own Cal.com seat and the class\'s Meet link', ca.length === 8 && ca.every((s) => s.calUid === `class-${s.date}T18:30` && /^seat-\d+$/.test(s.calSeatUid) && s.meetUrl === 'https://meet.google.com/yog-acla-ss1'),

@@ -301,7 +301,9 @@ async function open() {
   const admin = await mysql.createConnection({ host: config.host, port: config.port, user: config.user, password: config.password });
   await admin.query(`CREATE DATABASE IF NOT EXISTS \`${config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await admin.end();
-  const p = mysql.createPool({ ...config, dateStrings: true, connectionLimit: 30, multipleStatements: false });
+  // queueLimit: when all 30 connections are busy, at most 200 requests wait for one; more are refused at once (a quick
+  // error) instead of piling up without end.
+  const p = mysql.createPool({ ...config, dateStrings: true, connectionLimit: 30, queueLimit: 200, multipleStatements: false });
   for (const sql of SCHEMA) await p.query(sql);
   await p.query(`INSERT IGNORE INTO meta (k, v) VALUES ('version', 1)`);
   // The booking-number counter (see /api/app/act). Made here, not inside a booking: an INSERT IGNORE of a row that is
@@ -367,6 +369,8 @@ async function open() {
   if (!await hasIndex(p, 'enquiries', { column: 'customer_id' })) await p.query('ALTER TABLE enquiries ADD INDEX (customer_id)');
   // Older databases: chat messages had no nurse index, so every call from the nurse app scanned the whole table.
   if (!await hasIndex(p, 'chat_messages', { name: 'chat_nurse' })) await p.query('ALTER TABLE chat_messages ADD INDEX chat_nurse (nurse_id)');
+  // Signing out of the app raises token_ver, which ends that account's earlier sign-ins (see sessionToken).
+  if (!await hasColumn(p, 'customers', 'token_ver')) await p.query("ALTER TABLE customers ADD COLUMN token_ver INT NOT NULL DEFAULT 0 COMMENT 'raised on sign-out: ends earlier sign-in tokens'");
   await oneAccountPerContact(p);
   await retireSampleExperts(p);
   // A new, empty database gets the sample team and families only for tests and local demos (CRADLEWELL_DEMO=1).
@@ -391,10 +395,13 @@ async function hasIndex(p, table, { name, column }) {
   return r.n > 0;
 }
 
-// One account per mobile number and per email, kept by the database itself (two sign-ups at the same moment
-// cannot both pass). Empty values become NULL, which never clash. Existing duplicates are left alone with a warning.
+// One account per mobile number, kept by the database itself (two sign-ups at the same moment cannot both pass). Empty
+// values become NULL, which never clash. Existing duplicates are left alone with a warning.
+// Email is not unique any more: sign-in is by mobile number only and the email is never checked, so a unique email let
+// anyone take someone else's email first (and learn whether it had an account).
 async function oneAccountPerContact(p) {
-  for (const col of ['mobile', 'email']) {
+  if (await hasIndex(p, 'customers', { name: 'one_account_per_email' })) await p.query('ALTER TABLE customers DROP INDEX one_account_per_email');
+  for (const col of ['mobile']) {
     const key = `one_account_per_${col}`;
     if (await hasIndex(p, 'customers', { name: key })) continue;
     await p.query(`UPDATE customers SET ${col} = NULL WHERE ${col} = ''`);

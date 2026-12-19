@@ -1,4 +1,4 @@
-// Track your nurse, like a delivery app: from 1 hour before a home nursing visit until the nurse checks in at the home (rules:
+// Track your nurse, like a delivery app: from 3 hours before a home nursing visit until the nurse checks in at the home (rules:
 // src/lib/tracking.js), a Google map (one map reused while the app is open; OpenStreetMap without a key) with the family's home, the nurse's live phone GPS position
 // (an arrow sliding the way she moves), the road route still to go (from OSRM: faded when she takes another road, then
 // recalculated), about how long she needs, and the steps On the way > Arriving > Reached > Checked in.
@@ -159,7 +159,7 @@ export function TrackNurse({ id }) {
       </section>`}
       ${info && !info.open && !info.checkedInAt && !info.arrivedAt && html`<section class="card stack-sm">
         <span class="strong">Tracking is not on right now</span>
-        <span class="small muted">You can see where ${name} is from ${opensAt}, 1 hour before the shift starts, until she checks in at your home.</span>
+        <span class="small muted">You can see where ${name} is from ${opensAt}, ${TRACK_BEFORE_MIN / 60} hours before the shift starts, until she checks in at your home.</span>
       </section>`}
       ${info?.open && html`<section class="stack-sm">
         <${TripMap} info=${info} name=${name} place=${homePlace(db, s)} onError=${setMapErr} />

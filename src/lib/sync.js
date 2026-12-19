@@ -127,6 +127,11 @@ export function forgetPush(base, customerId) {
   }
 }
 
+// Sign out on the server too: the account's sign-in stops working on every phone (see /api/app/logout).
+export function signOutServer(base, customerId) {
+  if (base != null && customerId) call(base, '/app/logout', { method: 'POST', body: JSON.stringify({ customer: customerId }) }).catch(() => {});
+}
+
 // Chat between a family and a nurse who visits them (server/api.mjs). Family: the session token; nurse: her nurse token.
 export const chatContact = (base, q) => call(base, `/app/chat/contact?${new URLSearchParams(q)}`);
 export const chatRead = (base, q) => call(base, `/app/chat?${new URLSearchParams(q)}`);

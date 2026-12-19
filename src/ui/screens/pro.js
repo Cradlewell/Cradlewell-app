@@ -1,4 +1,4 @@
-import { html, Icon, Verified, navigate, useRoute } from '../core.js';
+import { html, useEffect, Icon, Verified, navigate, useRoute } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Pills, Empty } from '../components.js';
 import { getPerson, getService, isEligible, getNursingPackage } from '../../lib/catalog.js';
@@ -39,13 +39,33 @@ export function ProProfile({ id }) {
   </div>`;
 }
 
-// About, then one card: experience, qualifications, languages. Same for experts and nurses.
+// A nurse's or expert's profile in the middle of the current screen (Choose your nurse): photo, name, then the same
+// sections as the profile page, and nothing to book. Closes with X, a tap outside it, or Escape.
+export function ProfileSheet({ person, onClose }) {
+  useEffect(() => {
+    const esc = (e) => { if (e.key === 'Escape') onClose(); };
+    addEventListener('keydown', esc);
+    return () => removeEventListener('keydown', esc);
+  }, []);
+  return html`<div class="chat-sheet-back profile-back" onClick=${onClose}>
+    <div class="chat-sheet profile-sheet" role="dialog" aria-modal="true" aria-label=${`${person.name}'s profile`} onClick=${(e) => e.stopPropagation()}>
+      <button class="icon-btn profile-sheet-x" aria-label="Close" onClick=${onClose} autofocus><${Icon} name="x" /></button>
+      <div class="stack" style="align-items:center;text-align:center;gap:6px">
+        <${Avatar} person=${person} size=${96} />
+        <h2 class="page-title" style="font-size:20px;margin:0">${person.name}${person.verified && html`<${Verified} size=${20} />`}</h2>
+      </div>
+      <${InfoSections} p=${person} />
+    </div>
+  </div>`;
+}
+
+// About (when written), then one card: experience, qualifications, languages. Same for experts and nurses.
 function InfoSections({ p }) {
   return html`<div class="info-grid">
-    <section class="card stack">
+    ${p.about && html`<section class="card stack">
       <div class="section-title">About</div>
       <p>${p.about}</p>
-    </section>
+    </section>`}
     <section class="card stack">
       <div class="row"><${Icon} name="award" /><span class="section-title">Experience</span></div>
       <${Pills} items=${[`${p.experience} years`]} />

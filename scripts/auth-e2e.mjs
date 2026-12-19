@@ -118,15 +118,16 @@ await signInUI(mobile);
 check('    Known number: the code signs straight in (no name or email asked again)', (await hash()) === '#/home' && (await session())?.customerId === s1.customerId);
 await signOut();
 
-// --- one account per email ---
+// --- the same email may be on another number (only the mobile is unique) ---
 const other = `8${tag}33`.slice(0, 10);
 await signInUI(other);
 await type('input[autocomplete=name]', 'Someone Else');
 await type('input[type=email]', email.toUpperCase());
 await p.evaluate('document.querySelector(".auth-check input").click()');
 await submit('Continue');
-check('05 New number with an email already used: told so under the email (no account made)', (await body()).includes('This email already has an account.') && !(await session()));
-await p.hash('/signin'); await p.reload(); await sleep(500);
+const s5 = await session();
+check('05 New number with an email already used: the account is still made', !!s5?.customerId && s5.customerId !== s1.customerId, s5?.customerId);
+await signOut();
 
 // --- too many wrong codes ---
 const victim = `7${tag}44`.slice(0, 10);

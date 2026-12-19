@@ -579,7 +579,8 @@ export function schedulePackageSession(db, { bookingId, serviceId, proId, date, 
 
 export function submitEnquiry(db, enquiry, now) {
   const [next, n] = bump(db);
-  const e = { id: `CW-Q-${n}`, ...enquiry, createdAt: now.date, status: 'received' };
+  // The ID is always this one (never one the app sent): enquiry IDs are shared by all families.
+  const e = { ...enquiry, id: `CW-Q-${n}`, createdAt: now.date, status: 'received' };
   return note({ ...next, enquiries: [...next.enquiries, e] }, n, 'enquiry', 'Nursing enquiry received',
     'Ananya S. will call you soon.', '/profile/help', now);
 }

@@ -1,5 +1,5 @@
 // Visit Details: one home nursing visit (one shift). Opened from Home > Nurse visits and from the nursing package card
-// in My Bookings. The top follows the visit: confirmed, the nurse on the way (live map, arrival time, from 1 hour before
+// in My Bookings. The top follows the visit: confirmed, the nurse on the way (live map, arrival time, from 3 hours before
 // the shift), with you after check-in, completed. Call (her own number) and chat with the nurse need the server.
 // The check-in / check-out PINs are on Home (Nurse visits).
 import { html, Icon, navigate, useState, useEffect } from '../core.js';
