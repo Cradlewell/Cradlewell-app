@@ -2569,19 +2569,35 @@ route('GET', '/api/admin/nurse-requests/count', async () => {
   const [create, leave, edit] = await Promise.all([pending('nurse_accounts'), pending('nurse_leave_requests'), pending('nurse_profile_changes')]);
   return { create, leave, edit };
 });
-// Profile creation requests from the old nurse sign-in server (no longer sent: new profiles are on the nurse server).
+// Profile creation: new nurses who signed up in the nurse app (the nurse server's nurse_accounts, status pending), with
+// her photo and documents (served by the nurse server, NURSE_ADMIN_URL). One whose mobile number is now a nurse's here
+// (the care team approved her by adding her) is linked to that nurse and drops out; [] before the nurse server made
+// its tables.
 route('GET', '/api/admin/nurse-requests', async () => {
-  const [rows] = await db().query('SELECT id, mobile, email, name, documents, first_seen, last_seen FROM nurse_requests ORDER BY last_seen DESC');
-  const [nurses] = await db().query("SELECT email, phone FROM professionals WHERE kind = 'nurse' AND active = 1");
-  const have = new Set(nurses.map((x) => `${lowEmail(x.email)}|${mobile10(x.phone)}`));
-  const done = rows.filter((r) => have.has(`${r.email}|${r.mobile}`));
-  if (done.length) await db().query('DELETE FROM nurse_requests WHERE id IN (?)', [done.map((r) => r.id)]);
-  const doc = (p) => ({ name: decodeURIComponent(p.split('/').pop() || 'Document'), url: NURSE_BACKEND + encodeURI(p.startsWith('/') ? p : '/' + p) });
-  return rows.filter((r) => !done.includes(r)).map((r) => ({ id: r.id, mobile: r.mobile, email: r.email, name: r.name, firstSeen: r.first_seen, lastSeen: r.last_seen,
-    documents: (typeof r.documents === 'string' ? JSON.parse(r.documents) : r.documents ?? []).map(doc) }));
+  const rows = await db().query("SELECT id, phone, nurse_id, profile_json, submitted_at, created_at FROM nurse_accounts WHERE status = 'pending' ORDER BY submitted_at DESC")
+    .then(([r]) => r, () => []);
+  if (!rows.length) return [];
+  const [nurses] = await db().query("SELECT id, phone FROM professionals WHERE kind = 'nurse'");
+  const out = [];
+  for (const r of rows) {
+    const n = nurses.find((x) => mobile10(x.phone) === r.phone);
+    if (n) { // approved: she is a nurse here now; the nurse app lets her in (a nurse already linked to another number is left alone)
+      await db().query("UPDATE nurse_accounts SET nurse_id = ?, status = 'approved', decided_at = NOW() WHERE id = ? AND status = 'pending'", [n.id, r.id]).catch(() => {});
+      continue;
+    }
+    out.push(r);
+  }
+  const base = (process.env.NURSE_ADMIN_URL || 'http://localhost:5180').replace(/\/$/, '');
+  const [files] = out.length ? await db().query('SELECT account_id, kind, name, path FROM nurse_account_files WHERE account_id IN (?) ORDER BY kind DESC, id', [out.map((r) => r.id)]) : [[]];
+  return out.map((r) => {
+    const p = (() => { try { return JSON.parse(r.profile_json || '{}'); } catch { return {}; } })();
+    return { id: r.id, mobile: r.phone, email: p.email ?? '', name: p.fullName ?? '', firstSeen: r.created_at, lastSeen: r.submitted_at ?? r.created_at,
+      documents: files.filter((f) => f.account_id === r.id).map((f) => ({ name: f.kind === 'photo' ? 'Photo' : f.name, url: base + f.path })) };
+  });
 });
+// Dismiss: her profile is not approved (her nurse app says so).
 route('DELETE', '/api/admin/nurse-requests/:id', async ({ params }) => {
-  await db().query('DELETE FROM nurse_requests WHERE id = ?', [params.id]);
+  await db().query("UPDATE nurse_accounts SET status = 'rejected', decided_at = NOW() WHERE id = ? AND status = 'pending'", [params.id]);
   return { ok: true };
 });
 
