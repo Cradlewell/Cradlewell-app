@@ -342,8 +342,8 @@ button.avatar { cursor: pointer; }
 .mchip.selected { background: var(--lavender); border-color: var(--primary); color: var(--primary-dark); box-shadow: 0 0 0 1px var(--primary); }
 @media (max-width: 340px) { .month-row { grid-template-columns: repeat(4, 1fr); } }
 
-.btn.dark { background: #101114; color: #fff; border-radius: 999px; }
-.btn.dark:hover { background: #282A30; }
+.btn.dark { background: linear-gradient(180deg, #6584E6 0%, var(--primary) 100%); color: #fff; border-radius: 999px; }
+.btn.dark:hover { background: linear-gradient(180deg, #5878DF 0%, #4A69CF 100%); }
 
 /* Nursing plan: From → To dates */
 
@@ -448,7 +448,7 @@ textarea.input { min-height: 88px; padding-top: 12px; resize: vertical; font: in
 .banner-track { transition: height .25s ease; } @media (prefers-reduced-motion: reduce) { .banner-track { transition: none; } }
 .banner { flex: 0 0 100%; scroll-snap-align: start; display: grid; grid-template-columns: 1fr 34%; border-radius: 22px; overflow: hidden; min-height: 176px; background: var(--b-bg); box-shadow: 0 1px 2px rgba(31, 41, 75, 0.04), 0 10px 28px -14px rgba(31, 41, 75, 0.22); }
 .banner .hero-body h2 { letter-spacing: -0.02em; }
-.btn.dark { box-shadow: 0 8px 18px -8px rgba(16, 17, 20, 0.55); }
+.btn.dark { box-shadow: var(--shadow-brand), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
 .btn.dark:disabled { background: var(--grey-bg); color: #979AA3; box-shadow: none; }
 .banner .hero-body h2 { color: var(--b-ink); }
 .banner .hero-body p { color: var(--b-sub); }
