@@ -891,7 +891,7 @@ function Nurses() {
     ${edit && html`<${ProForm} pro=${edit} leaves=${d?.leaves ?? []} services=${d?.services ?? []} catalog=${d?.consultation ?? {}} onClose=${() => setEdit(null)} />`}`;
 }
 
-// ---------- Visit feedback (families rate each nurse visit 30 minutes after check-out: src/ui/rating.js) ----------
+// ---------- Visit feedback (families rate a nurse visit when she checks out: the first of a plan, every 3rd and the last: src/ui/rating.js) ----------
 // Ratings the admin opened on the board: they no longer count on the Nurse availability tab.
 const rateKey = (r) => `${r.bookingId}|${r.date}`;
 const seenRatings = () => { try { return new Set(JSON.parse(localStorage.getItem('cw-ratings-opened') ?? '[]')); } catch { return new Set(); } };

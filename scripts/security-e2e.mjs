@@ -587,6 +587,34 @@ await step('Run-5 audit fixes', async () => {
     e.status === 200 && q && q.id !== 'CW-Q-1' && q.status === 'received' && q.note.length === 1000 && !('bad' in q), `${e.status} ${JSON.stringify(q ?? e.data).slice(0, 160)}`);
 });
 
+await step('nurse feedback: asked at check-out, first visit, every 3rd and the last; Cancel skips that visit', async () => {
+  // A 5-day plan (27 Nov to 1 Dec): asked for the 1st, 4th and 5th (last) visits.
+  const R = await newFamily('Romeo Rating');
+  const O = await newFamily('Oscar Other');
+  const id = `RT-${tag}`;
+  const days = ['2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01'];
+  const saved = await addShifts(R, id, 'CW-N-004', days.map((date) => ({ date, start: '09:00', end: '17:00' })));
+  const due = async () => (await call(`/api/app/rating?customer=${R.customerId}`, { token: R.token })).data.visit?.date ?? null;
+  const visit = async (date) => { await nurseDid({ bookingId: id, date, step: 'check-in', nurseId: 'CW-N-004' }); await nurseDid({ bookingId: id, date, step: 'check-out', nurseId: 'CW-N-004' }); return due(); };
+  const before = await due();
+  const first = await visit(days[0]);
+  const otherSkip = await call('/api/app/rating', { method: 'POST', token: O.token, body: { customer: O.customerId, booking: id, date: days[0], skip: true } });
+  const skip = await call('/api/app/rating', { method: 'POST', token: R.token, body: { customer: R.customerId, booking: id, date: days[0], skip: true } });
+  const afterSkip = await due();
+  const second = await visit(days[1]); const third = await visit(days[2]); const fourth = await visit(days[3]);
+  const rated = await call('/api/app/rating', { method: 'POST', token: R.token, body: { customer: R.customerId, booking: id, date: days[3], stars: 4, choice: 'satisfied' } });
+  const afterRate = await due();
+  const last = await visit(days[4]);
+  const list = (await call('/api/admin/ratings', { cookie: ADMIN_COOKIE })).data;
+  const mine = (Array.isArray(list) ? list : list?.list ?? []).filter((r) => r.bookingId === id);
+  check('63 Feedback is asked straight after check-out: the 1st visit, then the 4th (every 3rd), then the last; not the 2nd or 3rd',
+    saved.status === 200 && before === null && first === days[0] && second === null && third === null && fourth === days[3] && last === days[4],
+    `${saved.status} ${[before, first, second, third, fourth, last].join(' ')}`);
+  check('    Cancel skips only that visit (another family cannot); the rating reaches the care team, the skip does not',
+    otherSkip.status === 404 && skip.status === 200 && afterSkip === null && rated.status === 200 && afterRate === null && mine.length === 1 && mine[0].stars === 4,
+    `${otherSkip.status} ${skip.status} ${afterSkip} ${rated.status} ${afterRate} ${JSON.stringify(mine)}`);
+});
+
 const ok = results.filter((r) => r.startsWith('PASS')).length;
 console.log(results.join('\n'));
 console.log(`\n${ok}/${results.length} passed`);

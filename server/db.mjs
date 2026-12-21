@@ -169,7 +169,7 @@ const SCHEMA = [
     checked_out_at DATETIME NULL, checked_out_by VARCHAR(20) NULL,
     PRIMARY KEY (booking_id, date)
   )`,
-  // The family's feedback on a nurse visit, asked 30 minutes after check-out (server/api.mjs). One per visit.
+  // The family's feedback on a nurse visit, asked as soon as she checks out (server/api.mjs). One per visit.
   // stars / improve / reason: Cradlewell overall (RATING_TOPICS keys; reason: their own words when they tick Other).
   // nurse_stars / nurse_improve / nurse_reason: the nurse herself (NURSE_TOPICS keys).
   `CREATE TABLE IF NOT EXISTS visit_ratings (
@@ -177,6 +177,11 @@ const SCHEMA = [
     customer_id VARCHAR(20) NOT NULL, nurse_id VARCHAR(20) NOT NULL,
     stars TINYINT NOT NULL, choice VARCHAR(20) NULL, reason VARCHAR(500) NULL, created_ms BIGINT NOT NULL,
     PRIMARY KEY (booking_id, date), INDEX (nurse_id), INDEX (customer_id)
+  )`,
+  // Visits whose feedback the family cancelled: not asked again.
+  `CREATE TABLE IF NOT EXISTS visit_rating_skips (
+    booking_id VARCHAR(30) NOT NULL, date DATE NOT NULL, customer_id VARCHAR(20) NOT NULL, created_ms BIGINT NOT NULL,
+    PRIMARY KEY (booking_id, date), INDEX (customer_id)
   )`,
   // Live nurse tracking (src/lib/tracking.js): her starting point (saved once) and her latest position while a visit's
   // tracking is on. One row per nurse; the latest position only, no trail. Times: milliseconds since 1970.

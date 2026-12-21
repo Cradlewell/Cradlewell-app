@@ -28,6 +28,7 @@ import { placeParts, googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
 import { trackOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
+import { asksFeedback } from '../src/lib/feedback.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
 const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
@@ -288,10 +289,11 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, trip: { status: trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
 }, { admin: false });
 
-// ===== Visit feedback: the nurse's 1 to 5 stars and what she could do better, for every visit, 30 minutes after check-out ====
-// The family's app covers every screen with the question until it is answered (no skip). Visits checked out more than
-// RATE_WITHIN_DAYS ago are not asked any more, so a family back after a long break is not met by a long queue.
-const RATE_AFTER_MIN = 30;
+// ===== Visit feedback: the nurse's 1 to 5 stars and what she could do better, asked as soon as she checks out =====
+// Asked for the first visit of a plan (a booking with its extra days), then every 3rd visit and the last one
+// (asksFeedback, src/lib/feedback.js). The family's app covers every screen with the question until Submit or Cancel;
+// Cancel skips that visit (visit_rating_skips). Visits checked out more than RATE_WITHIN_DAYS ago are not asked any more,
+// so a family back after a long break is not met by a long queue.
 const RATE_WITHIN_DAYS = 7;
 // GET /api/app/rating?customer -> { visit: { bookingId, date, start, end, nurseId, nurseName } | null }: the oldest visit due.
 route('GET', '/api/app/rating', async ({ req, query }) => {
@@ -299,30 +301,42 @@ route('GET', '/api/app/rating', async ({ req, query }) => {
   await ownOnly(req, id);
   rateLimit(id, 'rating-read', 30, 60e3);
   const t = now(); const at = `${t.date} ${t.time}:00`;
-  const [[v]] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by AS nurse_id, s.start, s.end, p.name
+  const [open] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by AS nurse_id, s.start, s.end, p.name, COALESCE(b.extends_booking_id, b.id) AS plan
     FROM shift_checks c JOIN bookings b ON b.id = c.booking_id AND b.customer_id = ?
     LEFT JOIN visit_ratings r ON r.booking_id = c.booking_id AND r.date = c.date
+    LEFT JOIN visit_rating_skips k ON k.booking_id = c.booking_id AND k.date = c.date
     LEFT JOIN nurse_shifts s ON s.booking_id = c.booking_id AND s.date = c.date
     LEFT JOIN professionals p ON p.id = c.checked_out_by
-    WHERE r.booking_id IS NULL AND c.checked_out_at <= DATE_SUB(?, INTERVAL ? MINUTE) AND c.checked_out_at >= DATE_SUB(?, INTERVAL ? DAY)
-    ORDER BY c.checked_out_at LIMIT 1`, [id, at, RATE_AFTER_MIN, at, RATE_WITHIN_DAYS]);
+    WHERE r.booking_id IS NULL AND k.booking_id IS NULL AND c.checked_out_at IS NOT NULL AND c.checked_out_at >= DATE_SUB(?, INTERVAL ? DAY)
+    ORDER BY c.checked_out_at`, [id, at, RATE_WITHIN_DAYS]);
+  if (!open.length) return { visit: null };
+  // Each plan's visit days: its nurse shifts, plus the days checked in (in case a shift row has gone since).
+  const [days] = await db().query(`SELECT COALESCE(b.extends_booking_id, b.id) AS plan, s.date FROM nurse_shifts s JOIN bookings b ON b.id = s.booking_id
+    WHERE b.customer_id = ? AND (b.status IS NULL OR b.status <> 'cancelled')
+    UNION SELECT COALESCE(b.extends_booking_id, b.id), c.date FROM shift_checks c JOIN bookings b ON b.id = c.booking_id WHERE b.customer_id = ?`, [id, id]);
+  const v = open.find((o) => asksFeedback([...new Set(days.filter((d) => d.plan === o.plan).map((d) => d.date))].sort(), o.date));
   return { visit: v ? { bookingId: v.booking_id, date: v.date, start: v.start, end: v.end, nurseId: v.nurse_id, nurseName: v.name ?? 'your nurse' } : null };
 }, { admin: false });
 // "What could {nurse} do better?": one choice (labels in src/lib/feedback.js); 'other' needs a few words.
 const NURSE_TOPICS = ['behaviour', 'hygiene', 'punctuality', 'feeding', 'satisfied', 'other'];
 // POST /api/app/rating { customer, booking, date, stars (1-5), choice?, reason? (with 'other', up to 500 characters) } -> { ok }
+// or { customer, booking, date, skip: true }: the family cancelled, that visit is not asked again.
 route('POST', '/api/app/rating', async ({ req, body }) => {
   const id = body?.customer;
   await ownOnly(req, id);
   rateLimit(id, 'rating-send', 20, 60e3);
+  const [[c]] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by FROM shift_checks c JOIN bookings b ON b.id = c.booking_id AND b.customer_id = ?
+    WHERE c.booking_id = ? AND c.date = ? AND c.checked_out_at IS NOT NULL`, [id, String(body?.booking ?? ''), String(body?.date ?? '')]);
+  if (!c) throw fail(404, 'This visit is not finished yet.');
+  if (body?.skip === true) {
+    await db().query('INSERT IGNORE INTO visit_rating_skips (booking_id, date, customer_id, created_ms) VALUES (?,?,?,?)', [c.booking_id, c.date, id, Date.now()]);
+    return { ok: true };
+  }
   const stars = Number(body?.stars);
   if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw fail(400, 'Please choose 1 to 5 stars.');
   const choice = NURSE_TOPICS.includes(body?.choice) ? body.choice : null;
   const reason = choice === 'other' && typeof body?.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
   if (choice === 'other' && !reason) throw fail(400, 'Please tell us what went wrong.');
-  const [[c]] = await db().query(`SELECT c.booking_id, c.date, c.checked_out_by FROM shift_checks c JOIN bookings b ON b.id = c.booking_id AND b.customer_id = ?
-    WHERE c.booking_id = ? AND c.date = ? AND c.checked_out_at IS NOT NULL`, [id, String(body?.booking ?? ''), String(body?.date ?? '')]);
-  if (!c) throw fail(404, 'This visit is not finished yet.');
   // A second tap (or a second phone) keeps the first answer.
   await db().query(`INSERT IGNORE INTO visit_ratings (booking_id, date, customer_id, nurse_id, stars, choice, reason, created_ms)
     VALUES (?,?,?,?,?,?,?,?)`, [c.booking_id, c.date, id, c.checked_out_by, stars, choice, reason || null, Date.now()]);
@@ -1793,7 +1807,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
       await conn.query('DELETE FROM messages WHERE booking_id IN (?)', [ids]);
     }
     await conn.query("DELETE FROM messages WHERE recipient_kind = 'family' AND recipient_id = ?", [id]);
-    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries', 'visit_ratings', 'booking_steps', 'customer_devices']) {
+    for (const table of ['nurse_shifts', 'sessions', 'replacement_requests', 'enquiries', 'visit_ratings', 'visit_rating_skips', 'booking_steps', 'customer_devices']) {
       await conn.query(`DELETE FROM ${table} WHERE customer_id = ?`, [id]);
     }
     await conn.query("UPDATE bookings SET status = 'cancelled' WHERE customer_id = ? AND status <> 'completed'", [id]);

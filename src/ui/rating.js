@@ -1,19 +1,15 @@
-// Visit feedback: 30 minutes after a nurse checks out, the family rates the nurse (1 to 5 stars) and may pick one thing
-// she could do better.
-// It covers every screen until Submit (server/api.mjs, /api/app/rating) or Cancel: Cancel hides it for the rest of the day
-// (IST, kept on this phone); the next day it comes back with the same rules (still only visits of the last 7 days).
-// Only with the Cradlewell server; asked when the app opens, comes back on screen, and once a minute while open.
+// Visit feedback: as soon as a nurse checks out, the family rates the nurse (1 to 5 stars) and may pick one thing she
+// could do better. Asked for the first visit of a plan, then every 3rd visit and the last one (the server decides:
+// server/api.mjs, /api/app/rating).
+// It covers every screen until Submit or Cancel; Cancel skips that visit (the server keeps it, so no other phone asks).
+// Only with the Cradlewell server; asked when the app opens, comes back on screen, a visit is checked out, and once a minute.
 import { html, useState, useEffect } from './core.js';
 import { useStore } from '../store.js';
 import { Avatar } from './components.js';
 import { getPerson } from '../lib/catalog.js';
 import { ratingDue, ratingSend } from '../lib/sync.js';
-import { fmtDate, fmtTimeRange, realNowIST } from '../lib/dates.js';
+import { fmtDate, fmtTimeRange } from '../lib/dates.js';
 import { WORDS, NURSE_TOPICS } from '../lib/feedback.js';
-
-const SKIP_KEY = 'cradlewell:rating-skip'; // the date Cancel was tapped
-const skippedToday = () => { try { return localStorage.getItem(SKIP_KEY) === realNowIST().date; } catch { return false; } };
-const skipToday = () => { try { localStorage.setItem(SKIP_KEY, realNowIST().date); } catch { /* storage blocked: hidden until the app reopens */ } };
 
 const STAR = 'M12 2.8l2.8 5.7 6.3.9-4.55 4.43 1.07 6.27L12 17.1l-5.62 2.96 1.07-6.27L2.9 9.4l6.3-.9z';
 
@@ -21,14 +17,14 @@ export function VisitRating() {
   const { db, apiBase } = useStore();
   const customer = db.customer?.id;
   const [visit, setVisit] = useState(null);
-  const [tick, setTick] = useState(0); // asks again straight after a rating, for the next visit due
-  const [skipped, setSkipped] = useState(skippedToday);
+  const [tick, setTick] = useState(0); // asks again straight after an answer, for the next visit due
+  // Changes when a visit is checked out (the app reloads within seconds of it): ask straight away.
+  const outs = (db.visitPins ?? []).filter((v) => v.checkedOutAt).map((v) => `${v.bookingId}|${v.date}`).join(',');
   useEffect(() => {
     if (apiBase == null || !customer) return undefined;
     let live = true;
     const check = () => {
       if (document.visibilityState === 'hidden') return;
-      const off = skippedToday(); setSkipped(off); if (off) return; // cancelled today: ask again tomorrow
       ratingDue(apiBase, { customer }).then((r) => {
         // The same visit keeps the card (and the stars being picked); another one replaces it.
         if (live) setVisit((v) => (v && r.visit && v.bookingId === r.visit.bookingId && v.date === r.visit.date ? v : r.visit));
@@ -38,12 +34,12 @@ export function VisitRating() {
     const t = setInterval(check, 60e3);
     document.addEventListener('visibilitychange', check);
     return () => { live = false; clearInterval(t); document.removeEventListener('visibilitychange', check); };
-  }, [apiBase, customer, tick]);
-  if (!visit || skipped) return null;
-  return html`<${RatingCard} key=${`${visit.bookingId}|${visit.date}`} visit=${visit}
-    send=${(answer) => ratingSend(apiBase, { customer, booking: visit.bookingId, date: visit.date, ...answer })}
-    done=${() => { setVisit(null); setTick((n) => n + 1); }}
-    cancel=${() => { skipToday(); setSkipped(true); setVisit(null); }} />`;
+  }, [apiBase, customer, tick, outs]);
+  if (!visit) return null;
+  const answer = (body) => ratingSend(apiBase, { customer, booking: visit.bookingId, date: visit.date, ...body });
+  const next = () => { setVisit(null); setTick((n) => n + 1); };
+  return html`<${RatingCard} key=${`${visit.bookingId}|${visit.date}`} visit=${visit} send=${answer} done=${next}
+    cancel=${() => { setVisit(null); answer({ skip: true }).then(next, () => {}); }} />`;
 }
 
 // "What could {nurse} do better?": one choice; Other opens a box for the reason (needed).
