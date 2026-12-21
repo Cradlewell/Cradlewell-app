@@ -46,7 +46,8 @@
           "color": "#5965C9",
           "defaultChannel": "default"
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "extra": {
       "apiUrl": "https://admin.cradlewell.com",

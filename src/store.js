@@ -75,6 +75,11 @@ export function StoreProvider({ children }) {
   ref.current = state;
 
   useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }, [state]);
+  // In the phone app: the app keeps the sign-in in the phone's own storage as well, because Android may not have
+  // written this page's storage yet when the app is closed (mobile/App.js). Sent on start, sign-in and sign-out.
+  useEffect(() => {
+    try { window.ReactNativeWebView?.postMessage(JSON.stringify({ type: 'session', session: session ? JSON.stringify(session) : null })); } catch { /* not in the app */ }
+  }, [session]);
   // Re-render every second for reservation countdowns / real clock.
   useEffect(() => { const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
   useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); }, [toastMsg]);

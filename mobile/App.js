@@ -8,6 +8,7 @@ import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
 import APP_HTML from './webapp';
 
 // Where the Cradlewell server is.
@@ -28,6 +29,15 @@ const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'}; windo
 // and an https page may not call an http server ("mixed content"), so the page is http only then.
 const SECURE = !DEV_API || !!RELEASE_API;
 const BASE_URL = SECURE ? 'https://cradlewell-app.invalid/' : 'http://cradlewell-demo.invalid/';
+
+// The sign-in is also kept in the phone's own secure storage. Android writes the page's storage (localStorage) to
+// the phone a few seconds late, and an app that is swiped away loses what was not written yet, so families had to
+// sign in again every time they opened the app. The page tells the app whenever it signs in or out (src/store.js);
+// when the app opens, a sign-in the page lost is put back before the page starts.
+const SIGN_IN_KEY = 'cradlewell_session';
+const restoreScript = (saved) => (saved
+  ? `try { if (!localStorage.getItem('cradlewell:session')) localStorage.setItem('cradlewell:session', ${JSON.stringify(saved)}); } catch (e) {} true;`
+  : '');
 
 // Push alerts (store and development builds; Expo Go on Android cannot receive them). While the app is open the
 // family sees the alert in the app's own list, so the phone shows no banner then.
@@ -58,6 +68,16 @@ const MEETING_HOSTS = /^https:\/\/(meet\.google\.com|([\w-]+\.)?cal\.com|([\w-]+
 export default function App() {
   const web = useRef(null);
   const [meeting, setMeeting] = useState(null); // { url, back }: Join session, shown inside the app
+  // The saved sign-in: undefined while it is being read (the page waits), then the saved text or null.
+  const [signIn, setSignIn] = useState(undefined);
+  useEffect(() => {
+    SecureStore.getItemAsync(SIGN_IN_KEY).then((v) => setSignIn(v ?? null), () => setSignIn(null));
+  }, []);
+  const keepSignIn = (value) => {
+    const v = typeof value === 'string' && value.length < 2000 ? value : null;
+    setSignIn(v); // also what a reload of the page (onRenderProcessGone) gets back
+    (v ? SecureStore.setItemAsync(SIGN_IN_KEY, v) : SecureStore.deleteItemAsync(SIGN_IN_KEY)).catch(() => {});
+  };
 
   // Android back button: one page back inside the app (same as the app's own Back arrow).
   // On Home with nowhere to go, the page asks the app to close.
@@ -103,6 +123,7 @@ export default function App() {
     if (msg?.type === 'print' && typeof msg.html === 'string') Print.printAsync({ html: msg.html }).catch(() => {});
     if (msg?.type === 'exit') BackHandler.exitApp();
     if (msg?.type === 'locate') locate();
+    if (msg?.type === 'session') keepSignIn(msg.session);
     // Signed in: the page asks for this phone's push token, to register it for this family.
     if (msg?.type === 'push') {
       pushToken().then((token) => web.current?.injectJavaScript(`window.cradlewellPush && window.cradlewellPush(${JSON.stringify(token)}); true;`));
@@ -155,13 +176,16 @@ export default function App() {
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+      {signIn === undefined ? (
+        <View style={styles.loading}><ActivityIndicator size="large" color="#5878DF" /></View>
+      ) : (
       <WebView
         ref={web}
         source={{ html: APP_HTML, baseUrl: BASE_URL }}
         style={styles.web}
         originWhitelist={['*']}
         mixedContentMode={SECURE ? 'never' : 'always'}
-        injectedJavaScriptBeforeContentLoaded={API_SCRIPT}
+        injectedJavaScriptBeforeContentLoaded={API_SCRIPT + restoreScript(signIn)}
         javaScriptEnabled
         domStorageEnabled
         setSupportMultipleWindows={false}
@@ -177,6 +201,7 @@ export default function App() {
         overScrollMode="never"
         textZoom={100}
       />
+      )}
       <Modal visible={!!meeting} animationType="slide" onRequestClose={closeMeeting}>
         <SafeAreaView style={styles.safe}>
           <View style={styles.bar}>

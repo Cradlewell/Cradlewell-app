@@ -1,7 +1,7 @@
 // Customer accounts: sign in with the mobile number and a 6-digit code sent by SMS (MSG91); someone new then adds
 // their name and email once.
 // - No passwords. (Older accounts may still have a password hash: it only keeps their earlier sign-ins valid.)
-// - After signing in the app gets a token (signed with AUTH_SECRET from .env.local, valid 90 days) and sends it
+// - After signing in the app gets a token (signed with AUTH_SECRET from .env.local, valid 180 days) and sends it
 //   with every call. A customer with an account can only be read or saved with their own token.
 import { randomBytes, timingSafeEqual, createHmac } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
@@ -13,7 +13,7 @@ if (!process.env.AUTH_SECRET) {
   appendFileSync(ENV_FILE, `\n# Secret behind customer sign-in tokens (local only, not committed)\nAUTH_SECRET=${process.env.AUTH_SECRET}\n`);
 }
 
-const TOKEN_DAYS = 90;
+const TOKEN_DAYS = 180;
 const b64 = (x) => Buffer.from(x).toString('base64url');
 const sign = (kind, s) => createHmac('sha256', process.env.AUTH_SECRET).update(`${kind}:${s}`).digest('base64url');
 // Byte lengths, not string lengths: "é" is 1 character but 2 bytes, and timingSafeEqual throws on unequal lengths.
