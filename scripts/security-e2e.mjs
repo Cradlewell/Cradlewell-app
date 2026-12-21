@@ -628,16 +628,24 @@ await step('admin forgot password: an emailed link, once, sets a new password an
   check('64 Forgot password: the same answer for any email; only the admin email gets a reset link',
     wrong.status === 200 && right.status === 200 && afterWrong === before && mail?.to === ADMIN.email && !!token,
     `${wrong.status} ${right.status} ${before} ${afterWrong} ${mail?.to === ADMIN.email}`);
+  // Signing out ends that sign-in (the cookie is signed, so the server must also refuse it if it is sent again).
+  const login = await call('/api/admin/login', { method: 'POST', ip: '10.9.9.12', body: ADMIN });
+  const cookie = login.headers.get('set-cookie')?.split(';')[0];
+  const inBefore = (await call('/api/admin/me', { cookie })).data.signedIn;
+  await call('/api/admin/logout', { method: 'POST', cookie, body: {} });
+  const inAfter = (await call('/api/admin/me', { cookie })).data.signedIn;
+  check('    Signing out ends that sign-in, even if the old cookie is sent again', inBefore === true && inAfter === false, `${inBefore} ${inAfter}`);
   const pw = `New-pass-${tag}-x`;
   const bad = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token: 'x'.repeat(43), password: pw } });
   const short = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: 'short' } });
+  const same = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: ADMIN.password } });
   const done = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: pw } });
   const again = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: `${pw}2` } });
   const oldCookie = (await call('/api/admin/me', { cookie: ADMIN_COOKIE })).data.signedIn;
   const oldPw = await call('/api/admin/login', { method: 'POST', ip: '10.9.9.10', body: ADMIN });
   const newPw = await call('/api/admin/login', { method: 'POST', ip: '10.9.9.11', body: { email: ADMIN.email, password: pw } });
   check('    A wrong link or short password is refused; the link sets the password once; old sign-ins and the old password stop working',
-    bad.status === 400 && short.status === 400 && done.status === 200 && again.status === 400 && oldCookie === false && oldPw.status === 401 && newPw.status === 200,
+    bad.status === 400 && short.status === 400 && same.status === 400 && done.status === 200 && again.status === 400 && oldCookie === false && oldPw.status === 401 && newPw.status === 200,
     `${bad.status} ${short.status} ${done.status} ${again.status} ${oldCookie} ${oldPw.status} ${newPw.status}`);
   check('    A test server never writes .env.local', readFileSync('.env.local', 'utf8') === ENV);
 });

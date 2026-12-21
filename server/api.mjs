@@ -53,18 +53,36 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail(400, 'Invalid JSON.'); }
 }
 
-// --- admin login (one shared password from .env.local; sessions kept in memory) ---------------
-const sessions = new Map();
+// --- admin login (one shared password from .env.local) --------------------------------------------
+// The sign-in is a signed cookie, not a list in memory: a server restart (pm2 restart on every update) or a second
+// server copy keeps it. The signing key mixes AUTH_SECRET with the admin email and password, so changing either one
+// ends every sign-in. Token: <kind>-<expiry ms, base 36>-<random hex>-<signature hex> (also the reset link's token).
 const SESSION_HOURS = 12;
 const digest = (s) => createHash('sha256').update(String(s)).digest();
+const adminSig = (s) => createHmac('sha256', process.env.AUTH_SECRET)
+  .update(`admin:${(process.env.ADMIN_EMAIL ?? '').toLowerCase()}:${process.env.ADMIN_PASSWORD ?? ''}:${s}`).digest('hex');
+function adminToken(kind, minutes) {
+  const s = `${kind}-${(Date.now() + minutes * 60e3).toString(36)}-${randomBytes(12).toString('hex')}`;
+  return `${s}-${adminSig(s)}`;
+}
+function adminTokenOk(token, kind) {
+  const m = /^([a-z]+)-([0-9a-z]+)-([0-9a-f]{24})-([0-9a-f]{64})$/.exec(token ?? '');
+  if (!m || m[1] !== kind || parseInt(m[2], 36) < Date.now() || !process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) return false;
+  return timingSafeEqual(Buffer.from(adminSig(`${m[1]}-${m[2]}-${m[3]}`), 'hex'), Buffer.from(m[4], 'hex'));
+}
+// Signed-out and used tokens, until they expire anyway (this server copy; the cookie itself is also cleared).
+const spent = new Map();
+const spend = (token) => {
+  const until = parseInt(token.split('-')[1], 36);
+  for (const [t, u] of spent) if (u < Date.now()) spent.delete(t);
+  spent.set(token, until);
+};
 // Over HTTPS (PUBLIC_URL https://…, or a trusted proxy that says so) the cookie is never sent over plain HTTP.
 const secure = (req) => (/^https:/i.test(process.env.PUBLIC_URL ?? '') || (process.env.TRUST_PROXY === '1' && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '');
 const cookieToken = (req) => (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith('cw_admin='))?.slice(9);
 function isAdmin(req) {
   const t = cookieToken(req);
-  const exp = t && sessions.get(t);
-  if (!exp || exp < Date.now()) { if (t) sessions.delete(t); return false; }
-  return true;
+  return adminTokenOk(t, 'session') && !spent.has(t);
 }
 // Changes made with the care team's sign-in must come from the dashboard's own page. The browser says where a request
 // comes from (Sec-Fetch-Site, Origin): another website is refused, also another *.cradlewell.com one (the cookie counts
@@ -1346,8 +1364,7 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
   const emailOk = timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest((process.env.ADMIN_EMAIL ?? '').toLowerCase()));
   const passOk = timingSafeEqual(digest(body.password ?? ''), digest(process.env.ADMIN_PASSWORD));
   if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
-  const token = randomBytes(24).toString('base64url');
-  sessions.set(token, Date.now() + SESSION_HOURS * 3600e3);
+  const token = adminToken('session', SESSION_HOURS * 60);
   res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}${secure(req)}`);
   return { ok: true };
 }), { admin: false });
@@ -1355,39 +1372,40 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
 // "Forgot password?": a link to ADMIN_EMAIL (server/mail.mjs), good for 30 minutes and once. The new password is saved
 // as ADMIN_PASSWORD in .env.local (not on test servers) and every dashboard sign-in ends. The answer is the same whether
 // or not the email is the admin's. The link always uses PUBLIC_URL, never the request's own address.
+// The link's token is signed with the current password (adminToken), so once the password changes it no longer works,
+// on every server copy and after a restart; the new password must differ from the old one for that.
 const RESET_MIN = 30;
-let reset = null; // { key: sha256 of the token, until (ms) }: only the latest link works
 route('POST', '/api/admin/forgot', noDb(async ({ req, body }) => {
   rateLimit(clientIp(req), 'admin-forgot', 5, 60 * 60e3, 'Too many requests. Please try again in an hour.');
   if (!mailOn()) throw fail(503, 'Email is not set up on the server yet (SMTP settings in .env.local). Until then, change ADMIN_PASSWORD in .env.local and restart the server.');
   const admin = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
   if (admin && timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest(admin))) {
-    const token = randomBytes(32).toString('base64url');
-    reset = { key: digest(token).toString('hex'), until: Date.now() + RESET_MIN * 60e3 };
+    const token = adminToken('reset', RESET_MIN);
     const base = (process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 5173}`).replace(/\/$/, '');
     await sendMail({ to: process.env.ADMIN_EMAIL, subject: 'Reset your Cradlewell admin password',
       text: `Someone asked to reset the Cradlewell admin dashboard password.\n\nSet a new password here (the link works once, for ${RESET_MIN} minutes):\n${base}/admin/#/reset/${token}\n\nIf this was not you, ignore this email: your password stays the same.` })
-      .catch((e) => { reset = null; console.error('Reset email failed:', e.message); throw fail(502, 'Could not send the email. Check the SMTP settings in .env.local.'); });
+      .catch((e) => { console.error('Reset email failed:', e.message); throw fail(502, 'Could not send the email. Check the SMTP settings in .env.local.'); });
   }
   return { ok: true };
 }), { admin: false });
 // POST /api/admin/reset-password { token, password (10 to 200 characters) } -> { ok }
 route('POST', '/api/admin/reset-password', noDb(async ({ req, body }) => {
   rateLimit(clientIp(req), 'admin-reset', 10, 15 * 60e3, 'Too many tries. Please wait 15 minutes.');
-  const ok = reset && reset.until > Date.now() && timingSafeEqual(digest(String(body.token ?? '')), Buffer.from(reset.key, 'hex'));
-  if (!ok) throw fail(400, 'This link has expired or was already used. Ask for a new one.');
+  const token = String(body.token ?? '');
+  if (!adminTokenOk(token, 'reset') || spent.has(token)) throw fail(400, 'This link has expired or was already used. Ask for a new one.');
   const pw = String(body.password ?? '');
   if (pw.length < 10 || pw.length > 200) throw fail(400, 'Use 10 to 200 characters.');
   if (/[\u0000-\u001f\u007f]/.test(pw)) throw fail(400, 'The password cannot contain line breaks or tabs.');
-  reset = null;
+  if (pw === process.env.ADMIN_PASSWORD) throw fail(400, 'Choose a password different from the current one.');
+  spend(token);
   if (process.env.CRADLEWELL_MAIL_TEST !== '1') saveEnvValue('ADMIN_PASSWORD', pw);
-  process.env.ADMIN_PASSWORD = pw;
-  sessions.clear();
+  process.env.ADMIN_PASSWORD = pw; // new signing key: every sign-in and reset link so far stops working
   return { ok: true };
 }), { admin: false });
 
 route('POST', '/api/admin/logout', noDb(async ({ req, res }) => {
-  sessions.delete(cookieToken(req));
+  const t = cookieToken(req);
+  if (adminTokenOk(t, 'session')) spend(t);
   res.setHeader('Set-Cookie', `cw_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure(req)}`);
   return { ok: true };
 }), { admin: false });
