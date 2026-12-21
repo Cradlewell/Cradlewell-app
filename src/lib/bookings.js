@@ -103,7 +103,7 @@ const note = (db, n, type, title, body, link, now) => ({
 
 // A new booking's payment and its "Payment successful" note. demo: simulated (the offline demo, or a server without
 // Razorpay); the server passes demo: false for a real payment. The server replaces invoiceNo with the next number
-// of its one running series (INV-000073, ...).
+// of its one running series (INV-000072, ...).
 function addPayment(db, n, bookingId, amount, what, { now, method, demo = true }) {
   const id = `CW-P-${n}`;
   const next = { ...db, payments: [...db.payments, { id, bookingId, amount, method, status: 'paid', date: now.date, time: now.time, invoiceNo: `CW-INV-${n}`, demo }] };

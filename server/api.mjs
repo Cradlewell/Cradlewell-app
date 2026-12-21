@@ -993,7 +993,7 @@ route('POST', '/api/app/pay/order', async ({ req, body }) => {
 
 // Razorpay's answer, checked: genuine signature, this family's order, Razorpay says paid in full. The money is
 // captured if Razorpay only authorised it. Answers the payment ({ id, method }) or { error }.
-// Invoice numbers: one running series, one up each time: INV-000073, INV-000074, ... (COMPANY.firstInvoiceNo first).
+// Invoice numbers: one running series, one up each time: INV-000072, INV-000073, ... (COMPANY.firstInvoiceNo first).
 // The row stays locked until the booking is saved, so two payments never get the same number; a booking that is
 // not saved gives its number back (rolled back), so the series has no gaps.
 async function nextInvoiceNo(conn) {
@@ -1085,11 +1085,17 @@ async function taken(conn, { mobile }) {
 async function createAccount(conn, who) {
   await taken(conn, who);
   await conn.query(`INSERT IGNORE INTO meta (k, v) VALUES ('account-seq', 10000)`);
-  await conn.query(`UPDATE meta SET v = LAST_INSERT_ID(v + 1) WHERE k = 'account-seq'`);
-  const [[{ seq }]] = await conn.query('SELECT LAST_INSERT_ID() AS seq');
-  const id = `CW-C-${seq}`;
-  await saveCustomer(conn, id, newAccountData({ id, seq: Number(seq), ...who }, now().date));
-  return id;
+  // Customer IDs CW-C-0001, CW-C-0002, ...: account-seq 10001 is CW-C-0001 (the seq also sets the account's own range of
+  // booking IDs, see newAccountData). An ID already in use by an older account is skipped.
+  for (;;) {
+    await conn.query(`UPDATE meta SET v = LAST_INSERT_ID(v + 1) WHERE k = 'account-seq'`);
+    const [[{ seq }]] = await conn.query('SELECT LAST_INSERT_ID() AS seq');
+    const id = `CW-C-${String(Number(seq) - 10000).padStart(4, '0')}`;
+    const [[used]] = await conn.query('SELECT 1 AS x FROM customers WHERE id = ?', [id]);
+    if (used) continue;
+    await saveCustomer(conn, id, newAccountData({ id, seq: Number(seq), ...who }, now().date));
+    return id;
+  }
 }
 
 // mapsKey: the Google key for the map in "Use my current location" (GOOGLE_MAPS_BROWSER_KEY, Maps JavaScript API). It is

@@ -60,9 +60,9 @@ export const COMPANY = {
   website: 'https://www.cradlewell.com/',
   placeOfSupply: 'Karnataka (29)',
   gstRate: 18,
-  // Invoice numbers: INV-000073, INV-000074, ... one at a time. firstInvoiceNo is used only for the very first one
-  // (the last invoice issued before this app was INV-000072).
-  firstInvoiceNo: 73,
+  // Invoice numbers: INV-000072, INV-000073, ... one at a time. firstInvoiceNo is used only for the very first one
+  // (and again after scripts/fresh-start.mjs).
+  firstInvoiceNo: 72,
 };
 
 // Demo data is stored under its own key, separate from any live customer data.

@@ -89,7 +89,7 @@ await p.evaluate('document.querySelector(".auth-check input").click()'); await s
 await submit('Continue'); await sleep(800);
 const s1 = await session();
 t = await body();
-check('    Account made: signed in and on Home', (await hash()) === '#/home' && /^CW-C-\d{5,}$/.test(s1?.customerId ?? '') && t.includes('Asha') && !t.includes('Priya'), JSON.stringify(s1));
+check('    Account made: signed in and on Home', (await hash()) === '#/home' && /^CW-C-\d{4,}$/.test(s1?.customerId ?? '') && t.includes('Asha') && !t.includes('Priya'), JSON.stringify(s1));
 const reused = await post('/app/otp/verify', { mobile, code: code1 });
 check('    A used code cannot be used again', reused.status === 400 && /expired/.test(reused.data.error), JSON.stringify(reused.data));
 const forgedSignup = await post('/app/otp/signup', { signupToken: 'eyJtb2JpbGUiOiI5ODc2NTQzMjEwIn0.forged', name: 'Someone', email: `x.${tag}@example.net` });

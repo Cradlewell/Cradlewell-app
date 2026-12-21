@@ -122,7 +122,7 @@ const SCHEMA = [
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     INDEX (pro_id), FOREIGN KEY (pro_id) REFERENCES professionals(id) ON DELETE CASCADE
   )`,
-  // Invoice numbers: the last one given out (one row, 'INV'), e.g. 73 for INV-000073.
+  // Invoice numbers: the last one given out (one row, 'INV'), e.g. 72 for INV-000072.
   `CREATE TABLE IF NOT EXISTS invoice_series (fy CHAR(5) PRIMARY KEY, last_no INT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS payment_orders (
     order_id VARCHAR(40) NOT NULL PRIMARY KEY COMMENT 'Razorpay order ID',
