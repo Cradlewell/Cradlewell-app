@@ -16,6 +16,10 @@ const types = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon',
 };
 const allowed = ['index.html', 'src', 'vendor', 'assets', 'admin'];
+// Addresses that open the admin dashboard straight away at "/" (also "/admin" as everywhere). Other addresses
+// (localhost) keep the family web app at "/". Set ADMIN_HOSTS in .env.local to change the list.
+const adminHosts = (process.env.ADMIN_HOSTS ?? 'admin.cradlewell.com').toLowerCase().split(/[\s,]+/).filter(Boolean);
+const hostOf = (req) => String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
 
 createServer(async (req, res) => {
   // A broken address (e.g. "/%E0") must get "400", never stop the server.
@@ -25,7 +29,7 @@ createServer(async (req, res) => {
     try { await handleApi(req, res, url); } catch (e) { console.error(e); if (!res.headersSent) res.writeHead(500).end(); }
     return;
   }
-  if (path === '/') path = '/index.html';
+  if (path === '/') path = adminHosts.includes(hostOf(req)) ? '/admin/index.html' : '/index.html';
   if (path === '/admin' || path === '/admin/') path = '/admin/index.html';
   const file = normalize(join(root, path));
   const rel = relative(root, file);
