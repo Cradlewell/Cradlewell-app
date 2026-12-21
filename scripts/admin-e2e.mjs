@@ -16,7 +16,7 @@ if (!process.env.BASE || /:5173(\/|$)/.test(process.env.BASE)) {
 const BASE = process.env.BASE.replace(/\/$/, '');
 const ENV = readFileSync('.env.local', 'utf8');
 const EMAIL = process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1];
-const PW = process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD=(.*)$/m)?.[1];
+const PW = process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD="?(.*?)"?\s*$/m)?.[1];
 const type = (sel, v) => p.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 const p = await open({ width: 1440, height: 960, port: 9334 });
 const results = [];
@@ -189,8 +189,16 @@ await step('team', async () => {
     const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
     set(document.querySelector('.modal input[type=tel]'), '9845012346'); set(document.querySelector('.modal input[type=email]'), 'meera@example.net');
   })()`);
+  // One-to-one sessions need the expert's Cal.com link (they set their own times there); no fixed slot times in the form.
+  const setUrl = (v) => p.evaluate(`(() => { const el = document.querySelector('.modal input[type=url]'); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await setUrl('');
+  const noCalForm = await p.evaluate('document.querySelector(".modal").innerText');
+  await p.click('Save changes'); await sleep(600);
+  check('    Without a Cal.com link: not saved, asked for the link; no fixed slot times shown',
+    (await t()).includes("Add the expert's Cal.com booking link") && !noCalForm.includes('Slot start times') && noCalForm.includes('Session timing'));
+  await setUrl('https://cal.com/meera/lactation');
   const form = await p.evaluate('document.querySelector(".modal").innerText');
-  check('    Expert with a Cal.com link: no demo calendar or leave', !form.includes('Availability (demo calendar)') && !form.includes('Leave and absence') && form.includes('Families book from this Cal.com calendar'));
+  check('    Expert with a Cal.com link: no fixed timing or leave', !form.includes('Availability (demo calendar)') && !form.includes('Leave and absence') && form.includes('Families book from this Cal.com calendar'));
   await shot('a06-edit-expert');
   await p.click('Save changes'); await sleep(1000);
   check('08 Expert Cal.com link saved', (await api('/admin/pros')).pros.find((x) => x.id === 'CW-E-002').calUrl === 'https://cal.com/meera/lactation');

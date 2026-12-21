@@ -12,7 +12,7 @@ import { getNursingPackage, packagePrice } from '../src/lib/catalog.js';
 const BASE = (process.env.BASE || 'http://localhost:5198').replace(/\/$/, '');
 if (/:5173(\/|$)/.test(BASE)) { console.error('Run this against a test server, not the live one.'); process.exit(1); }
 const ENV = readFileSync('.env.local', 'utf8');
-const ADMIN = { email: process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD=(.*)$/m)?.[1] };
+const ADMIN = { email: process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD="?(.*?)"?\s*$/m)?.[1] };
 
 const results = [];
 const check = (name, cond, extra = '') => results.push((cond ? 'PASS  ' : 'FAIL  ') + name + (cond ? '' : `   [${String(extra).slice(0, 300)}]`));
@@ -613,6 +613,33 @@ await step('nurse feedback: asked at check-out, first visit, every 3rd and the l
   check('    Cancel skips only that visit (another family cannot); the rating reaches the care team, the skip does not',
     otherSkip.status === 404 && skip.status === 200 && afterSkip === null && rated.status === 200 && afterRate === null && mine.length === 1 && mine[0].stars === 4,
     `${otherSkip.status} ${skip.status} ${afterSkip} ${rated.status} ${afterRate} ${JSON.stringify(mine)}`);
+});
+
+// Last: it changes this test server's admin password (never .env.local on a test server).
+await step('admin forgot password: an emailed link, once, sets a new password and ends every sign-in', async () => {
+  const ip = '10.9.9.9';
+  const mails = async () => (await call('/api/app/test/outbox')).data.mails;
+  const before = (await mails()).length;
+  const wrong = await call('/api/admin/forgot', { method: 'POST', ip, body: { email: 'someone@example.net' } });
+  const afterWrong = (await mails()).length;
+  const right = await call('/api/admin/forgot', { method: 'POST', ip, body: { email: ` ${ADMIN.email.toUpperCase()} ` } });
+  const mail = (await mails()).at(-1);
+  const token = mail?.text.match(/\/admin\/#\/reset\/([\w-]+)/)?.[1];
+  check('64 Forgot password: the same answer for any email; only the admin email gets a reset link',
+    wrong.status === 200 && right.status === 200 && afterWrong === before && mail?.to === ADMIN.email && !!token,
+    `${wrong.status} ${right.status} ${before} ${afterWrong} ${mail?.to === ADMIN.email}`);
+  const pw = `New-pass-${tag}-x`;
+  const bad = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token: 'x'.repeat(43), password: pw } });
+  const short = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: 'short' } });
+  const done = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: pw } });
+  const again = await call('/api/admin/reset-password', { method: 'POST', ip, body: { token, password: `${pw}2` } });
+  const oldCookie = (await call('/api/admin/me', { cookie: ADMIN_COOKIE })).data.signedIn;
+  const oldPw = await call('/api/admin/login', { method: 'POST', ip: '10.9.9.10', body: ADMIN });
+  const newPw = await call('/api/admin/login', { method: 'POST', ip: '10.9.9.11', body: { email: ADMIN.email, password: pw } });
+  check('    A wrong link or short password is refused; the link sets the password once; old sign-ins and the old password stop working',
+    bad.status === 400 && short.status === 400 && done.status === 200 && again.status === 400 && oldCookie === false && oldPw.status === 401 && newPw.status === 200,
+    `${bad.status} ${short.status} ${done.status} ${again.status} ${oldCookie} ${oldPw.status} ${newPw.status}`);
+  check('    A test server never writes .env.local', readFileSync('.env.local', 'utf8') === ENV);
 });
 
 const ok = results.filter((r) => r.startsWith('PASS')).length;

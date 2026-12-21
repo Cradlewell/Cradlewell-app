@@ -2,7 +2,7 @@
 // Settings come from environment variables or .env.local (never committed):
 //   MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, ADMIN_PASSWORD
 // Defaults match the private dev server started by `npm run db` (127.0.0.1:3307, root, no password).
-import { readFileSync, existsSync, appendFileSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
@@ -25,6 +25,15 @@ if (!process.env.ADMIN_PASSWORD) {
   process.env.ADMIN_PASSWORD = randomBytes(6).toString('base64url');
   appendFileSync(ENV_FILE, `\n# Admin dashboard password (local only, not committed)\nADMIN_PASSWORD=${process.env.ADMIN_PASSWORD}\n`);
   console.log(`Created an admin dashboard password and saved it in ${ENV_FILE}.`);
+}
+
+// Saves one setting in .env.local (replacing its line, or adding one), e.g. a new admin password.
+export function saveEnvValue(name, value) {
+  const text = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, 'utf8') : '';
+  const line = `${name}="${value}"`; // the reader above takes off the quotes
+  const re = new RegExp(`^[ \\t]*${name}[ \\t]*=.*$`, 'm');
+  writeFileSync(`${ENV_FILE}.tmp`, re.test(text) ? text.replace(re, () => line) : `${text}\n${line}\n`);
+  renameSync(`${ENV_FILE}.tmp`, ENV_FILE);
 }
 
 export const config = {

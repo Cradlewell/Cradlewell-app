@@ -43,6 +43,7 @@ const ADMIN_ICONS = [
   'indian-rupee', 'info', 'trash-2', 'sun', 'calendar-plus', 'key-round',
   'heart', 'stethoscope', 'briefcase-medical', 'calendar-check', 'chevron-down', 'calendar', 'badge-percent', 'package', 'plus',
   'thumbs-up', 'moon', 'moon-star', 'flower-2', 'smartphone', 'repeat', 'graduation-cap', 'clipboard-list', 'wallet', 'download', 'user-check', 'bell', 'chart-column', 'arrow-left-right', 'bus', 'image',
+  'eye', 'eye-off',
 ];
 const adminPicked = {};
 for (const name of ADMIN_ICONS) {

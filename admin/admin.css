@@ -74,6 +74,7 @@ h3 { font-size: 14px; font-weight: 600; }
 .alert { display: flex; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--warn-bg); color: #6B4A12; }
 .alert.bad { background: var(--bad-bg); color: #7A2630; }
 .alert.info { background: var(--info-bg); color: #1F4E78; }
+.alert.ok { background: var(--ok-bg); color: #1D6B3E; }
 .error-box { padding: 18px; border-radius: 12px; background: var(--bad-bg); color: #7A2630; }
 .seg { display: inline-flex; background: var(--grey-bg); border-radius: 10px; padding: 3px; gap: 2px; }
 .seg button { border: 0; background: none; padding: 6px 12px; border-radius: 8px; font-weight: 600; color: var(--muted); }
@@ -204,7 +205,15 @@ textarea.input { height: auto; min-height: 84px; padding: 9px 11px; resize: vert
 /* ---------- login ---------- */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
 .login .card { width: min(380px, 100%); padding: 28px; }
+.login .link-btn { border: 0; background: none; padding: 6px 0; color: var(--primary); font: inherit; font-size: 14px; cursor: pointer; align-self: center; }
+.login .link-btn:hover { text-decoration: underline; }
 .login .brand { padding: 0 0 6px; }
+.pw-box { position: relative; display: block; }
+.pw-box .input { width: 100%; padding-right: 42px; }
+.pw-eye { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); width: 34px; height: 32px; display: grid; place-items: center;
+  border: 0; border-radius: 7px; background: none; color: var(--muted); cursor: pointer; }
+.pw-eye:hover { color: var(--primary); background: var(--lavender); }
+.pw-eye:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
 @media (max-width: 1100px) {
   .kpis { grid-template-columns: repeat(3, 1fr); }

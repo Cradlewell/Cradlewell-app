@@ -2,7 +2,8 @@
 import { randomBytes, timingSafeEqual, createHash, createHmac } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
+import { connect, db, insertPro, proToRow, bumpVersion, saveEnvValue } from './db.mjs';
+import { mailOn, sendMail, outbox } from './mail.mjs';
 import { familyPins, missedPins, heldVisits } from './visit-codes.mjs';
 import { razorpayOn, createOrder, fetchPayment, orderPayments, capturePayment, refundPayment, signatureOk, methodLabel, paymentRef } from './razorpay.mjs';
 import {
@@ -1120,6 +1121,8 @@ route('POST', '/api/app/otp/signup', async ({ req, body }) => {
 // Test servers only (CRADLEWELL_MAIL_TEST=1): the last code "sent" to a number, so tests can type it.
 if (process.env.CRADLEWELL_MAIL_TEST === '1') {
   route('GET', '/api/app/test/code', noDb(async ({ query }) => ({ code: lastTestCode(query.get('mobile')) })), { admin: false });
+  // The emails a test server would have sent (server/mail.mjs), newest last.
+  route('GET', '/api/app/test/outbox', noDb(async () => ({ mails: outbox })), { admin: false });
   // Forgets a number's code and its send count, so a test can sign the same number in again without waiting.
   route('DELETE', '/api/app/test/code', async ({ query }) => { await db().query('DELETE FROM sms_codes WHERE mobile = ?', [cleanMobile(query.get('mobile'))]); return { ok: true }; }, { admin: false });
   // Runs the payment sweep now, for orders older than ageMs (the live server runs it every 10 minutes).
@@ -1346,6 +1349,40 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
   const token = randomBytes(24).toString('base64url');
   sessions.set(token, Date.now() + SESSION_HOURS * 3600e3);
   res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}${secure(req)}`);
+  return { ok: true };
+}), { admin: false });
+
+// "Forgot password?": a link to ADMIN_EMAIL (server/mail.mjs), good for 30 minutes and once. The new password is saved
+// as ADMIN_PASSWORD in .env.local (not on test servers) and every dashboard sign-in ends. The answer is the same whether
+// or not the email is the admin's. The link always uses PUBLIC_URL, never the request's own address.
+const RESET_MIN = 30;
+let reset = null; // { key: sha256 of the token, until (ms) }: only the latest link works
+route('POST', '/api/admin/forgot', noDb(async ({ req, body }) => {
+  rateLimit(clientIp(req), 'admin-forgot', 5, 60 * 60e3, 'Too many requests. Please try again in an hour.');
+  if (!mailOn()) throw fail(503, 'Email is not set up on the server yet (SMTP settings in .env.local). Until then, change ADMIN_PASSWORD in .env.local and restart the server.');
+  const admin = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
+  if (admin && timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest(admin))) {
+    const token = randomBytes(32).toString('base64url');
+    reset = { key: digest(token).toString('hex'), until: Date.now() + RESET_MIN * 60e3 };
+    const base = (process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 5173}`).replace(/\/$/, '');
+    await sendMail({ to: process.env.ADMIN_EMAIL, subject: 'Reset your Cradlewell admin password',
+      text: `Someone asked to reset the Cradlewell admin dashboard password.\n\nSet a new password here (the link works once, for ${RESET_MIN} minutes):\n${base}/admin/#/reset/${token}\n\nIf this was not you, ignore this email: your password stays the same.` })
+      .catch((e) => { reset = null; console.error('Reset email failed:', e.message); throw fail(502, 'Could not send the email. Check the SMTP settings in .env.local.'); });
+  }
+  return { ok: true };
+}), { admin: false });
+// POST /api/admin/reset-password { token, password (10 to 200 characters) } -> { ok }
+route('POST', '/api/admin/reset-password', noDb(async ({ req, body }) => {
+  rateLimit(clientIp(req), 'admin-reset', 10, 15 * 60e3, 'Too many tries. Please wait 15 minutes.');
+  const ok = reset && reset.until > Date.now() && timingSafeEqual(digest(String(body.token ?? '')), Buffer.from(reset.key, 'hex'));
+  if (!ok) throw fail(400, 'This link has expired or was already used. Ask for a new one.');
+  const pw = String(body.password ?? '');
+  if (pw.length < 10 || pw.length > 200) throw fail(400, 'Use 10 to 200 characters.');
+  if (/[\u0000-\u001f\u007f]/.test(pw)) throw fail(400, 'The password cannot contain line breaks or tabs.');
+  reset = null;
+  if (process.env.CRADLEWELL_MAIL_TEST !== '1') saveEnvValue('ADMIN_PASSWORD', pw);
+  process.env.ADMIN_PASSWORD = pw;
+  sessions.clear();
   return { ok: true };
 }), { admin: false });
 

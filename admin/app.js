@@ -154,7 +154,7 @@ function App() {
   useEffect(() => { if (!auth) return; const id = setInterval(() => { reqs.reload(); rated.reload(); travelWaiting.reload(); }, 30000); return () => clearInterval(id); }, [auth]);
   serverToday = useData(auth ? '/admin/me' : null).data?.now?.date; // pages re-render with App, so they see a new date
   if (auth === null) return null;
-  if (!auth) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
+  if (!auth || /^#\/reset\//.test(location.hash)) return html`<${Login} onDone=${() => setAuth(true)} />${msg && html`<div class="toast" role="status">${msg}</div>`}`;
   const nurseTab = path.startsWith('/nurse-app') ? (NURSE_PAGES.find(([t]) => path === '/nurse-app/' + t) ?? NURSE_PAGES[0])[0] : null;
   const page = nurseTab ? ['/nurse-app', 'Nurse app · ' + NURSE_PAGES.find(([t]) => t === nurseTab)[1]] : PAGES.find(([p]) => p === ({ '/expert-bookings': '/experts', '/bookings': '/payments', '/packages': '/services', '/offers': '/services', '/team': '/nurse-list' }[path] ?? path)) ?? PAGES[0];
   // Red counts: per page, and on a group's sidebar item the sum of its pages.
@@ -195,23 +195,78 @@ function App() {
   ${msg && html`<div class="toast" role="status">${msg}</div>`}`;
 }
 
+// Sign in; "Forgot password?" emails a reset link (#/reset/<token>, which opens ResetPassword).
 function Login({ onDone }) {
+  const resetToken = location.hash.match(/^#\/reset\/([\w-]+)$/)?.[1];
+  const [mode, setMode] = useState(resetToken ? 'reset' : 'in'); // 'in' | 'forgot' | 'sent' | 'reset'
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
+  const [note, setNote] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
+  const go = (m) => { setMode(m); setErr(null); setNote(null); };
+  const run = (fn) => async (e) => { e.preventDefault(); setBusy(true); setErr(null); try { await fn(); } catch (x) { setErr(x.message); } finally { setBusy(false); } };
+  const brand = html`<div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>`;
+  const error = err && html`<div class="alert bad" role="alert">${err}</div>`;
+  const back = html`<button type="button" class="link-btn" onClick=${() => go('in')}>Back to sign in</button>`;
+  if (mode === 'reset') {
+    return html`<main class="login"><${ResetPassword} token=${resetToken} brand=${brand}
+      done=${() => { history.replaceState(null, '', location.pathname); go('in'); setNote('Password changed. Sign in with your new password.'); }} /></main>`;
+  }
+  if (mode === 'forgot' || mode === 'sent') {
+    return html`<main class="login"><form class="card stack" onSubmit=${run(async () => { await api('/admin/forgot', { method: 'POST', body: { email } }); go('sent'); })}>
+      ${brand}
+      <h1 style="font-size:18px;margin:0">Forgot password?</h1>
+      ${mode === 'sent'
+        ? html`<div class="alert ok" role="status">If ${email} is the admin email, a reset link is on its way. It works for 30 minutes. Check your spam folder too.</div>`
+        : html`<p class="muted" style="margin:0">Enter the admin email. We'll send you a link to set a new password.</p>
+          <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
+          ${error}
+          <button class="btn primary" style="width:100%" disabled=${busy || !email}>${busy ? 'Sending…' : 'Send reset link'}</button>`}
+      ${back}
+    </form></main>`;
+  }
+  return html`<main class="login"><form class="card stack" onSubmit=${run(async () => { await api('/admin/login', { method: 'POST', body: { email, password: pw } }); onDone(); })}>
+    ${brand}
+    <p class="muted" style="margin:0">Sign in to manage nurses, experts and bookings.</p>
+    ${note && html`<div class="alert ok" role="status">${note}</div>`}
+    <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
+    <label class="f">Password<${PasswordInput} autocomplete="current-password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></label>
+    ${error}
+    <button class="btn primary" style="width:100%" disabled=${busy || !pw || !email}>${busy ? 'Signing in…' : 'Sign in'}</button>
+    <button type="button" class="link-btn" onClick=${() => go('forgot')}>Forgot password?</button>
+  </form></main>`;
+}
+
+// Password box with an eye button to show or hide what was typed.
+function PasswordInput({ value, onInput, ...rest }) {
+  const [shown, setShown] = useState(false);
+  return html`<span class="pw-box">
+    <input class="input" type=${shown ? 'text' : 'password'} value=${value} onInput=${onInput} ...${rest} />
+    <button type="button" class="pw-eye" aria-label=${shown ? 'Hide password' : 'Show password'} aria-pressed=${shown}
+      onClick=${() => setShown(!shown)}><${Icon} name=${shown ? 'eye-off' : 'eye'} /></button>
+  </span>`;
+}
+
+function ResetPassword({ token, brand, done }) {
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const mismatch = again && pw !== again;
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr(null);
-    try { await api('/admin/login', { method: 'POST', body: { email, password: pw } }); onDone(); } catch (x) { setErr(x.message); } finally { setBusy(false); }
+    try { await api('/admin/reset-password', { method: 'POST', body: { token, password: pw } }); done(); } catch (x) { setErr(x.message); } finally { setBusy(false); }
   };
-  return html`<main class="login"><form class="card stack" onSubmit=${submit}>
-    <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
-    <p class="muted" style="margin:0">Sign in to manage nurses, experts and bookings.</p>
-    <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
-    <label class="f">Password<input class="input" type="password" autocomplete="current-password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></label>
+  return html`<form class="card stack" onSubmit=${submit}>
+    ${brand}
+    <h1 style="font-size:18px;margin:0">Set a new password</h1>
+    <label class="f">New password <span class="hint">at least 10 characters</span><${PasswordInput} autocomplete="new-password" minlength="10" value=${pw} onInput=${(e) => setPw(e.target.value)} autofocus /></label>
+    <label class="f">Type it again<${PasswordInput} autocomplete="new-password" value=${again} onInput=${(e) => setAgain(e.target.value)} /></label>
+    ${mismatch && html`<div class="hint" role="alert">The two passwords are not the same.</div>`}
     ${err && html`<div class="alert bad" role="alert">${err}</div>`}
-    <button class="btn primary" style="width:100%" disabled=${busy || !pw || !email}>${busy ? 'Signing in…' : 'Sign in'}</button>
-  </form></main>`;
+    <button class="btn primary" style="width:100%" disabled=${busy || pw.length < 10 || pw !== again}>${busy ? 'Saving…' : 'Save new password'}</button>
+  </form>`;
 }
 
 // =================================================================================================
@@ -1577,6 +1632,11 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   const fileRef = useRef(null);
   // Expert services and the free call; a service switched off in Services shows only while she still has it.
   const svcs = services.filter((s) => s.kind !== 'nursing' && ((s.active !== false && !s.removed) || f.services.includes(s.id)));
+  // One-to-one sessions are booked at the times the expert sets in Cal.com; group classes (yoga, Garbha Samskar) run at
+  // the class times set in Services.
+  const isClass = (s) => !!s.group || s.classTimes === 'required';
+  const picked = svcs.filter((s) => f.services.includes(s.id));
+  const needsCal = !nurse && picked.some((s) => !isClass(s));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
   const toggle = (k, v) => setF((x) => ({ ...x, [k]: x[k].includes(v) ? x[k].filter((y) => y !== v) : [...x[k], v] }));
 
@@ -1586,6 +1646,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
 
   const save = async () => {
     if (!f.phone.trim() || !f.email.trim()) { setErr('Phone and email are required.'); return; }
+    if (needsCal && !liveCal) { setErr("Add the expert's Cal.com booking link: they set the days and times they take sessions there."); return; }
     setBusy(true); setErr(null);
     try {
       // Every nurse works day and night shifts, every day but Sunday, from the app's own calendar (no Cal.com).
@@ -1629,18 +1690,14 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     : html`<fieldset><legend>Services</legend><div class="checks">
         ${svcs.map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div></fieldset>
       <${SessionPrices} services=${svcs.filter((s) => f.services.includes(s.id))} catalog=${catalog} prices=${f.prices}
-        onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />
-      ${!liveCal && html`<fieldset><legend>Availability (demo calendar)</legend><div class="stack">
-        <div><div class="f" style="margin-bottom:6px">Working days</div><div class="checks">
-          ${DAYS.map((name, i) => html`<label class=${`check ${f.workDays.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.workDays.includes(i)} onChange=${() => toggle('workDays', i)} />${name}</label>`)}</div></div>
-        <label class="f">Slot start times <span class="hint">24-hour, comma separated, e.g. 09:00, 11:30, 16:00</span><input class="input" value=${f.slots} onInput=${set('slots')} /></label>
-      </div></fieldset>`}`}
+        onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />`}
 
-    ${!nurse && html`<fieldset><legend>Cal.com</legend>
-      <label class="f">Booking link <span class="hint">optional for now, e.g. https://cal.com/meera/consultation</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/…" /></label>
+    ${!nurse && html`<fieldset><legend>Session timing</legend>
+      <label class="f"><span>Cal.com booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session" /></label>
       <p class="hint" style="margin:6px 0 0">${liveCal
-        ? 'Families book from this Cal.com calendar: its free times, days off and leave are used, so the demo calendar and leave here are not needed.'
-        : 'Saved for later. Until Cal.com sync is switched on, the demo calendar above is used and booked dates are blocked automatically.'}</p>
+        ? 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
+        : 'The expert sets the days and times they take sessions in their own Cal.com account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>
+      ${picked.some(isClass) && html`<p class="hint" style="margin:6px 0 0">${picked.filter(isClass).map((s) => s.short).join(', ')}: group classes, held at the class times set in Services.</p>`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

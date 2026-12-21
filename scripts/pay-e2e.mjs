@@ -47,7 +47,7 @@ const calStub = createServer(async (req, res) => {
 });
 await new Promise((r) => calStub.listen(5197, r));
 const ENV = readFileSync('.env.local', 'utf8');
-const ADMIN = { email: process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD=(.*)$/m)?.[1] };
+const ADMIN = { email: process.env.ADMIN_EMAIL || ENV.match(/^ADMIN_EMAIL=(.*)$/m)?.[1], password: process.env.ADMIN_PASSWORD || ENV.match(/^ADMIN_PASSWORD="?(.*?)"?\s*$/m)?.[1] };
 // Razorpay takes a payment for an order (as Checkout would) and answers what Checkout gives the app.
 const payFor = (orderId, { amount, status = 'captured', method = 'upi' } = {}) => {
   const id = `pay_T${++n}`;
