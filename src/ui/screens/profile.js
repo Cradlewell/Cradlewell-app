@@ -214,11 +214,11 @@ function NotifSettings() {
   </div>`)}</div>`;
 }
 
-// Contact us: tap the number to call, or the email to write (the phone opens its dialler or mail app).
-function Contact() {
+// The care team's number and email: tap the number to call, or the email to write (the phone opens its dialler or mail
+// app). Used by Contact us and Help.
+function ContactRows() {
   const tel = SUPPORT.phone.replace(/[^\d+]/g, '');
-  return html`<div class="stack">
-    <div class="list">
+  return html`<div class="list">
       ${tel && html`<a class="list-row" href=${`tel:${tel}`}>
         <span class="ic"><${Icon} name="phone" size=${18} /></span>
         <span class="grow"><span class="strong">Call us</span><br /><span class="small muted">${SUPPORT.phone}</span></span>
@@ -227,7 +227,12 @@ function Contact() {
         <span class="ic"><${Icon} name="mail" size=${18} /></span>
         <span class="grow"><span class="strong">Email us</span><br /><span class="small muted">${SUPPORT.email}</span></span>
         <${Icon} name="chevron-right" size=${18} /></a>
-    </div>
+    </div>`;
+}
+
+function Contact() {
+  return html`<div class="stack">
+    <${ContactRows} />
     <p class="tiny muted center">${SUPPORT.hours}</p>
   </div>`;
 }
@@ -235,11 +240,11 @@ function Contact() {
 function Help() {
   const coordinator = getPerson('CW-E-001');
   return html`<div class="stack">
-    <div class="card stack">
+    <div class="card">
       <div class="row"><${Avatar} person=${coordinator} size=${48} /><div class="grow"><div class="strong">${coordinator.name}</div><div class="small muted">Your care coordinator</div></div></div>
-      <a class="btn primary block" href=${SUPPORT.url}><${Icon} name="mail" /> Contact Care Team</a>
-      <p class="tiny muted center">${SUPPORT.hours}</p>
     </div>
+    <${ContactRows} />
+    <p class="tiny muted center">${SUPPORT.hours}</p>
     <div class="card stack-sm small">
       <div class="strong">Common questions</div>
       <p><strong>How do I join an online session?</strong> Open Home and tap Join session. It becomes active 10 minutes before the start time.</p>
