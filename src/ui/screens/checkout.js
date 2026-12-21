@@ -176,7 +176,7 @@ export function Review() {
         <button class="btn primary block" onClick=${() => navigate('/book/nursing/nurses')}>Select nurse</button>
       </div>` : html`<div class="sticky-cta stack-sm">
         <button class="btn primary block" disabled=${busy || blocked} onClick=${() => submit('success')}>
-          ${busy ? html`<span class="spin"></span> Processing…` : price.total > 0 ? `Pay ${rupees(price.total)}${real ? '' : ' (simulated)'}` : 'Confirm free consultation'}
+          ${busy ? html`<span class="spin"></span> Processing…` : price.total > 0 ? `Pay ${rupees(price.total)}` : 'Confirm free consultation'}
         </button>
       </div>`}
     </div>

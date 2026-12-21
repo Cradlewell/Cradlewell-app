@@ -226,7 +226,7 @@ export function StoreProvider({ children }) {
       const dropHold = (db) => (isNursing && s.draft.reservationId ? releaseReservation(db, s.draft.reservationId) : db);
       if (outcome !== 'success') {
         commit({ ...s, db: dropHold(s.db), draft: { ...s.draft, reservationId: null } });
-        return { error: isNursing ? 'Payment failed (simulated). The nurse hold has been released.' : 'Payment failed (simulated). You have not been charged.' };
+        return { error: isNursing ? 'Payment failed. The nurse hold has been released.' : 'Payment failed. You have not been charged.' };
       }
       if (online()) {
         // Kept with the draft, so tapping Pay again after a lost answer is recognised by the server (no second booking).

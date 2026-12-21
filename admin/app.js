@@ -219,8 +219,7 @@ function Login({ onDone }) {
       <h1 style="font-size:18px;margin:0">Forgot password?</h1>
       ${mode === 'sent'
         ? html`<div class="alert ok" role="status">If ${email} is the admin email, a reset link is on its way. It works for 30 minutes. Check your spam folder too.</div>`
-        : html`<p class="muted" style="margin:0">Enter the admin email. We'll send you a link to set a new password.</p>
-          <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
+        : html`<label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
           ${error}
           <button class="btn primary" style="width:100%" disabled=${busy || !email}>${busy ? 'Sending…' : 'Send reset link'}</button>`}
       ${back}
@@ -228,7 +227,6 @@ function Login({ onDone }) {
   }
   return html`<main class="login"><form class="card stack" onSubmit=${run(async () => { await api('/admin/login', { method: 'POST', body: { email, password: pw } }); onDone(); })}>
     ${brand}
-    <p class="muted" style="margin:0">Sign in to manage nurses, experts and bookings.</p>
     ${note && html`<div class="alert ok" role="status">${note}</div>`}
     <label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
     <label class="f">Password<${PasswordInput} autocomplete="current-password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></label>

@@ -64,7 +64,7 @@ for (const [id, cid, nurseId, from, to, shiftType, start, end, packageId, amount
 await p.goto(`${BASE}/admin`);
 await sleep(600);
 await step('login', async () => {
-  check('01 Login screen', (await t()).includes('Sign in to manage nurses, experts and bookings.'));
+  check('01 Login screen', (await t()).includes('Forgot password?'));
   await type('input[type=email]', EMAIL); await type('input[type=password]', 'wrong');
   await p.click('Sign in'); await sleep(900);
   check('    Wrong password refused', (await t()).includes('Wrong email or password.'));
