@@ -195,29 +195,37 @@ function App() {
   ${msg && html`<div class="toast" role="status">${msg}</div>`}`;
 }
 
-// Sign in; "Forgot password?" emails a reset link (#/reset/<token>, which opens ResetPassword).
+// Sign in. "Forgot password?" (#/forgot) emails a reset link (#/reset/<token>, which opens ResetPassword). Both have
+// their own address, so the browser's Back button returns to the sign-in screen.
 function Login({ onDone }) {
-  const resetToken = location.hash.match(/^#\/reset\/([\w-]+)$/)?.[1];
-  const [mode, setMode] = useState(resetToken ? 'reset' : 'in'); // 'in' | 'forgot' | 'sent' | 'reset'
+  const path = useHash();
+  const resetToken = path.match(/^\/reset\/([\w-]+)$/)?.[1];
+  const mode = resetToken ? 'reset' : path === '/forgot' ? 'forgot' : 'in';
+  const [sent, setSent] = useState(false);
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
   const [note, setNote] = useState(null);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
-  const go = (m) => { setMode(m); setErr(null); setNote(null); };
+  const opened = useRef(false); // "Forgot password?" was clicked here, so "Back to sign in" is the browser's Back
+  useEffect(() => { setErr(null); setSent(false); }, [mode]);
+  // Replace the address without a new Back step (the used reset link must not come back).
+  const replace = (p) => { history.replaceState(null, '', `${location.pathname}#${p}`); dispatchEvent(new HashChangeEvent('hashchange')); };
+  const toForgot = () => { setNote(null); opened.current = true; location.hash = '/forgot'; };
+  const toSignIn = () => { if (opened.current) { opened.current = false; history.back(); } else replace('/'); };
   const run = (fn) => async (e) => { e.preventDefault(); setBusy(true); setErr(null); try { await fn(); } catch (x) { setErr(x.message); } finally { setBusy(false); } };
   const brand = html`<div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>`;
   const error = err && html`<div class="alert bad" role="alert">${err}</div>`;
-  const back = html`<button type="button" class="link-btn" onClick=${() => go('in')}>Back to sign in</button>`;
+  const back = html`<button type="button" class="link-btn" onClick=${toSignIn}>Back to sign in</button>`;
   if (mode === 'reset') {
     return html`<main class="login"><${ResetPassword} token=${resetToken} brand=${brand}
-      done=${() => { history.replaceState(null, '', location.pathname); go('in'); setNote('Password changed. Sign in with your new password.'); }} /></main>`;
+      done=${() => { replace('/'); setNote('Password changed. Sign in with your new password.'); }} /></main>`;
   }
-  if (mode === 'forgot' || mode === 'sent') {
-    return html`<main class="login"><form class="card stack" onSubmit=${run(async () => { await api('/admin/forgot', { method: 'POST', body: { email } }); go('sent'); })}>
+  if (mode === 'forgot') {
+    return html`<main class="login"><form class="card stack" onSubmit=${run(async () => { await api('/admin/forgot', { method: 'POST', body: { email } }); setSent(true); })}>
       ${brand}
       <h1 style="font-size:18px;margin:0">Forgot password?</h1>
-      ${mode === 'sent'
+      ${sent
         ? html`<div class="alert ok" role="status">If ${email} is the admin email, a reset link is on its way. It works for 30 minutes. Check your spam folder too.</div>`
         : html`<label class="f">Email<input class="input" type="email" autocomplete="username" value=${email} onInput=${(e) => setEmail(e.target.value)} autofocus /></label>
           ${error}
@@ -232,7 +240,7 @@ function Login({ onDone }) {
     <label class="f">Password<${PasswordInput} autocomplete="current-password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></label>
     ${error}
     <button class="btn primary" style="width:100%" disabled=${busy || !pw || !email}>${busy ? 'Signing in…' : 'Sign in'}</button>
-    <button type="button" class="link-btn" onClick=${() => go('forgot')}>Forgot password?</button>
+    <button type="button" class="link-btn" onClick=${toForgot}>Forgot password?</button>
   </form></main>`;
 }
 
