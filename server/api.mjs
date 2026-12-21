@@ -2562,17 +2562,14 @@ route('POST', '/api/admin/pros/:id/leave', async ({ params, body }) => {
   return { cover: (await coverItems(L)).filter((c) => c.nurseId === params.id) };
 });
 
-// Profile creation requests from the nurse app. Ones that now match a nurse here (the care team made her profile) drop out.
-// Requests waiting for the care team, for the red count on Nurse requests: new profiles (here), and leave and profile
-// edits the nurse server keeps in the same database (0 when its tables are not there yet).
+// Requests waiting for the care team, for the red count on Nurse requests: new profiles, leave and profile edits, all
+// kept by the nurse server in this same database (0 when its tables are not there yet).
 route('GET', '/api/admin/nurse-requests/count', async () => {
-  const [rows] = await db().query('SELECT mobile, email FROM nurse_requests');
-  const [nurses] = await db().query("SELECT email, phone FROM professionals WHERE kind = 'nurse' AND active = 1");
-  const have = new Set(nurses.map((x) => `${lowEmail(x.email)}|${mobile10(x.phone)}`));
   const pending = (table) => db().query(`SELECT COUNT(*) AS n FROM ${table} WHERE status = 'pending'`).then(([[r]]) => Number(r.n), () => 0);
-  const [leave, edit] = await Promise.all([pending('nurse_leave_requests'), pending('nurse_profile_changes')]);
-  return { create: rows.filter((r) => !have.has(`${r.email}|${r.mobile}`)).length, leave, edit };
+  const [create, leave, edit] = await Promise.all([pending('nurse_accounts'), pending('nurse_leave_requests'), pending('nurse_profile_changes')]);
+  return { create, leave, edit };
 });
+// Profile creation requests from the old nurse sign-in server (no longer sent: new profiles are on the nurse server).
 route('GET', '/api/admin/nurse-requests', async () => {
   const [rows] = await db().query('SELECT id, mobile, email, name, documents, first_seen, last_seen FROM nurse_requests ORDER BY last_seen DESC');
   const [nurses] = await db().query("SELECT email, phone FROM professionals WHERE kind = 'nurse' AND active = 1");

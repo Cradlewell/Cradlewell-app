@@ -1872,7 +1872,8 @@ function NurseApp({ tab, follow = true }) {
   return html`<iframe class="nurse-frame" title="Nurse app dashboard" src=${src}></iframe>`;
 }
 
-// Nurse requests: new profiles asked for from the nurse app (here), and profile edits and leave (the nurse server's pages).
+// Nurse requests: new profiles made in the nurse app, profile edits and leave: the nurse server's pages (its 'new',
+// 'edits' and 'leave'), shown here.
 const REQ_TABS = [['create', 'Profile creation'], ['edits', 'Profile edits'], ['leave', 'Leave requests']];
 // The nurse server's attendance page, shown here as a main page.
 const Attendance = () => html`<${NurseApp} tab="attendance" follow=${false} />`;
@@ -1886,43 +1887,7 @@ function NurseRequests() {
     <div class="toolbar"><div class="seg" role="tablist">
       ${REQ_TABS.map(([t, label]) => html`<button role="tab" class=${tab === t ? 'on' : ''} aria-selected=${tab === t} onClick=${() => setTab(t)}>${label}${waiting[t] > 0 && html`<span class="count" aria-label=${`${waiting[t]} waiting`}>${waiting[t]}</span>`}</button>`)}
     </div></div>
-    ${tab === 'create' ? html`<${ProfileRequests} />` : html`<${NurseApp} tab=${tab} follow=${false} />`}`;
-}
-
-// Nurses who signed in on the nurse app with a mobile number and email that no nurse here has.
-function ProfileRequests() {
-  const state = useData('/admin/nurse-requests');
-  const pros = useData('/admin/pros');
-  const [edit, setEdit] = useState(null);
-  const [q, setQ] = useState('');
-  const [when, setWhen] = useState('');
-  const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
-  const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
-  const since = when === '' ? '' : day(Date.now() - Number(when) * 864e5);
-  const rows = d.filter((r) => String(r.lastSeen).slice(0, 10) >= since && matches([r.name, r.mobile, r.email], q));
-  const dismiss = async (r) => (await ask(`Dismiss ${r.name || 'this request'}? It comes back if ${r.name || 'she'} signs in on the nurse app again.`, 'Dismiss'))
-    && act(() => api(`/admin/nurse-requests/${r.id}`, { method: 'DELETE' }), 'Request dismissed.');
-  return html`
-    <div class="card">
-    <div class="card-tools">
-      <label class="search"><${Icon} name="search" size=${16} /><span class="sr">Search</span><input placeholder="Search name, mobile, email" value=${q} onInput=${(e) => setQ(e.target.value)} /></label>
-      <select class="input" style="width:auto;margin-left:auto" aria-label="Asked on" value=${when} onChange=${(e) => setWhen(e.target.value)}><option value="">All time</option><option value="0">Today</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
-    </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Name</th><th>Mobile</th><th>Email</th><th>Documents</th><th></th></tr></thead>
-      <tbody>${rows.map((r) => html`<tr>
-        <td class="strong">${r.name || html`<span class="muted">No name</span>`}</td>
-        <td>${r.mobile}</td><td>${r.email}</td>
-        <td class="small">${r.documents?.length ? r.documents.map((x) => html`<div><a class="link" href=${x.url} target="_blank" rel="noopener noreferrer">${x.name}</a></div>`) : html`<span class="muted">None</span>`}</td>
-        <td style="text-align:right;white-space:nowrap">
-          <button class="btn sm primary" onClick=${() => setEdit({ role: 'nurse', name: r.name, phone: r.mobile, email: r.email })}><${Icon} name="user-check" size=${15} />Approve</button>
-          <button class="btn sm danger" style="margin-left:6px" onClick=${() => dismiss(r)}>Dismiss</button>
-        </td>
-      </tr>`)}
-      ${d.length > 0 && rows.length === 0 && html`<tr><td colspan="5" class="empty">No requests match your search.</td></tr>`}
-      ${d.length === 0 && html`<tr><td colspan="5" class="empty">No new profile requests. A nurse shows up here when she signs in on the nurse app before you have made her profile.</td></tr>`}</tbody></table></div></div>
-    ${edit && html`<${ProForm} pro=${edit} leaves=${pros.data?.leaves ?? []} services=${pros.data?.services ?? []} catalog=${pros.data?.consultation ?? {}} onClose=${() => setEdit(null)} />`}`;
+    <${NurseApp} tab=${tab === 'create' ? 'new' : tab} follow=${false} />`;
 }
 
 function MissedPins() {
