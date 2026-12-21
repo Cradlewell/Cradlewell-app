@@ -498,10 +498,14 @@ export function proToRow(p, i = 0) {
   };
 }
 
+// Only a photo that was uploaded (in the admin dashboard, or sent from the nurse app): files in assets/uploads. The
+// built-in sample photos (assets/profiles) are never shown as someone's face; without an upload the app shows initials.
+const uploadedPhoto = (p) => (/^assets\/uploads\/[\w.-]+\.(jpe?g|png|webp)$/i.test(p ?? '') ? p : '');
+
 export function rowToPro(r, leaves = []) {
   const base = {
     id: r.id, name: r.name, role: r.role, designation: r.designation, qualification: r.qualification, experience: r.experience,
-    photo: r.photo || '', phone: r.phone || '', email: r.email || '', languages: r.languages, about: r.about || '',
+    photo: uploadedPhoto(r.photo), phone: r.phone || '', email: r.email || '', languages: r.languages, about: r.about || '',
     education: r.education, certifications: r.certifications, specialisations: r.specialisations,
     verified: !!r.verified, active: !!r.active, calUrl: r.cal_url || '', sortOrder: r.sort_order, sample: !!r.sample,
   };

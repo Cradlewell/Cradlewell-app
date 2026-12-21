@@ -22,32 +22,16 @@ export function OfferPrice({ target, price, from, stack, per = 1, shift, scope }
 
 const initials = (name) => name.replace(/\./g, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
-// Circular professional photo with initials fallback. Same file per person on every screen.
-// Demo photos for nurses and experts who have no photo yet (or whose photo cannot be loaded).
-// A photo uploaded in the admin dashboard always wins. Paths are written out in full so the phone build packs them.
-const DEMO_PHOTOS = {
-  nurse: ['assets/profiles/nurse-001.jpg', 'assets/profiles/nurse-002.jpg', 'assets/profiles/nurse-003.jpg', 'assets/profiles/nurse-004.jpg',
-    'assets/profiles/nurse-005.jpg', 'assets/profiles/nurse-006.jpg', 'assets/profiles/nurse-007.jpg'],
-  expert: ['assets/profiles/expert-001.jpg', 'assets/profiles/expert-002.jpg', 'assets/profiles/expert-003.jpg', 'assets/profiles/expert-004.jpg',
-    'assets/profiles/expert-006.jpg', 'assets/profiles/expert-007.jpg'],
-};
-// Same demo photo for the same person every time (picked from their id). Customers and removed people get initials.
-function demoPhoto(person) {
-  if (!person?.id || person.removed || !['nurse', 'consultant', 'coordinator'].includes(person.role)) return null;
-  const pool = person.role === 'nurse' ? DEMO_PHOTOS.nurse : DEMO_PHOTOS.expert;
-  // A sample person whose own photo is one of these never gets someone else's face: initials instead.
-  if ([...DEMO_PHOTOS.nurse, ...DEMO_PHOTOS.expert].some((x) => person.photo?.endsWith(x))) return null;
-  const n = [...person.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
-  return pool[n % pool.length];
-}
-
+// Circular photo: the person's own photo (uploaded in the admin dashboard), else their initials. Never someone else's
+// face: a new nurse or expert without a photo shows initials until one is uploaded.
 export function Avatar({ person, size = 48, onClick, name }) {
-  const [failed, setFailed] = useState(0); // 0: own photo, 1: own photo failed (use demo), 2: demo failed too (initials)
+  const photo = person?.photo || null;
+  const [failed, setFailed] = useState(null); // the photo that could not be loaded; a new photo is tried again
   const label = person?.name ?? name ?? '';
   const style = `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.36)}px`;
-  const src = [person?.photo && !failed ? person.photo : null, failed < 2 ? demoPhoto(person) : null].find(Boolean);
+  const src = photo && photo !== failed ? photo : null;
   const inner = src
-    ? html`<img src=${src} alt="" loading="lazy" onError=${() => setFailed(src === person?.photo ? 1 : 2)} />`
+    ? html`<img src=${src} alt="" loading="lazy" onError=${() => setFailed(src)} />`
     : html`<span aria-hidden="true">${initials(label)}</span>`;
   if (onClick) return html`<button class="avatar" style=${style} onClick=${onClick} aria-label=${`View ${label}'s profile`}>${inner}</button>`;
   return html`<div class="avatar" style=${style} role="img" aria-label=${label}>${inner}</div>`;

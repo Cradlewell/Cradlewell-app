@@ -26,9 +26,9 @@ function Icon({ name, size = 18 }) {
 }
 
 function Avatar({ person, size = 36 }) {
-  const [broken, setBroken] = useState(false);
+  const [broken, setBroken] = useState(null); // the photo that could not be loaded; a new photo is tried again
   const style = `width:${size}px;height:${size}px;font-size:${Math.round(size / 2.8)}px`;
-  if (person?.photo && !broken) return html`<img class="avatar" src=${`/${person.photo}`} alt="" style=${style} onError=${() => setBroken(true)} />`;
+  if (person?.photo && person.photo !== broken) return html`<img class="avatar" src=${`/${person.photo}`} alt="" style=${style} onError=${() => setBroken(person.photo)} />`;
   return html`<span class="avatar" style=${style} aria-hidden="true">${initials(person?.name)}</span>`;
 }
 
