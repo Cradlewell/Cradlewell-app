@@ -49,7 +49,8 @@ function loadSession() {
 }
 // Local data for an account before the server's copy arrives (nothing of another customer is kept).
 const accountDb = (session) => ({
-  ...buildSeed('new'), persona: 'account', addresses: [], family: [], notifications: [],
+  ...buildSeed('new'), persona: 'account', addresses: [], family: [], notifications: [], careTeam: [],
+  nurseShifts: [], nurseLeaves: [], externalExpertSlots: [], // the server's own arrive with the account's data, never sample ones
   customer: { id: session.customerId, name: session.name, mobile: '', email: '', location: '', careStage: null },
 });
 

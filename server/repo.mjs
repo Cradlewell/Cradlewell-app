@@ -1,5 +1,5 @@
 // Reads and writes the app's data shape (the same "db" object the phone app uses) from MySQL.
-import { db, rowToPro, insertBooking, insertSession, insertPayment, bumpVersion } from './db.mjs';
+import { db, rowToPro, sampleOnly, insertBooking, insertSession, insertPayment, bumpVersion } from './db.mjs';
 import { setCatalog, setCustomServices, setPackageEdits } from '../src/lib/catalog.js';
 import { setOffers } from '../src/lib/offers.js';
 
@@ -47,7 +47,7 @@ export async function loadPros() {
   await loadOffers();
   const [rows] = await db().query('SELECT * FROM professionals ORDER BY sort_order, id');
   const [leaves] = await db().query('SELECT * FROM leaves');
-  const list = rows.map((r) => rowToPro(r, leaves));
+  const list = rows.filter((r) => !sampleOnly(r)).map((r) => rowToPro(r, leaves)); // never the built-in sample team (db.mjs)
   setCatalog(list); // the shared booking rules on the server see the same team
   return list;
 }

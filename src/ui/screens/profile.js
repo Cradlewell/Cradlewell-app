@@ -1,7 +1,7 @@
 import { html, useState, Icon, navigate, rupees, canGoBack } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
-import { getPerson, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
+import { getPerson, professionals, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange } from '../../lib/dates.js';
 import { SUPPORT, RESCHEDULE_CUTOFF_MIN, MAX_RESCHEDULES } from '../../config.js';
@@ -237,12 +237,16 @@ function Contact() {
   </div>`;
 }
 
+// The family's care coordinator: one in their care team, else the team's coordinator. Only someone in the current team
+// (from the server when live): no card while there is none.
 function Help() {
-  const coordinator = getPerson('CW-E-001');
+  const { db } = useStore();
+  const coordinators = professionals.filter((p) => p.role === 'coordinator' && p.active !== false);
+  const coordinator = coordinators.find((p) => db.careTeam?.includes(p.id)) ?? coordinators[0];
   return html`<div class="stack">
-    <div class="card">
+    ${coordinator && html`<div class="card">
       <div class="row"><${Avatar} person=${coordinator} size=${48} /><div class="grow"><div class="strong">${coordinator.name}</div><div class="small muted">Your care coordinator</div></div></div>
-    </div>
+    </div>`}
     <${ContactRows} />
     <p class="tiny muted center">${SUPPORT.hours}</p>
     <div class="card stack-sm small">

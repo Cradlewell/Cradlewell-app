@@ -2029,21 +2029,54 @@ function cleanPro(b, existing) {
   }
   return p;
 }
-// An expert's own prices for the options of the services she offers, in whole rupees. Only prices that differ
-// from the standard one are kept, so a later change to a standard price still reaches her other options.
-// Free options (the free first call) stay free.
+// An expert's own prices for the options of the services she offers, in whole rupees: the care team enters every one
+// when adding or editing her, and families pay those (never the standard catalogue price). Free options (the free
+// first call) stay free.
 function cleanPrices(given, offered) {
   const out = {};
   for (const id of offered) {
     for (const o of packageData.consultation[id] ?? []) {
+      if (!(o.price > 0)) continue;
       const v = given?.[o.id];
-      if (!(o.price > 0) || v === undefined || v === null || v === '') continue;
       const n = Number(v);
-      if (!Number.isInteger(n) || n < 1 || n > 200000) throw fail(400, `Enter the price of ${services.find((s) => s.id === id)?.name} · ${o.label} in whole rupees (at least ₹1).`);
-      if (n !== o.price) out[o.id] = n;
+      const what = `${services.find((s) => s.id === id)?.name} · ${o.label}`;
+      if (v === undefined || v === null || v === '') throw fail(400, `Enter the price for ${what}.`);
+      if (!Number.isInteger(n) || n < 1 || n > 200000) throw fail(400, `Enter the price for ${what} in whole rupees (at least ₹1).`);
+      out[o.id] = n;
     }
   }
   return out;
+}
+// Group classes an expert teaches: the class days and times entered with her ({ serviceId: { days, start, start2,
+// minutes } }). Each class type has one timetable, the same for every teacher of it (families join that class).
+// Checked before anything is saved; saved with saveClassTimes once she is.
+const isClassService = (id) => !!groupClass(id) || CLASS_SERVICES.includes(id);
+function cleanClasses(given, offered) {
+  const out = {};
+  for (const id of offered.filter(isClassService)) {
+    if (!given?.[id]) continue; // left as it is
+    try { out[id] = cleanGroup(given[id]); } catch (e) { throw fail(400, `${getService(id)?.name}: ${e.message}`); }
+  }
+  return out;
+}
+async function saveClassTimes(classes) {
+  const ids = Object.keys(classes);
+  if (!ids.length) return;
+  const custom = await loadServices();
+  for (const id of ids) {
+    const g = classes[id];
+    if (isBuiltIn(id)) {
+      const s = getService(id);
+      await db().query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, group_class) VALUES (?, ?, ?, ?, '[]', '[]', ?)
+        ON DUPLICATE KEY UPDATE group_class = VALUES(group_class)`, [id, s.name, s.short, s.about ?? '', JSON.stringify(g)]);
+    } else {
+      const c = custom.find((x) => x.id === id);
+      if (!c) continue;
+      const minutes = toMin(g.end) - toMin(g.start); // every option of a group class is one class long
+      await db().query('UPDATE custom_services SET group_class = ?, options = ? WHERE id = ?', [JSON.stringify(g), JSON.stringify(c.options.map((o) => ({ ...o, duration: minutes }))), id]);
+    }
+  }
+  await bumpVersion();
 }
 // A nurse is recognised in the app by her email and mobile number, so no two nurses may share either:
 // the second one could never sign in as herself.
@@ -2060,6 +2093,7 @@ function contactFree(p, pros) {
 
 route('POST', '/api/admin/pros', async ({ body }) => {
   const p = cleanPro(body);
+  const classes = p.role === 'nurse' ? {} : cleanClasses(body.classes, p.services);
   contactFree(p, await loadPros());
   const prefix = p.role === 'nurse' ? 'CW-N-' : 'CW-E-';
   // In one transaction with the rows locked, so two people adding at the same moment get different IDs.
@@ -2076,6 +2110,7 @@ route('POST', '/api/admin/pros', async ({ body }) => {
     await insertPro(conn, p);
     await bumpVersion(conn);
   });
+  await saveClassTimes(classes);
   await loadPros();
   return { id: p.id };
 });
@@ -2086,6 +2121,7 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   if (!existing) throw fail(404, 'Not found.');
   if (body.key !== proKey(existing)) throw fail(409, `${existing.name}'s profile was changed by someone else since you opened it. Close it, open it again and redo your change.`);
   const p = cleanPro(body, existing);
+  const classes = p.role === 'nurse' ? {} : cleanClasses(body.classes, p.services);
   contactFree(p, pros);
   await stillCovered(p);
   const row = proToRow(p);
@@ -2096,6 +2132,7 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   if ((existing.active !== false && p.active === false) || contactChanged) await db().query('DELETE FROM nurse_devices WHERE nurse_id = ?', [params.id]);
   await bumpVersion();
   if (existing.photo !== p.photo) await removeUpload(existing.photo); // the old photo is no longer used
+  await saveClassTimes(classes);
   await loadPros();
   return { id: params.id };
 });

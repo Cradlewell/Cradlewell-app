@@ -1602,21 +1602,37 @@ function BannerPreview({ image, ratio, alt, onLoad }) {
 
 // An expert's own price for each paid option of the services she offers. Filled in with her price (the standard
 // one until changed). The server keeps only prices that differ from the standard. Package prices do not change.
+// The expert's own price for every paid option of the services she offers. The boxes start empty: families pay what is
+// entered here, never a standard price.
 function SessionPrices({ services, catalog, prices, onChange }) {
   const offered = services.filter((s) => (catalog[s.id] ?? []).some((o) => o.price > 0));
   if (!offered.length) return null;
-  return html`<fieldset><legend>Session prices</legend>
+  return html`<fieldset><legend>Prices <span class="req">*</span></legend>
+    <p class="hint" style="margin:0 0 6px">Families pay exactly these prices for this expert. For a pack, enter the price of the whole pack.</p>
     ${offered.map((s) => html`<div class="price-svc"><div class="strong small">${s.name}</div>
       ${catalog[s.id].filter((o) => o.price > 0).map((o) => {
-        const v = prices[o.id] ?? o.price;
-        const changed = String(v) !== String(o.price);
+        const v = prices[o.id] ?? '';
         return html`<div class="price-row">
-          <span class="small">${o.label}<span class="hint"> · ${o.sessions > 1 ? `${o.sessions} sessions × ` : ''}${o.duration} min</span></span>
-          <label class="price-in"><span class="sr">${s.name} ${o.label} price</span>₹<input class="input" type="number" min="1" step="1" inputmode="numeric" value=${v} onInput=${(e) => onChange(o.id, e.target.value)} /></label>
-          <span class="hint price-std">${changed ? html`Standard ${rupees(o.price)} · <button class="link" onClick=${() => onChange(o.id, o.price)}>Reset</button>` : o.sessions > 1 ? `${rupees(Math.round(v / o.sessions))}/session` : 'Standard'}</span>
+          <span class="small">${o.label}<span class="hint"> · ${o.sessions > 1 ? `${o.sessions} sessions` : '1 session'}</span></span>
+          <label class="price-in"><span class="sr">${s.name} ${o.label} price</span>₹<input class="input" type="number" min="1" step="1" inputmode="numeric" required placeholder="Price" value=${v} onInput=${(e) => onChange(o.id, e.target.value)} /></label>
+          <span class="hint price-std">${o.sessions > 1 && Number(v) > 0 ? `${rupees(Math.round(v / o.sessions))}/session` : ''}</span>
         </div>`;
       })}</div>`)}
   </fieldset>`;
+}
+
+// A group class's days and times, as entered with the expert who teaches it. One timetable per class type.
+const classForm = (g) => ({ days: g?.days ?? [1], start: g?.start ?? '11:00', start2: g?.times?.[1]?.start ?? '', minutes: g ? toMin(g.end) - toMin(g.start) : 45 });
+function ClassTimes({ svc, value, onChange }) {
+  // onChange gets a change to make to the latest value (two quick edits never undo each other).
+  const set = (k, v) => onChange((c) => ({ ...c, [k]: v }));
+  const toggleDay = (d) => onChange((c) => ({ ...c, days: c.days.includes(d) ? c.days.filter((y) => y !== d) : [...c.days, d].sort() }));
+  return html`<div class="price-svc"><div class="strong small">${svc.name}</div>
+    <div class="checks" style="margin:6px 0">${DAYS.map((name, i) => html`<label class=${`check ${value.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${value.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>
+    <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${value.start} onInput=${(e) => set('start', e.target.value)} /></label>
+      <label class="f">Second batch start (optional)<input class="input" type="time" value=${value.start2} onInput=${(e) => set('start2', e.target.value)} /></label>
+      <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${value.minutes} onInput=${(e) => set('minutes', e.target.value)} /></label></div>
+  </div>`;
 }
 
 function ProForm({ pro, leaves, services, catalog, onClose }) {
@@ -1629,7 +1645,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     education: (pro.education ?? []).join(', '), certifications: (pro.certifications ?? []).join(', '), about: pro.about ?? '',
     verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '',
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
-    services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
+    services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
   // An expert with a Cal.com link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
   const liveCal = !nurse && /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim());
@@ -1641,7 +1657,20 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   // One-to-one sessions are booked at the times the expert sets in Cal.com; group classes (yoga, Garbha Samskar) run at
   // the class times set in Services.
   const isClass = (s) => !!s.group || s.classTimes === 'required';
+  // First question for an expert: one-to-one sessions or group classes. A new expert starts with neither chosen.
+  const paid = svcs.filter((s) => s.id !== 'free-consult');
+  const [kind, setKind] = useState(() => {
+    const mine = paid.filter((s) => (pro.services ?? []).includes(s.id));
+    return !mine.length ? '' : mine.every(isClass) ? 'group' : 'individual';
+  });
+  // A care coordinator takes the free care call (one-to-one): no session type to choose.
+  useEffect(() => { if (f.role === 'coordinator' && kind !== 'individual') chooseKind('individual'); }, [f.role]);
+  // The free care call is one-to-one, never a group class.
+  const fits = (k, s) => (k === 'group' ? s.id !== 'free-consult' && isClass(s) : !isClass(s));
+  const ofKind = (s) => fits(kind, s);
+  const chooseKind = (k) => { setKind(k); setErr(null); setF((x) => ({ ...x, services: x.services.filter((id) => { const s = svcs.find((y) => y.id === id); return s && fits(k, s); }) })); };
   const picked = svcs.filter((s) => f.services.includes(s.id));
+  const classOf = (s) => f.classes[s.id] ?? classForm(s.group);
   const needsCal = !nurse && picked.some((s) => !isClass(s));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
   const toggle = (k, v) => setF((x) => ({ ...x, [k]: x[k].includes(v) ? x[k].filter((y) => y !== v) : [...x[k], v] }));
@@ -1652,11 +1681,17 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
 
   const save = async () => {
     if (!f.phone.trim() || !f.email.trim()) { setErr('Phone and email are required.'); return; }
+    if (!nurse && f.role !== 'coordinator' && !kind) { setErr('Choose the session type: individual or group.'); return; }
+    if (!nurse && !picked.length) { setErr(kind === 'group' ? 'Choose the group class this expert teaches.' : 'Choose at least one service.'); return; }
+    const noPrice = !nurse && picked.flatMap((s) => (catalog[s.id] ?? []).filter((o) => o.price > 0 && !(Number(f.prices[o.id]) > 0)).map((o) => `${s.short} · ${o.label}`));
+    if (noPrice?.length) { setErr(`Enter the price for ${noPrice[0]}.`); return; }
     if (needsCal && !liveCal) { setErr("Add the expert's Cal.com booking link: they set the days and times they take sessions there."); return; }
     setBusy(true); setErr(null);
     try {
       // Every nurse works day and night shifts, every day but Sunday, from the app's own calendar (no Cal.com).
-      const body = { ...f, experience: Number(f.experience) || 0, key: pro.key, ...(nurse && { shiftTypes: ['day', 'night'], weeklyOff: [0], calUrl: '' }) }; // key: the profile as it was opened (see server)
+      // Class days and times of every group class she teaches (saved to that class's timetable).
+      const classes = Object.fromEntries(picked.filter(isClass).map((s) => { const c = classOf(s); return [s.id, { ...c, minutes: Number(c.minutes) }]; }));
+      const body = { ...f, classes, experience: Number(f.experience) || 0, key: pro.key, ...(nurse && { shiftTypes: ['day', 'night'], weeklyOff: [0], calUrl: '' }) }; // key: the profile as it was opened (see server)
       if (isNew) await api('/admin/pros', { method: 'POST', body }); else await api(`/admin/pros/${pro.id}`, { method: 'PUT', body });
       toast(isNew ? `${f.name} added. They now appear in the app.` : 'Saved. The app updates within a few seconds.');
       refreshAll(); onClose();
@@ -1693,17 +1728,27 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     ${nurse ? html`<fieldset><legend>Nursing</legend>
       <p class="hint" style="margin:0">Works day and night shifts, Monday to Saturday (Sunday off).</p>
     </fieldset>`
-    : html`<fieldset><legend>Services</legend><div class="checks">
-        ${svcs.map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div></fieldset>
-      <${SessionPrices} services=${svcs.filter((s) => f.services.includes(s.id))} catalog=${catalog} prices=${f.prices}
-        onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />`}
+    : html`${f.role !== 'coordinator' && html`<fieldset><legend>Session type <span class="req">*</span></legend>
+        <div class="seg" role="radiogroup" aria-label="Session type">${[['individual', 'Individual (one-to-one)'], ['group', 'Group class']].map(([k, l]) => html`
+          <button type="button" role="radio" aria-checked=${kind === k} class=${kind === k ? 'on' : ''} onClick=${() => chooseKind(k)}>${l}</button>`)}</div>
+        ${!kind && html`<p class="hint" style="margin:6px 0 0">Does this expert take one-to-one sessions or teach a group class?</p>`}
+      </fieldset>`}
+      ${kind && html`<fieldset><legend>${kind === 'group' ? 'Which group class?' : 'Services'} <span class="req">*</span></legend><div class="checks">
+        ${svcs.filter(ofKind).map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div>
+        ${kind === 'group' && !svcs.some((s) => s.id !== 'free-consult' && isClass(s)) && html`<p class="hint" style="margin:6px 0 0">No group classes yet. Add one in Services & packages (tick "group class").</p>`}
+      </fieldset>`}
+      <${SessionPrices} services=${picked} catalog=${catalog} prices=${f.prices}
+        onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />
+      ${picked.some(isClass) && html`<fieldset><legend>Class days and timings <span class="req">*</span></legend>
+        <p class="hint" style="margin:0 0 6px">Families join the class at these times. Every teacher of a class shares one timetable.</p>
+        ${picked.filter(isClass).map((s) => html`<${ClassTimes} svc=${s} value=${classOf(s)} onChange=${(change) => setF((x) => ({ ...x, classes: { ...x.classes, [s.id]: change(x.classes[s.id] ?? classForm(s.group)) } }))} />`)}
+      </fieldset>`}`}
 
     ${!nurse && html`<fieldset><legend>Session timing</legend>
       <label class="f"><span>Cal.com booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session" /></label>
       <p class="hint" style="margin:6px 0 0">${liveCal
         ? 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
         : 'The expert sets the days and times they take sessions in their own Cal.com account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>
-      ${picked.some(isClass) && html`<p class="hint" style="margin:6px 0 0">${picked.filter(isClass).map((s) => s.short).join(', ')}: group classes, held at the class times set in Services.</p>`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

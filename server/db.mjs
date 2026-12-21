@@ -9,6 +9,7 @@ import mysql from 'mysql2/promise';
 import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
 import { buildSeed } from '../src/lib/seed.js';
+import packageData from '../src/data/packages.js';
 import { DEMO_MEET_URL } from '../src/config.js';
 
 // --- settings ---------------------------------------------------------------------------
@@ -65,7 +66,7 @@ const SCHEMA = [
     cal_url VARCHAR(255) NULL COMMENT 'Cal.com booking link (later: real availability sync)',
     mode VARCHAR(60) NULL, services JSON NULL, work_days JSON NULL, slots JSON NULL,
     skills JSON NULL, shift_types JSON NULL, weekly_off JSON NULL,
-    prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price',
+    prices JSON NULL COMMENT 'expert only: {optionId: rupees}, her own price for every paid option',
     sort_order INT NOT NULL DEFAULT 0,
     sample TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'built-in fictional demo profile',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -394,8 +395,28 @@ async function open() {
     const c = await p.getConnection();
     try { await c.beginTransaction(); await seed(c); await c.commit(); } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
+  await writeOwnPrices(p);
   pool = p;
   return pool;
+}
+
+// Once per database: experts now have their own price for every paid option (the dashboard asks for each, and families
+// pay only those). Experts saved before kept only the prices that differed from the standard ones; the standard price
+// they were charging is written down as their own, so nothing changes for families and nobody has to retype them.
+// Built-in options read from src/data/packages.js before the dashboard's services are merged into it.
+const BUILT_IN_OPTIONS = structuredClone(packageData.consultation);
+async function writeOwnPrices(p) {
+  const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'own-prices'`);
+  if (done.n) return;
+  const [custom] = await p.query('SELECT id, options FROM custom_services');
+  const options = { ...BUILT_IN_OPTIONS, ...Object.fromEntries(custom.filter((c) => c.options?.length).map((c) => [c.id, c.options])) };
+  const [rows] = await p.query("SELECT id, services, prices FROM professionals WHERE kind <> 'nurse'");
+  for (const r of rows) {
+    const prices = { ...(r.prices ?? {}) };
+    for (const s of r.services ?? []) for (const o of options[s] ?? []) if (o.price > 0 && !(prices[o.id] > 0)) prices[o.id] = o.price;
+    await p.query('UPDATE professionals SET prices = ? WHERE id = ?', [JSON.stringify(prices), r.id]);
+  }
+  await p.query(`INSERT INTO meta (k, v) VALUES ('own-prices', 1)`);
 }
 
 // Schema checks for older databases (this database only).
@@ -497,6 +518,12 @@ export function proToRow(p, i = 0) {
     sample: p.sample ? 1 : 0,
   };
 }
+
+// The built-in sample nurses and experts (src/data), by ID and name, read before anything replaces those shared lists
+// (setCatalog changes them in place). Demo data is only for tests and local demos (CRADLEWELL_DEMO=1): any other server,
+// the live one included, never shows them. A sample person renamed in the dashboard is someone real and stays.
+const SAMPLE_NAMES = new Map([...professionals, ...nurses].map((p) => [p.id, p.name]));
+export const sampleOnly = (r) => process.env.CRADLEWELL_DEMO !== '1' && !!r.sample && SAMPLE_NAMES.get(r.id) === r.name;
 
 // Only a photo that was uploaded (in the admin dashboard, or sent from the nurse app): files in assets/uploads. The
 // built-in sample photos (assets/profiles) are never shown as someone's face; without an upload the app shows initials.

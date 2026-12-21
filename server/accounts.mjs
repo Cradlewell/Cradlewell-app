@@ -121,6 +121,7 @@ export function newAccountData({ id, seq, name, mobile, email }, today) {
     customer: { id, name, mobile, email, location: '', careStage: null },
     addresses: [],
     family: [],
+    careTeam: [], // filled by their own bookings (never the sample coordinator)
     counter: seq * 10000,
     notifications: d.notifications.map((n) => ({ ...n, date: today })),
   };
