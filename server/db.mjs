@@ -395,7 +395,7 @@ async function open() {
     try { await c.beginTransaction(); await seed(c); await c.commit(); } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
   await writeOwnPrices(p);
-  await removeMalliBookings(p);
+  await removeAskedBookings(p);
   pool = p;
   return pool;
 }
@@ -419,25 +419,37 @@ async function writeOwnPrices(p) {
   await p.query(`INSERT INTO meta (k, v) VALUES ('own-prices', 1)`);
 }
 
-// Once per database (22 Dec 2026, asked by the care team): every booking of the nurse Malli is removed, with all its
-// rows, after a backup in ~/cradlewell-backups/. A booking paid with real money (Razorpay) is kept and logged.
-async function removeMalliBookings(p) {
-  const [[done]] = await p.query(`SELECT COUNT(*) AS n FROM meta WHERE k = 'removed-malli-bookings'`);
+// Once per database (22 Dec 2026, asked by the care team): every booking of these people is removed, with all its rows,
+// after a backup in ~/cradlewell-backups/. A booking paid with real money (Razorpay) is kept and logged.
+//   Malli: the nurse.  Raghav (also spelt Raagav, mobile 8105534747): as the nurse, and as a family that booked.
+async function removeAskedBookings(p) {
+  await removeBookingsOnce(p, 'removed-malli-bookings', 'Malli', 'malli',
+    "kind = 'nurse' AND (LOWER(TRIM(name)) = 'malli' OR LOWER(TRIM(name)) LIKE 'malli %')", null);
+  const raghav = "LOWER(TRIM(name)) REGEXP '^r+a+gh?a+va?( |$)'";
+  const mobile = (col) => `RIGHT(REGEXP_REPLACE(COALESCE(${col}, ''), '[^0-9]', ''), 10) = '8105534747'`;
+  await removeBookingsOnce(p, 'removed-raghav-bookings', 'Raghav', 'raghav',
+    `${raghav} OR ${mobile('phone')}`, `${raghav} OR ${mobile('mobile')}`);
+}
+async function removeBookingsOnce(p, flag, who, label, proWhere, customerWhere) {
+  const [[done]] = await p.query('SELECT COUNT(*) AS n FROM meta WHERE k = ?', [flag]);
   if (done.n) return;
-  const [nurses] = await p.query("SELECT id FROM professionals WHERE kind = 'nurse' AND (LOWER(TRIM(name)) = 'malli' OR LOWER(TRIM(name)) LIKE 'malli %')");
-  const nurseIds = nurses.map((n) => n.id);
-  if (nurseIds.length) {
+  const [pros] = await p.query(`SELECT id FROM professionals WHERE ${proWhere}`);
+  const [families] = customerWhere ? await p.query(`SELECT id FROM customers WHERE ${customerWhere}`) : [[]];
+  const proIds = pros.map((r) => r.id), familyIds = families.map((r) => r.id);
+  if (proIds.length || familyIds.length) {
+    const none = ['-'];
     const [rows] = await p.query(`SELECT b.id, MAX(pay.gateway = 'razorpay') AS realMoney FROM bookings b LEFT JOIN payments pay ON pay.booking_id = b.id
-      WHERE b.pro_id IN (?) OR b.id IN (SELECT booking_id FROM nurse_shifts WHERE nurse_id IN (?)) GROUP BY b.id`, [nurseIds, nurseIds]);
+      WHERE b.pro_id IN (?) OR b.id IN (SELECT booking_id FROM nurse_shifts WHERE nurse_id IN (?)) OR b.customer_id IN (?) GROUP BY b.id`,
+      [proIds.length ? proIds : none, proIds.length ? proIds : none, familyIds.length ? familyIds : none]);
     const kept = rows.filter((r) => Number(r.realMoney)).map((r) => r.id);
     const ids = rows.filter((r) => !Number(r.realMoney)).map((r) => r.id);
-    if (kept.length) console.log(`Malli's bookings paid through Razorpay were kept: ${kept.join(', ')}.`);
+    if (kept.length) console.log(`${who}'s bookings paid through Razorpay were kept: ${kept.join(', ')}.`);
     if (ids.length) {
       const c = await p.getConnection();
-      try { console.log(`Removed Malli's bookings ${ids.join(', ')} (backup: ${await removeBookings(c, ids, 'malli')}).`); } finally { c.release(); }
+      try { console.log(`Removed ${who}'s bookings ${ids.join(', ')} (backup: ${await removeBookings(c, ids, label)}).`); } finally { c.release(); }
     }
   }
-  await p.query(`INSERT INTO meta (k, v) VALUES ('removed-malli-bookings', 1)`);
+  await p.query('INSERT INTO meta (k, v) VALUES (?, 1)', [flag]);
 }
 
 // Schema checks for older databases (this database only).
