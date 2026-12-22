@@ -188,6 +188,9 @@ textarea.input { height: auto; min-height: 84px; padding: 9px 11px; resize: vert
 .checks { display: flex; flex-wrap: wrap; gap: 6px; }
 .check { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border: 1px solid var(--border); border-radius: 99px; font-weight: 500; font-size: 13px; color: var(--text); cursor: pointer; user-select: none; background: #fff; }
 .check input { margin: 0; accent-color: var(--primary); }
+.timing-del { display: inline-grid; place-items: center; width: 22px; height: 22px; margin-right: -6px; border: 0; border-radius: 99px; background: transparent; color: var(--muted); cursor: pointer; }
+.timing-del:hover:not(:disabled) { background: #FDECEC; color: #C0392B; }
+.timing-del:disabled { opacity: .35; cursor: default; }
 .check.on { background: var(--lavender); border-color: #BFC9E6; color: var(--primary-dark); }
 .price-svc { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .price-svc:last-child { border-bottom: 0; }

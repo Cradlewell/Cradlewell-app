@@ -616,27 +616,38 @@ await step('nurse feedback: asked at check-out, first visit, every 3rd and the l
     `${otherSkip.status} ${skip.status} ${afterSkip} ${rated.status} ${afterRate} ${JSON.stringify(mine)}`);
 });
 
-await step('shift timings set in the dashboard: checked, offered only with the chosen packages, booked at their times', async () => {
-  const before = (await call('/api/admin/package-list', { cookie: ADMIN_COOKIE })).data.shiftTimings;
-  const put = (body) => call('/api/admin/shift-timings', { method: 'PUT', cookie: ADMIN_COOKIE, body });
-  const sameDayNight = await put({ ...before, night: [...before.night, { start: '19:00', end: '23:00' }] });
-  const twice = await put({ ...before, day: [...before.day, { start: before.day[0].start, end: before.day[0].end }] });
-  const badPkg = await put({ ...before, day: [...before.day, { start: '12:00', end: '16:00', packages: ['nope'] }] });
-  const ok = await put({ ...before, day: [...before.day, { start: '12:00', end: '16:00', packages: ['trial-3'] }] });
-  const added = ok.data.shiftTimings?.day.find((t) => t.start === '12:00' && t.end === '16:00');
-  const keptIds = before.day.every((t) => ok.data.shiftTimings?.day.some((x) => x.id === t.id && x.start === t.start));
-  check('65 Shift timings: a night timing must end next morning, no timing twice, only real packages; saved ones keep their ids',
-    sameDayNight.status === 400 && twice.status === 400 && badPkg.status === 400 && ok.status === 200 && added?.packages?.[0] === 'trial-3' && keptIds,
-    `${sameDayNight.status} ${twice.status} ${badPkg.status} ${ok.status} ${JSON.stringify(added)} ${keptIds}`);
+await step('shift timings chosen in a nursing package\'s form: checked, only for that package, booked at their times', async () => {
+  const list = async () => (await call('/api/admin/package-list', { cookie: ADMIN_COOKIE })).data;
+  const d = await list();
+  const p = d.nursing.find((x) => x.id === 'trial-3');
+  // The package's own fields as its form sends them, plus the timings ticked for it.
+  const save = (timings) => call('/api/admin/package-list/trial-3', { method: 'PUT', cookie: ADMIN_COOKIE, body: { kind: 'nursing', name: p.name, badge: p.badge ?? '',
+    price: p.price, nightPrice: p.nightPrice ?? '', shifts: p.shiftTypes.length > 1 ? 'both' : p.shiftTypes[0], enabled: p.enabled, timings } });
+  const night = d.shiftTimings.night.map((t) => t.id);
+  const lateNight = await save({ day: ['d-0900'], night, add: [{ shiftType: 'night', start: '19:00', end: '23:00' }] });
+  const noDay = await save({ day: [], night });
+  const ok = await save({ day: ['d-0900'], night, add: [{ shiftType: 'day', start: '12:00', end: '16:00' }] });
+  const after = (await list()).shiftTimings.day;
+  const added = after.find((t) => t.start === '12:00' && t.end === '16:00');
+  const d0800 = after.find((t) => t.id === 'd-0800');
+  check('65 Package timings: a night timing must end next morning, at least one per shift; a new one is only for that package, an unticked one stays for the others',
+    lateNight.status === 400 && noDay.status === 400 && ok.status === 200 && added?.packages?.join() === 'trial-3'
+    && !after.find((t) => t.id === 'd-0900').packages && !d0800.packages.includes('trial-3') && d0800.packages.includes('care-15'),
+    `${lateNight.status} ${noDay.status} ${ok.status} ${JSON.stringify(added)} ${JSON.stringify(d0800)}`);
+  const allDay = await save({ day: ['d-0900'], night, remove: (await list()).shiftTimings.day.map((t) => t.id) });
+  const del = await save({ day: ['d-0900', added?.id], night, remove: ['d-1000'] });
+  const left = (await list()).shiftTimings.day.map((t) => t.id);
+  check('    Deleting a timing takes it away for every package; the last one of a shift cannot be deleted',
+    allDay.status === 400 && del.status === 200 && !left.includes('d-1000') && left.includes('d-0900') && left.includes(added?.id), `${allDay.status} ${del.status} ${left}`);
   const F = await newFamily('Timing Family');
   await addAddress(F);
   const other = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { packageId: 'care-15', shiftId: added?.id }));
+  const unticked = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { shiftId: 'd-0800' }));
   const paid = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { shiftId: added?.id }));
   const shifts = (await stateOf(F)).nurseShifts ?? [];
-  check('    A timing for chosen packages is refused with another package, and booked at its own times with that package',
-    other.status === 409 && /no longer offered/.test(other.data.error) && paid.status === 200 && shifts.length === 3 && shifts.every((s) => s.start === '12:00' && s.end === '16:00'),
-    `${other.status} ${JSON.stringify(other.data).slice(0, 120)} ${paid.status} ${JSON.stringify(paid.data).slice(0, 120)} ${JSON.stringify(shifts.map((s) => s.start))}`);
-  await put(before);
+  check('    A package-only timing is refused with another package, an unticked one with this package; it books at its own times',
+    other.status === 409 && /no longer offered/.test(other.data.error) && unticked.status === 409 && paid.status === 200 && shifts.length === 3 && shifts.every((s) => s.start === '12:00' && s.end === '16:00'),
+    `${other.status} ${unticked.status} ${paid.status} ${JSON.stringify(paid.data).slice(0, 120)} ${JSON.stringify(shifts.map((s) => s.start))}`);
 });
 
 // Last: it changes the admin password in this test database (never .env.local).

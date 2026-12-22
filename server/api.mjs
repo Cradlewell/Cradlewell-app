@@ -2313,6 +2313,14 @@ async function setRemoved(id, removed) {
   return { id, removed };
 }
 route('DELETE', '/api/admin/services/:id', ({ params }) => setRemoved(params.id, true));
+// Restore: a removed service can be booked on its own again (unless another service now has its name).
+route('POST', '/api/admin/services/:id/restore', async ({ params }) => {
+  await loadServices();
+  const s = getService(params.id);
+  const clash = s && (sameNamed(s.name, s.id) || sameNamed(s.short, s.id));
+  if (clash) throw fail(409, `${clash.name} now has that name. Rename it first, then restore ${s.name}.`);
+  return setRemoved(params.id, false);
+});
 
 // --- packages: nursing care and pregnancy care, edited or added in the dashboard -----------------------------
 // Saved in package_edits on top of the built-in packages (src/data/packages.js). Never deleted: past bookings keep
@@ -2432,7 +2440,9 @@ route('POST', '/api/admin/package-list', async ({ body }) => {
   const base = `${kind === 'nursing' ? 'care' : 'preg'}-${data.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'package'}`;
   let id = base;
   for (let i = 2; packageData[kind].some((p) => p.id === id); i++) id = `${base}-${i}`;
+  const timings = kind === 'nursing' && body.timings ? packageTimings(id, data.shiftTypes, body.timings) : null; // checked before anything is saved
   await savePackage(id, kind, data);
+  if (timings) await savePackage('shift-timings', 'shift-timings', timings);
   return { id };
 });
 route('PUT', '/api/admin/package-list/:id', async ({ params, body }) => {
@@ -2442,8 +2452,10 @@ route('PUT', '/api/admin/package-list/:id', async ({ params, body }) => {
   const old = packageData[kind].find((p) => p.id === params.id);
   const data = KINDS[kind][0](body, old);
   // A built-in package keeps only what changed; one added here is saved whole.
+  const timings = kind === 'nursing' && body.timings ? packageTimings(params.id, data.shiftTypes, body.timings) : null;
   const [[row]] = await db().query('SELECT data FROM package_edits WHERE id = ?', [params.id]);
   await savePackage(params.id, kind, isBuiltInPackage(params.id) ? data : { ...(row?.data ?? {}), ...data });
+  if (timings) await savePackage('shift-timings', 'shift-timings', timings);
   return { id: params.id };
 });
 // Deleting a package takes it off the dashboard and off sale for good. It stays saved (removed: true) because bookings
@@ -2482,43 +2494,52 @@ route('PUT', '/api/admin/pregnancy-prices', async ({ body }) => {
 
 // --- shift timings: the times a family can choose for its nurse's day or night shifts --------------------------
 // Saved as package_edits 'shift-timings' ({ day: [...], night: [...] }) in place of the built-in ones (src/config.js).
-// Each: { id, start, end, packages? }: with packages, only for those nursing packages; without, for all of them.
-// Bookings already made keep their own times. An edited timing keeps its id, so a booking in progress follows it.
+// Each: { id, start, end, packages? }: without packages, for every nursing package; with, only for those (none: unused).
+// They are chosen in each nursing package's form (packageTimings). Bookings already made keep their own times.
 const TIMING_RE = /^([01]\d|2[0-3]):(00|15|30|45)$/;
-route('PUT', '/api/admin/shift-timings', async ({ body }) => {
-  await loadServices();
-  const sold = packageData.nursing.filter((p) => !p.extension && !p.removed);
-  const out = {};
+function checkTiming(type, start, end) {
+  if (!TIMING_RE.test(start) || !TIMING_RE.test(end)) throw fail(400, `Enter the start and end time of the new ${type} timing (in steps of 15 minutes).`);
+  const label = fmtTimeRange(start, end);
+  const hours = ((toMin(end) - toMin(start) + 1440) % 1440) / 60;
+  if (hours < 2 || hours > 14) throw fail(400, `${label}: a shift must be 2 to 14 hours long.`);
+  if (type === 'night' && end > start) throw fail(400, `${label}: a night shift must end the next morning.`);
+}
+// The timings package id is offered with, from its form: sel = { day: [timing ids], night: [timing ids],
+// add: [{ shiftType, start, end }] } (new timings, for this package only). Only the shifts the package is sold for
+// change. A timing for every package that is unticked here stays for all the others. Answers the new lists (not saved).
+function packageTimings(id, shiftTypes, sel) {
+  const others = packageData.nursing.filter((p) => !p.extension && !p.removed && p.id !== id);
+  const lists = Object.fromEntries(['day', 'night'].map((t) => [t, SHIFT_OPTIONS[t].map((x) => ({ ...x, ...(x.packages && { packages: [...x.packages] }) }))]));
+  const adds = Array.isArray(sel?.add) ? sel.add.slice(0, 6) : [];
+  // sel.remove: timings deleted for every package. Each shift keeps at least one (none would bring back the built-in ones).
+  const drop = new Set((Array.isArray(sel?.remove) ? sel.remove : []).map(String));
   for (const type of ['day', 'night']) {
-    const list = Array.isArray(body?.[type]) ? body[type] : [];
-    if (!list.length) throw fail(400, `Add at least one ${type} shift timing.`);
-    if (list.length > 12) throw fail(400, `Use at most 12 ${type} shift timings.`);
-    const timings = list.map((t) => {
-      const start = String(t?.start ?? ''); const end = String(t?.end ?? '');
-      if (!TIMING_RE.test(start) || !TIMING_RE.test(end)) throw fail(400, `Enter the start and end time of each ${type} timing (in steps of 15 minutes).`);
-      const label = fmtTimeRange(start, end);
-      const hours = ((toMin(end) - toMin(start) + 1440) % 1440) / 60;
-      if (hours < 2 || hours > 14) throw fail(400, `${label}: a shift must be 2 to 14 hours long.`);
-      if (type === 'night' && end > start) throw fail(400, `${label}: a night shift must end the next morning.`);
-      const packages = [...new Set((Array.isArray(t.packages) ? t.packages : []).map(String))];
-      if (packages.some((id) => !sold.some((p) => p.id === id && p.shiftTypes.includes(type)))) throw fail(400, `${label}: choose packages that are sold for ${type} shifts.`);
-      return { id: String(t.id ?? ''), start, end, label, ...(packages.length ? { packages } : {}) };
-    });
-    const dup = timings.find((t, i) => timings.findIndex((x) => x.start === t.start && x.end === t.end) !== i);
-    if (dup) throw fail(400, `${dup.label} is in the ${type} timings twice.`);
-    // Ids: an existing one is kept (once); a new timing gets d-0900 / n-2100 style, longer if that is taken.
-    const ids = new Set();
-    for (const t of timings) if (new RegExp(`^${type[0]}-[0-9a-z-]{1,20}$`).test(t.id) && !ids.has(t.id)) ids.add(t.id); else t.id = '';
-    for (const t of timings.filter((x) => !x.id)) {
-      const base = `${type[0]}-${t.start.replace(':', '')}`;
-      t.id = [base, `${base}-${t.end.replace(':', '')}`].find((x) => !ids.has(x)) ?? `${base}-${randomBytes(3).toString('hex')}`;
-      ids.add(t.id);
-    }
-    out[type] = timings.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end)).map(({ label: _l, ...t }) => t);
+    lists[type] = lists[type].filter((t) => !drop.has(t.id));
+    if (!lists[type].length) throw fail(400, `Keep at least one ${type} shift timing.`);
   }
-  await savePackage('shift-timings', 'shift-timings', out);
-  return { ok: true, shiftTimings: out };
-});
+  for (const type of ['day', 'night'].filter((t) => shiftTypes.includes(t))) {
+    const list = lists[type];
+    const want = new Set((Array.isArray(sel?.[type]) ? sel[type] : []).map(String));
+    for (const a of adds.filter((x) => x?.shiftType === type)) {
+      const start = String(a.start ?? ''); const end = String(a.end ?? '');
+      checkTiming(type, start, end);
+      const same = list.find((t) => t.start === start && t.end === end);
+      if (same) { want.add(same.id); continue; }
+      if (list.length >= 20) throw fail(400, `There are already 20 ${type} timings. Use one of them.`);
+      const base = `${type[0]}-${start.replace(':', '')}`;
+      const newId = [base, `${base}-${end.replace(':', '')}`].find((x) => !list.some((t) => t.id === x)) ?? `${base}-${randomBytes(3).toString('hex')}`;
+      list.push({ id: newId, start, end, packages: [] });
+      want.add(newId);
+    }
+    for (const t of list) {
+      const on = want.has(t.id);
+      if (!t.packages) { if (!on) t.packages = others.filter((p) => p.shiftTypes.includes(type)).map((p) => p.id); } else t.packages = on ? [...new Set([...t.packages, id])] : t.packages.filter((x) => x !== id);
+    }
+    if (!list.some((t) => !t.packages || t.packages.includes(id))) throw fail(400, `Choose at least one ${type} shift timing.`);
+    list.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  }
+  return lists;
+}
 
 // --- offers: money off expert services between two dates, shown as the first Home banner in the app ---------
 const OFFER_PHOTOS = ['care', 'feeding', 'pregnancy', 'nursing', 'wellness']; // assets/home/banners/<name>.jpg

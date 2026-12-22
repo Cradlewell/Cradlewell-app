@@ -1067,6 +1067,7 @@ function ServicesPage() {
   const prices = (s) => (s.options.length ? html`<div class="prices">${s.options.map((o) => html`<div>
     <span>${o.sessions > 1 ? `${o.sessions} sessions · ${o.duration} min each` : `1 session · ${o.duration} min`}</span><b class="num">${rupees(o.price)}</b></div>`)}</div>` : '—');
   const lines = (l) => (l.length ? l.map((x) => html`<div>${x}</div>`) : '—'); // one item per line
+  const removed = d.services.filter((s) => s.removed && forStage(s));
   return html`
     <div class="toolbar">
       <div class="seg" role="tablist" aria-label="Who can book">${[['', 'All'], ['pregnancy', 'Pregnancy'], ['postpartum', 'Postpartum']].map(([k, label]) => html`<button role="tab" class=${stage === k ? 'on' : ''} aria-selected=${stage === k} onClick=${() => setStage(k)}>${label}</button>`)}</div>
@@ -1084,7 +1085,20 @@ function ServicesPage() {
           <td><button class="btn sm danger" title="Delete" aria-label=${`Remove ${s.name}`} onClick=${(e) => { e.stopPropagation(); removeService(s, d.packaged); }}><${Icon} name="trash-2" size=${15} /></button></td>
         </tr>`;
       })}</tbody></table></div>
+    ${removed.length > 0 && html`<h3 style="margin:22px 0 10px;font-size:15px">Removed services</h3>
+      <div class="card table-wrap"><table>
+        <thead><tr><th>Service</th><th>Service prices</th><th>Restore</th></tr></thead>
+        <tbody>${removed.map((s) => html`<tr>
+          <td><div class="strong">${s.name}</div><div class="small muted">Families cannot book it on its own</div></td>
+          <td>${prices(s)}</td>
+          <td><button class="btn sm" aria-label=${`Restore ${s.name}`} onClick=${() => restoreService(s)}><${Icon} name="refresh-cw" size=${15} />Restore</button></td>
+        </tr>`)}</tbody></table></div>`}
     ${edit && html`<${ServiceForm} svc=${edit} all=${d.services} babyAges=${d.babyAges} onClose=${() => setEdit(null)} />`}`;
+}
+
+// Restoring a removed service: families can book it on its own again, with its experts and prices as before.
+async function restoreService(s) {
+  try { await api(`/admin/services/${s.id}/restore`, { method: 'POST' }); toast(`${s.name} restored. Families can book it again.`); refreshAll(); } catch (e) { toast(e.message); }
 }
 
 // Removing a service hides it from families (it can no longer be booked on its own). Nothing is deleted: past
@@ -1189,7 +1203,6 @@ function PackagesPage() {
   const [tab, setTab] = useState('nursing');
   const [edit, setEdit] = useState(null);
   const [pricesOpen, setPricesOpen] = useState(false);
-  const [timingsOpen, setTimingsOpen] = useState(false);
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
   const svc = Object.fromEntries(d.services.map((s) => [s.id, s.name]));
@@ -1200,8 +1213,7 @@ function PackagesPage() {
       <div class="seg" role="tablist">${[['nursing', 'Nursing care'], ['pregnancy', 'Pregnancy care']].map(([k, l]) =>
         html`<button role="tab" aria-selected=${tab === k} class=${tab === k ? 'on' : ''} onClick=${() => setTab(k)}>${l}</button>`)}</div>
       ${tab === 'pregnancy' && html`<button class="btn" style="margin-left:auto" onClick=${() => setPricesOpen(true)}><${Icon} name="indian-rupee" size=${16} />Session prices</button>`}
-      ${tab === 'nursing' && html`<button class="btn" style="margin-left:auto" onClick=${() => setTimingsOpen(true)}><${Icon} name="clock" size=${16} />Shift timings</button>`}
-      <button class="btn primary" onClick=${() => setEdit({ kind: tab })}><${Icon} name="plus" size=${16} />Add package</button>
+      <button class="btn primary" style=${tab === 'nursing' ? 'margin-left:auto' : ''} onClick=${() => setEdit({ kind: tab })}><${Icon} name="plus" size=${16} />Add package</button>
     </div>
     ${tab === 'nursing' ? html`<div class="card table-wrap"><table>
       <thead><tr><th>Package</th><th class="num">Service days</th><th style="text-align:right">Day shift</th><th style="text-align:right">Night shift</th><th>Comes with</th><th>Status</th><th><span class="sr">Delete</span></th></tr></thead>
@@ -1225,54 +1237,9 @@ function PackagesPage() {
         <td>${delBtn(p)}</td>
       </tr>`)}</tbody></table></div>
       `}
-    ${edit?.kind === 'nursing' && html`<${NursingPackageForm} pkg=${edit} onClose=${() => setEdit(null)} />`}
+    ${edit?.kind === 'nursing' && html`<${NursingPackageForm} pkg=${edit} d=${d} onClose=${() => setEdit(null)} />`}
     ${edit?.kind === 'pregnancy' && html`<${PregnancyPackageForm} pkg=${edit} d=${d} onClose=${() => setEdit(null)} />`}
-    ${pricesOpen && html`<${PregnancyPricesForm} d=${d} onClose=${() => setPricesOpen(false)} />`}
-    ${timingsOpen && html`<${ShiftTimingsForm} d=${d} onClose=${() => setTimingsOpen(false)} />`}`;
-}
-
-// The shift timings families choose from when they book a nurse: day and night, each for all packages or chosen ones.
-function ShiftTimingsForm({ d, onClose }) {
-  const [f, setF] = useState(() => ({ day: d.shiftTimings.day.map((t) => ({ ...t, packages: t.packages ?? [] })), night: d.shiftTimings.night.map((t) => ({ ...t, packages: t.packages ?? [] })) }));
-  const [err, setErr] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const setT = (type, i, patch) => setF((x) => ({ ...x, [type]: x[type].map((t, j) => (j === i ? { ...t, ...patch } : t)) }));
-  const add = (type) => setF((x) => ({ ...x, [type]: [...x[type], { start: type === 'day' ? '09:00' : '21:00', end: type === 'day' ? '17:00' : '06:00', packages: [] }] }));
-  const save = async () => {
-    setBusy(true); setErr(null);
-    try { await api('/admin/shift-timings', { method: 'PUT', body: f }); toast('Shift timings saved. The app shows them within a few seconds.'); refreshAll(); onClose(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  const length = (t) => {
-    const m = /^\d\d:\d\d$/.test(t.start) && /^\d\d:\d\d$/.test(t.end) ? (toMin(t.end) - toMin(t.start) + 1440) % 1440 : 0;
-    return m ? `${+(m / 60).toFixed(2)} hrs${t.end < t.start ? ' · ends next day' : ''}` : '';
-  };
-  const section = (type, icon, title) => {
-    const pkgs = d.nursing.filter((p) => p.shiftTypes.includes(type));
-    return html`<fieldset><legend><${Icon} name=${icon} size=${14} /> ${title}</legend>
-      ${f[type].map((t, i) => html`<div class="card" style="padding:12px;margin-bottom:8px">
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <input class="input" style="width:130px" type="time" step="900" aria-label=${`${title} ${i + 1} starts`} value=${t.start} onInput=${(e) => setT(type, i, { start: e.target.value })} />
-          <span class="small">to</span>
-          <input class="input" style="width:130px" type="time" step="900" aria-label=${`${title} ${i + 1} ends`} value=${t.end} onInput=${(e) => setT(type, i, { end: e.target.value })} />
-          <span class="small muted grow">${length(t)}</span>
-          <button class="btn sm" aria-label=${`Remove ${title} ${i + 1}`} disabled=${f[type].length === 1} onClick=${() => setF((x) => ({ ...x, [type]: x[type].filter((_, j) => j !== i) }))}><${Icon} name="trash-2" size=${15} /></button>
-        </div>
-        <div class="small muted" style="margin:10px 0 6px">Offered with</div>
-        <div class="checks">
-          <label class=${`check ${!t.packages.length ? 'on' : ''}`}><input type="checkbox" checked=${!t.packages.length} onChange=${() => setT(type, i, { packages: [] })} />All packages</label>
-          ${pkgs.map((p) => { const on = t.packages.includes(p.id); return html`<label class=${`check ${on ? 'on' : ''}`}><input type="checkbox" checked=${on}
-            onChange=${() => setT(type, i, { packages: on ? t.packages.filter((x) => x !== p.id) : [...t.packages, p.id] })} />${p.name}</label>`; })}
-        </div>
-      </div>`)}
-      ${f[type].length < 12 && html`<button class="btn sm" onClick=${() => add(type)}>+ Add ${type} timing</button>`}
-    </fieldset>`;
-  };
-  return html`<${Modal} wide title="Shift timings" onClose=${onClose}
-    footer=${html`${err && html`<div class="alert bad grow" role="alert" style="padding:8px 12px">${err}</div>`}<button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy} onClick=${save}>${busy ? 'Saving…' : 'Save timings'}</button>`}>
-    <p class="small muted" style="margin:0 0 16px">Families choose one of these when they book a nurse. A timing for chosen packages shows only with those packages. Bookings already made keep their times; the price stays the package price.</p>
-    ${section('day', 'sun', 'Day shift')}
-    ${section('night', 'moon', 'Night shift')}
-  <//>`;
+    ${pricesOpen && html`<${PregnancyPricesForm} d=${d} onClose=${() => setPricesOpen(false)} />`}`;
 }
 
 // Deleting a package: families can no longer book it; bookings already made with it keep it.
@@ -1357,11 +1324,17 @@ const swapFroms = (includes) => SWAP_FROM.filter(([, , re]) => includes.split('\
 const swapFromLabel = (id) => SWAP_FROM.find(([v]) => v === (id ?? 'postnatal-yoga'))?.[1] ?? 'yoga classes';
 const swapLabel = (o) => { const n = Number(o.count) || 0; const w = SWAP_CHOICES.find(([v]) => v === o.type)?.[1].split(' (')[0] ?? ''; return `${n} ${n === 1 ? w.replace(/s$/, '') : w}`; };
 
-function NursingPackageForm({ pkg, onClose }) {
+function NursingPackageForm({ pkg, d, onClose }) {
   const isNew = !pkg.id;
+  // Shift timings: ticked = families can choose it with this package. A timing for every package starts ticked.
+  const [tm, setTm] = useState(() => {
+    const mine = (type) => d.shiftTimings[type].filter((t) => !t.packages || (!isNew && t.packages.includes(pkg.id))).map((t) => t.id);
+    return { day: mine('day'), night: mine('night'), add: [], remove: [] }; // remove: timings deleted for every package
+  });
+  const [newTime, setNewTime] = useState({ day: { start: '', end: '' }, night: { start: '', end: '' } });
   const shifts0 = !pkg.shiftTypes || pkg.shiftTypes.length > 1 ? 'both' : pkg.shiftTypes[0];
   const [f, setF] = useState({ name: pkg.name ?? '', badge: pkg.badge ?? '', price: shifts0 === 'night' ? '' : pkg.price ?? '', enabled: pkg.enabled ?? true, shifts: shifts0,
-    nightPrice: pkg.nightPrice ?? (shifts0 === 'night' ? pkg.price : '') ?? '',
+    nightPrice: pkg.nightPrice ?? pkg.price ?? '', // no night price of its own: the same as the day price
     serviceDays: pkg.serviceDays ?? 30, withExpert: !!pkg.withExpert, includes: (pkg.includes ?? []).join('\n'), swaps: [], swapFrom: 'postnatal-yoga' });
   // What the swap can replace, and what it gives (not the same sessions it replaces).
   const froms = f.withExpert ? swapFroms(f.includes) : [];
@@ -1370,8 +1343,10 @@ function NursingPackageForm({ pkg, onClose }) {
   const swaps = from ? f.swaps.filter((o) => choices.some(([v]) => v === o.type)) : [];
   const setSwap = (i, k, v) => setF((x) => ({ ...x, swaps: x.swaps.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  // The night price follows the day price until it is changed on its own (empty, or the same as the day price).
+  const setDayPrice = (e) => { const v = e.target.value; setF((x) => ({ ...x, price: v, ...(x.nightPrice === '' || String(x.nightPrice) === String(x.price) ? { nightPrice: v } : {}) })); };
   const s = usePackageSave(isNew, pkg.id, onClose);
-  const go = () => s.save({ kind: 'nursing', ...f, includes: f.includes.split('\n'), yogaSwap: swaps, swapFrom: from?.[0] }, isNew ? `${f.name} added. Families can book it now.` : 'Saved. The app updates within a few seconds.');
+  const go = () => s.save({ kind: 'nursing', ...f, includes: f.includes.split('\n'), yogaSwap: swaps, swapFrom: from?.[0], timings: tm }, isNew ? `${f.name} added. Families can book it now.` : 'Saved. The app updates within a few seconds.');
   const days = Number(f.serviceDays) || 0;
   return html`<${Modal} wide title=${isNew ? 'Add nursing package' : `Edit ${pkg.name}`} onClose=${onClose} footer=${formFooter(s, onClose, [isNew ? 'Add package' : 'Save changes', go])}>
     <${NursingPreview} f=${{ ...f, swapLabels: isNew ? swaps.map(swapLabel) : pkg.yogaSwap?.map((o) => o.label) ?? [], swapWhat: swapFromLabel(isNew ? from?.[0] : pkg.swapFrom) }} />
@@ -1402,11 +1377,50 @@ function NursingPackageForm({ pkg, onClose }) {
       <div class="f full">Sold for<div class="checks" style="margin-top:6px">${[['both', 'Day and night'], ['day', 'Day only'], ['night', 'Night only']].map(([v, l]) =>
         html`<label class=${`check ${f.shifts === v ? 'on' : ''}`}><input type="radio" name="pk-shifts" checked=${f.shifts === v} onChange=${() => setF((x) => ({ ...x, shifts: v,
           ...(v === 'night' && !x.nightPrice ? { nightPrice: x.price } : {}), ...(v !== 'night' && !x.price ? { price: x.nightPrice } : {}) }))} />${l}</label>`)}</div></div>
-      ${f.shifts !== 'night' && html`<label class="f">Day shift price (₹) <span class="hint">${perDay(Number(f.price), days)}</span><input class="input" type="number" min="1" value=${f.price} onInput=${set('price')} /></label>`}
-      ${f.shifts !== 'day' && html`<label class="f">Night shift price (₹) <span class="hint">${f.nightPrice ? perDay(Number(f.nightPrice), days).replace('day', 'night') : f.shifts === 'both' ? 'empty = same as day' : ''}</span><input class="input" type="number" min="1" value=${f.nightPrice} onInput=${set('nightPrice')} /></label>`}
+      ${f.shifts !== 'night' && html`<label class="f">Day shift price (₹) <span class="hint" style="min-height:15px">${perDay(Number(f.price), days)}</span><input class="input" type="number" min="1" value=${f.price} onInput=${setDayPrice} /></label>`}
+      ${f.shifts !== 'day' && html`<label class="f">Night shift price (₹) <span class="hint" style="min-height:15px">${perDay(Number(f.nightPrice), days).replace('day', 'night')}</span><input class="input" type="number" min="1" value=${f.nightPrice} onInput=${set('nightPrice')} /></label>`}
       <div class="full"><label class=${`check ${f.enabled ? 'on' : ''}`}><input type="checkbox" checked=${f.enabled} onChange=${set('enabled')} />On sale (families can book it)</label></div>
     </div></fieldset>
+    <${PackageTimings} types=${f.shifts === 'both' ? ['day', 'night'] : [f.shifts]} all=${d.shiftTimings} tm=${tm} setTm=${setTm} newTime=${newTime} setNewTime=${setNewTime} />
   <//>`;
+}
+
+// A nursing package's shift timings: tick the ones families can choose with it, or add a new one for it.
+function PackageTimings({ types, all, tm, setTm, newTime, setNewTime }) {
+  const toggle = (type, id) => setTm((x) => ({ ...x, [type]: x[type].includes(id) ? x[type].filter((v) => v !== id) : [...x[type], id] }));
+  const shown = (type) => all[type].filter((t) => !tm.remove.includes(t.id));
+  // Deleting a timing takes it away from every package (when the package is saved); booked visits keep their times.
+  const del = async (e, type, t) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!await ask(`Delete ${fmtTimeRange(t.start, t.end)}? Families can no longer choose it with any package. Visits already booked keep their times. It is deleted when you save this package.`, 'Delete')) return;
+    setTm((x) => ({ ...x, [type]: x[type].filter((v) => v !== t.id), remove: [...x.remove, t.id] }));
+  };
+  const hours = (a, b) => { const m = (toMin(b) - toMin(a) + 1440) % 1440; return `${+(m / 60).toFixed(2)} hrs`; };
+  const add = (type) => {
+    const { start, end } = newTime[type];
+    const same = all[type].find((t) => t.start === start && t.end === end);
+    if (same) setTm((x) => ({ ...x, [type]: x[type].includes(same.id) ? x[type] : [...x[type], same.id] }));
+    else if (!tm.add.some((a) => a.shiftType === type && a.start === start && a.end === end)) setTm((x) => ({ ...x, add: [...x.add, { shiftType: type, start, end }] }));
+    setNewTime((x) => ({ ...x, [type]: { start: '', end: '' } }));
+  };
+  return html`<fieldset><legend>Shift timings</legend>
+    <p class="hint" style="margin:-4px 0 10px">Families choose one of the ticked timings when they book this package. Other packages keep their own.</p>
+    ${types.map((type) => { const nt = newTime[type]; return html`<div class="f full" style="margin-bottom:14px">
+      <span class="row" style="gap:6px"><${Icon} name=${type === 'day' ? 'sun' : 'moon'} size=${15} />${type === 'day' ? 'Day shift timings' : 'Night shift timings'}</span>
+      <div class="checks" style="margin-top:8px">
+        ${shown(type).map((t) => { const on = tm[type].includes(t.id); return html`<label class=${`check ${on ? 'on' : ''}`}><input type="checkbox" checked=${on} onChange=${() => toggle(type, t.id)} />${fmtTimeRange(t.start, t.end)}<span class="muted" style="font-weight:400">· ${hours(t.start, t.end)}</span>
+          <button type="button" class="timing-del" title="Delete this timing" aria-label=${`Delete ${fmtTimeRange(t.start, t.end)}`} disabled=${shown(type).length === 1} onClick=${(e) => del(e, type, t)}><${Icon} name="x" size=${13} /></button></label>`; })}
+        ${tm.add.filter((a) => a.shiftType === type).map((a) => html`<label class="check on"><input type="checkbox" checked onChange=${() => setTm((x) => ({ ...x, add: x.add.filter((y) => y !== a) }))} />${fmtTimeRange(a.start, a.end)}<span class="chip lav" style="height:20px">New</span></label>`)}
+      </div>
+      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+        <span class="small">Add a ${type} timing</span>
+        <input class="input" style="width:130px" type="time" step="900" aria-label=${`New ${type} timing starts`} value=${nt.start} onInput=${(e) => setNewTime((x) => ({ ...x, [type]: { ...x[type], start: e.target.value } }))} />
+        <span class="small">to</span>
+        <input class="input" style="width:130px" type="time" step="900" aria-label=${`New ${type} timing ends`} value=${nt.end} onInput=${(e) => setNewTime((x) => ({ ...x, [type]: { ...x[type], end: e.target.value } }))} />
+        <button class="btn sm" disabled=${!nt.start || !nt.end || nt.start === nt.end} onClick=${() => add(type)}>+ Add</button>
+      </div>
+    </div>`; })}
+  </fieldset>`;
 }
 
 function PregnancyPackageForm({ pkg, d, onClose }) {

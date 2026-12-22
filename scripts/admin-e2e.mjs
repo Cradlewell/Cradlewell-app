@@ -261,24 +261,35 @@ await step('payments', async () => {
   await shot('a09-payments');
 });
 
-await step('shift timings', async () => {
+await step('restore a removed service', async () => {
+  await api('/admin/services/prenatal-yoga', 'DELETE');
+  await p.hash('/services'); await sleep(900);
+  const x = await t();
+  check('13 A removed service is listed under Removed services', x.includes('Removed services') && x.slice(x.indexOf('Removed services')).includes('Prenatal Yoga'), x.slice(-400));
+  await p.click('Restore Prenatal Yoga', 'button'); await sleep(900);
+  const back = (await api('/admin/services')).services.find((s) => s.id === 'prenatal-yoga');
+  const y = await t();
+  check('    Restore brings it back for families', back && !back.removed && !y.includes('Removed services'), JSON.stringify(back).slice(0, 120));
+});
+
+await step('shift timings in a package', async () => {
   await p.hash('/packages'); await sleep(900);
-  await p.click('Shift timings'); await sleep(400);
-  check('12 Shift timings: day and night timings, each offered with all packages or chosen ones',
-    await p.evaluate(`(() => { const m = document.querySelector('.modal')?.innerText ?? ''; return ['Day shift', 'Night shift', 'All packages', '15-Day Care', '+ Add day timing'].every((k) => m.includes(k)); })()`));
-  await p.click('+ Add day timing');
-  // The new timing (last day row): 2 PM to 6 PM, for 15-Day Care only.
-  await p.evaluate(`(() => { const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
-    const card = [...document.querySelectorAll('.modal fieldset')][0].querySelectorAll('.card'); const last = card[card.length - 1];
-    const [a, b] = last.querySelectorAll('input[type=time]'); set(a, '14:00'); set(b, '18:00'); })()`);
-  await sleep(200);
-  await p.evaluate(`(() => { const card = [...document.querySelectorAll('.modal fieldset')][0].querySelectorAll('.card'); const last = card[card.length - 1];
-    [...last.querySelectorAll('label.check')].find((l) => l.innerText.trim() === '15-Day Care').querySelector('input').click(); })()`);
-  await sleep(200);
-  await shot('a10-shift-timings');
-  await p.click('Save timings'); await sleep(900);
-  const saved = (await api('/admin/package-list')).shiftTimings.day.find((t) => t.start === '14:00');
-  check('    A new timing is saved with its package', saved?.end === '18:00' && saved.packages?.join() === 'care-15', JSON.stringify(saved));
+  await p.click('15-Day Care', 'tr'); await sleep(500);
+  const modal = () => p.evaluate(`document.querySelector('.modal')?.innerText ?? ''`);
+  check('12 A nursing package shows its day and night shift timings, ticked', await p.evaluate(`(() => { const m = document.querySelector('.modal'); return !!m
+    && m.innerText.includes('Day shift timings') && m.innerText.includes('Night shift timings') && [...m.querySelectorAll('label.check')].some((l) => l.innerText.includes('9:00 AM') && l.querySelector('input').checked); })()`), await modal());
+  await type('input[aria-label="New day timing starts"]', '14:00'); await type('input[aria-label="New day timing ends"]', '18:00');
+  await p.click('+ Add', '.modal button'); await sleep(200);
+  await shot('a10-package-timings');
+  await p.click('Save changes'); await sleep(900);
+  const saved = (await api('/admin/package-list')).shiftTimings.day.find((t) => t.start === '14:00' && t.end === '18:00');
+  check('    A timing added in the package is saved for that package only', saved?.packages?.join() === 'care-15', JSON.stringify(saved));
+  await p.click('15-Day Care', 'tr'); await sleep(500);
+  await p.click('Delete 2:00 PM – 6:00 PM', '.modal button'); await sleep(300);
+  await p.click('Delete', 'button.danger-solid'); await sleep(300);
+  await p.click('Save changes'); await sleep(900);
+  const gone = !(await api('/admin/package-list')).shiftTimings.day.some((t) => t.start === '14:00' && t.end === '18:00');
+  check('    A timing can be deleted from the package form', gone);
 });
 
 const errors = p.errors.filter((e) => !/favicon|Unauthorized|Conflict/.test(e)); // 401/409 come from the deliberate wrong-password and refused-removal checks

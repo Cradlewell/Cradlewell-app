@@ -119,10 +119,10 @@ export function setPackageEdits(list) {
 }
 const BUILT_SHIFTS = copy(SHIFT_OPTIONS);
 
-// The shift timings a family can choose with a package: { id, start, end, packages? }. A timing with packages is only
-// for those packages (e.g. 12 PM to 6 PM with 15 and 30 days); one without is for all of them. A package left with
-// none (e.g. one added later) gets them all, so it can always be booked.
-const timingFor = (t, pkg) => !t.packages?.length || t.packages.includes(pkg?.id);
+// The shift timings a family can choose with a package: { id, start, end, packages? }. A timing with a packages list
+// is only for those packages (chosen in each package's form in the dashboard); one without is for all of them.
+// A package left with none gets them all, so it can always be booked.
+export const timingFor = (t, pkg) => !t.packages || t.packages.includes(pkg?.id);
 export function shiftOptionsFor(pkg, shiftType) {
   const all = SHIFT_OPTIONS[shiftType] ?? [];
   const mine = all.filter((t) => timingFor(t, pkg));
