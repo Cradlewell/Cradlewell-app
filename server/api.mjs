@@ -325,7 +325,7 @@ async function tripNow(s, home, live) {
 route('GET', '/api/app/track', async ({ req, query }) => {
   const id = query.get('customer');
   await ownOnly(req, id);
-  rateLimit(id, 'track', 30, 60e3);
+  rateLimit(id, 'track', 60, 60e3); // the map and the visit screen each ask every 3 seconds
   const t = now();
   const s = (await trackShifts('s.customer_id = ? AND s.booking_id = ? AND s.date = ?', [id, query.get('booking'), query.get('date')], t.date))[0];
   if (s?.checked_in_at) return { open: false, checkedInAt: s.checked_in_at.slice(11, 16) }; // she checked in with the PIN: tracking is over

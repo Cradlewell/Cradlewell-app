@@ -30,7 +30,7 @@ export function canTrack(db, s, now) {
 
 const ago = (sec) => (sec < 45 ? 'just now' : sec < 90 ? '1 min ago' : sec < 3600 ? `${Math.round(sec / 60)} min ago` : 'over an hour ago');
 
-// The server's tracking answer for visit s (see GET /api/app/track), now and every 5 seconds: { info, err }.
+// The server's tracking answer for visit s (see GET /api/app/track), now and every 3 seconds: { info, err }.
 // on: false (not connected, or tracking not possible for this visit) asks nothing.
 export function useTrip(s, on = true) {
   const { db, apiBase } = useStore();
@@ -42,7 +42,7 @@ export function useTrip(s, on = true) {
     const load = () => trackNurse(apiBase, { customer: db.customer.id, booking: s.bookingId, date: s.date })
       .then((r) => { if (alive) { setInfo(r); setErr(''); } }, () => alive && setErr('Could not reach Cradlewell. Trying again…'));
     load();
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(load, 3000);
     return () => { alive = false; clearInterval(timer); };
   }, [s?.id, on, apiBase]);
   return { info, err };
