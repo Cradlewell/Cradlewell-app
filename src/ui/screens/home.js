@@ -120,19 +120,22 @@ function NurseVisits({ db, now }) {
         const { when, night, status, pin, missed } = visitInfo(db, s, now);
         const name = nurse?.name ?? 'Nurse';
         const chat = unread[s.proId]; // undefined: no chat with this nurse
-        // The message button sits over the card (a button cannot hold another button), on the nurse's name line.
+        // Top row: the day on the left, the hours in the middle, the message button on the right. The message button sits
+        // over the card (a button cannot hold another button), in the space kept for it at the end of that row.
         return html`<div class="visit-wrap">
-        <button class=${`card visit${chat != null ? ' has-chat' : ''}`} onClick=${() => navigate(`/visit/${s.id}`)} aria-label=${`${when}: ${name}, ${fmtTimeRange(s.start, s.end)}`}>
-          <${Avatar} person=${nurse} size=${56} />
-          <span class="grow stack-sm" style="gap:2px">
-            <span class="visit-top"><span class="visit-when"><${Icon} name=${night ? 'moon' : 'sun'} size=${14} stroke=${2} />${when}</span><span class="visit-hours">${fmtTimeRange(s.start, s.end)}</span></span>
-            <span class="strong visit-name">${name}</span>
-            ${status && html`<span class=${`chip ${status[0]}`} style="align-self:flex-start;margin-top:4px">${status[1]}</span>`}
-            ${pin?.pin && html`<span class="visit-pin"><span class="small">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span><b aria-label=${pin.pin.split('').join(' ')}>${pin.pin}</b><span class="tiny muted">${pin.step === 'check-in' ? 'Give this to your nurse when she arrives.' : 'Give this to your nurse when she leaves.'}</span></span>`}
-            ${pin?.blockedBy && html`<span class="tiny muted" style="margin-top:6px">PINs appear once the visit on ${pin.blockedBy} is finished.</span>`}
-            ${pin && !pin.pin && !pin.blockedBy && html`<span class="tiny muted" style="margin-top:6px">${pin.step === 'check-in' ? 'Check-in' : 'Check-out'} PIN appears at ${pin.at}.</span>`}
+        <button class=${`card visit nurse-visit${chat != null ? ' has-chat' : ''}`} onClick=${() => navigate(`/visit/${s.id}`)} aria-label=${`${when}: ${name}, ${fmtTimeRange(s.start, s.end)}`}>
+          <span class="visit-top"><span class="visit-when"><${Icon} name=${night ? 'moon' : 'sun'} size=${14} stroke=${2} />${when}</span><span class="visit-hours">${fmtTimeRange(s.start, s.end)}</span><span class="visit-top-end"></span></span>
+          <span class="visit-body">
+            <${Avatar} person=${nurse} size=${56} />
+            <span class="grow stack-sm" style="gap:2px">
+              <span class="strong visit-name">${name}</span>
+              ${status && html`<span class=${`chip ${status[0]}`} style="align-self:flex-start;margin-top:4px">${status[1]}</span>`}
+              ${pin?.pin && html`<span class="visit-pin"><span class="small">${pin.step === 'check-in' ? 'Check-in PIN' : 'Check-out PIN'}</span><b aria-label=${pin.pin.split('').join(' ')}>${pin.pin}</b></span>`}
+              ${pin?.blockedBy && html`<span class="tiny muted" style="margin-top:6px">PINs appear once the visit on ${pin.blockedBy} is finished.</span>`}
+              ${pin && !pin.pin && !pin.blockedBy && html`<span class="tiny muted" style="margin-top:6px">${pin.step === 'check-in' ? 'Check-in' : 'Check-out'} PIN appears at ${pin.at}.</span>`}
+            </span>
+            <${Icon} name="chevron-right" size=${18} />
           </span>
-          <${Icon} name="chevron-right" size=${18} />
         </button>
         ${chat != null && html`<button class="visit-chat" onClick=${() => navigate(`/chat/${encodeURIComponent(s.proId)}`)}
           aria-label=${`Chat with ${name}${chat ? `, ${chat} unread` : ''}`}>

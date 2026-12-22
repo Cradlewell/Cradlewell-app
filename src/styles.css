@@ -595,7 +595,13 @@ button.visit { cursor: pointer; }
 .visit > svg { color: #A3A8B8; flex: none; }
 .visit .avatar { box-shadow: 0 0 0 3px #fff, 0 6px 16px -6px rgba(31, 41, 75, 0.3); }
 .visit-when { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--primary); letter-spacing: 0.02em; }
-.visit-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-right: -32px; }
+/* Nurse visit card: top row Today | hours | messages, then the nurse and the PIN */
+.nurse-visit { flex-direction: column; align-items: stretch; gap: 12px; }
+.visit-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; min-height: 32px; }
+.visit-top .visit-hours { justify-self: center; }
+.visit-top-end { justify-self: end; width: 32px; height: 32px; }
+.visit-body { display: flex; align-items: center; gap: 14px; }
+.visit-body > svg { color: #A3A8B8; flex: none; }
 .visit-hours { font-size: 12px; font-weight: 700; color: var(--primary); white-space: nowrap; }
 .icon-btn.danger { color: #C0392B; }
 .empty-visit { gap: 16px; padding: 18px; }
@@ -689,11 +695,9 @@ button.visit { cursor: pointer; }
 /* Home > Nurse visits: the PIN the family gives the nurse to start the shift */
 .visit-pin { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 10px; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: var(--lavender); color: var(--primary-dark); }
 .visit-pin b { font-size: 22px; letter-spacing: 0.18em; font-variant-numeric: tabular-nums; justify-self: end; }
-.visit-pin .tiny { grid-column: 1 / -1; }
 /* Home > Nurse visits: the message button with the unread count, over the card on the nurse's name line. */
 .visit-wrap { position: relative; display: grid; }
-.visit-chat { position: absolute; top: 36px; right: 42px; width: 32px; height: 32px; border-radius: 50%; border: 1px solid #E3E5ED; background: #fff; color: var(--primary); display: grid; place-items: center; cursor: pointer; box-shadow: 0 2px 6px -2px rgba(31, 41, 75, 0.12); }
-.card.visit.has-chat .visit-name { padding-right: 44px; margin-top: 4px; line-height: 32px; } /* room for the button */
+.visit-chat { position: absolute; top: 14px; right: 16px; width: 32px; height: 32px; border-radius: 50%; border: 1px solid #E3E5ED; background: #fff; color: var(--primary); display: grid; place-items: center; cursor: pointer; box-shadow: 0 2px 6px -2px rgba(31, 41, 75, 0.12); }
 .visit-chat .vd-badge { top: -2px; right: -8px; }
 
 /* Home (new customers): Meet our experts, How Cradlewell works */
