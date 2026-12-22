@@ -7,6 +7,7 @@
 // a port where nothing runs, so no link in the tests names the nurse app's real sign-in server.)
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { getNursingPackage, packagePrice } from '../src/lib/catalog.js';
 
 const BASE = (process.env.BASE || 'http://localhost:5198').replace(/\/$/, '');
@@ -19,8 +20,8 @@ const check = (name, cond, extra = '') => results.push((cond ? 'PASS  ' : 'FAIL 
 const step = async (name, fn) => { try { await fn(); } catch (e) { results.push(`ERROR ${name}: ${e.stack?.split('\n').slice(0, 2).join(' ')}`); } };
 
 // One request. Answers { status, data, headers }.
-async function call(path, { method = 'GET', body, token, ip, cookie, headers = {}, redirect = 'follow' } = {}) {
-  const r = await fetch(`${BASE}${path}`, {
+async function call(path, { method = 'GET', body, token, ip, cookie, headers = {}, redirect = 'follow', base = BASE } = {}) {
+  const r = await fetch(`${base}${path}`, {
     method, redirect,
     headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }), ...(ip && { 'X-Test-Ip': ip }), ...(cookie && { Cookie: cookie }), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -615,9 +616,40 @@ await step('nurse feedback: asked at check-out, first visit, every 3rd and the l
     `${otherSkip.status} ${skip.status} ${afterSkip} ${rated.status} ${afterRate} ${JSON.stringify(mine)}`);
 });
 
-// Last: it changes this test server's admin password (never .env.local on a test server).
+await step('shift timings set in the dashboard: checked, offered only with the chosen packages, booked at their times', async () => {
+  const before = (await call('/api/admin/package-list', { cookie: ADMIN_COOKIE })).data.shiftTimings;
+  const put = (body) => call('/api/admin/shift-timings', { method: 'PUT', cookie: ADMIN_COOKIE, body });
+  const sameDayNight = await put({ ...before, night: [...before.night, { start: '19:00', end: '23:00' }] });
+  const twice = await put({ ...before, day: [...before.day, { start: before.day[0].start, end: before.day[0].end }] });
+  const badPkg = await put({ ...before, day: [...before.day, { start: '12:00', end: '16:00', packages: ['nope'] }] });
+  const ok = await put({ ...before, day: [...before.day, { start: '12:00', end: '16:00', packages: ['trial-3'] }] });
+  const added = ok.data.shiftTimings?.day.find((t) => t.start === '12:00' && t.end === '16:00');
+  const keptIds = before.day.every((t) => ok.data.shiftTimings?.day.some((x) => x.id === t.id && x.start === t.start));
+  check('65 Shift timings: a night timing must end next morning, no timing twice, only real packages; saved ones keep their ids',
+    sameDayNight.status === 400 && twice.status === 400 && badPkg.status === 400 && ok.status === 200 && added?.packages?.[0] === 'trial-3' && keptIds,
+    `${sameDayNight.status} ${twice.status} ${badPkg.status} ${ok.status} ${JSON.stringify(added)} ${keptIds}`);
+  const F = await newFamily('Timing Family');
+  await addAddress(F);
+  const other = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { packageId: 'care-15', shiftId: added?.id }));
+  const paid = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { shiftId: added?.id }));
+  const shifts = (await stateOf(F)).nurseShifts ?? [];
+  check('    A timing for chosen packages is refused with another package, and booked at its own times with that package',
+    other.status === 409 && /no longer offered/.test(other.data.error) && paid.status === 200 && shifts.length === 3 && shifts.every((s) => s.start === '12:00' && s.end === '16:00'),
+    `${other.status} ${JSON.stringify(other.data).slice(0, 120)} ${paid.status} ${JSON.stringify(paid.data).slice(0, 120)} ${JSON.stringify(shifts.map((s) => s.start))}`);
+  await put(before);
+});
+
+// Last: it changes the admin password in this test database (never .env.local).
 await step('admin forgot password: an emailed link, once, sets a new password and ends every sign-in', async () => {
   const ip = '10.9.9.9';
+  // A second server copy on the same test database, started before the reset (like a pm2 cluster): it must take the
+  // new password too, not keep the old one from its own memory.
+  const SECOND = 'http://localhost:5199';
+  const second = /test/.test(process.env.MYSQL_DATABASE ?? '') ? spawn(process.execPath, ['server.mjs'], { stdio: 'ignore', env: { ...process.env,
+    PORT: '5199', CRADLEWELL_DEMO: '1', CRADLEWELL_FIXED_CLOCK: '1', CRADLEWELL_MAIL_TEST: '1', PINS_REQUIRED_FROM: '2026-12-01',
+    EXPO_PUSH_URL: 'http://localhost:5194/push', CRADLEWELL_CAL_TEST_URL: 'http://localhost:5197/v2', NURSE_BACKEND_URL: 'http://localhost:5196' } }) : null;
+  try {
+  for (let i = 0; second && i < 60 && !await fetch(`${SECOND}/api/health`).then((r) => r.ok, () => false); i++) await new Promise((r) => setTimeout(r, 500));
   const mails = async () => (await call('/api/app/test/outbox')).data.mails;
   const before = (await mails()).length;
   const wrong = await call('/api/admin/forgot', { method: 'POST', ip, body: { email: 'someone@example.net' } });
@@ -647,7 +679,14 @@ await step('admin forgot password: an emailed link, once, sets a new password an
   check('    A wrong link or short password is refused; the link sets the password once; old sign-ins and the old password stop working',
     bad.status === 400 && short.status === 400 && same.status === 400 && done.status === 200 && again.status === 400 && oldCookie === false && oldPw.status === 401 && newPw.status === 200,
     `${bad.status} ${short.status} ${done.status} ${again.status} ${oldCookie} ${oldPw.status} ${newPw.status}`);
-  check('    A test server never writes .env.local', readFileSync('.env.local', 'utf8') === ENV);
+  const newCookie = newPw.headers.get('set-cookie')?.split(';')[0];
+  const oldOn2 = await call('/api/admin/login', { base: SECOND, method: 'POST', ip: '10.9.9.13', body: ADMIN });
+  const newOn2 = await call('/api/admin/login', { base: SECOND, method: 'POST', ip: '10.9.9.14', body: { email: ADMIN.email, password: pw } });
+  const cookieOn2 = (await call('/api/admin/me', { base: SECOND, cookie: newCookie })).data.signedIn;
+  check('    Another server copy, started before the reset, takes the new password and sign-in at once, not the old password',
+    !!second && oldOn2.status === 401 && newOn2.status === 200 && cookieOn2 === true, `${!!second} ${oldOn2.status} ${newOn2.status} ${cookieOn2}`);
+  check('    The reset never writes .env.local', readFileSync('.env.local', 'utf8') === ENV);
+  } finally { second?.kill(); }
 });
 
 const ok = results.filter((r) => r.startsWith('PASS')).length;

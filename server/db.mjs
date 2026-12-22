@@ -2,7 +2,7 @@
 // Settings come from environment variables or .env.local (never committed):
 //   MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, ADMIN_PASSWORD
 // Defaults match the private dev server started by `npm run db` (127.0.0.1:3307, root, no password).
-import { readFileSync, existsSync, appendFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
@@ -27,15 +27,6 @@ if (!process.env.ADMIN_PASSWORD) {
   process.env.ADMIN_PASSWORD = randomBytes(6).toString('base64url');
   appendFileSync(ENV_FILE, `\n# Admin dashboard password (local only, not committed)\nADMIN_PASSWORD=${process.env.ADMIN_PASSWORD}\n`);
   console.log(`Created an admin dashboard password and saved it in ${ENV_FILE}.`);
-}
-
-// Saves one setting in .env.local (replacing its line, or adding one), e.g. a new admin password.
-export function saveEnvValue(name, value) {
-  const text = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, 'utf8') : '';
-  const line = `${name}="${value}"`; // the reader above takes off the quotes
-  const re = new RegExp(`^[ \\t]*${name}[ \\t]*=.*$`, 'm');
-  writeFileSync(`${ENV_FILE}.tmp`, re.test(text) ? text.replace(re, () => line) : `${text}\n${line}\n`);
-  renameSync(`${ENV_FILE}.tmp`, ENV_FILE);
 }
 
 export const config = {
@@ -300,6 +291,13 @@ const SCHEMA = [
     booking_id VARCHAR(30) NOT NULL, nurse_id VARCHAR(20) NOT NULL, date DATE NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (booking_id, nurse_id, date)
+  )`,
+  // The admin password set with "Forgot password?" (server/api.mjs, loadSavedPassword). One row.
+  `CREATE TABLE IF NOT EXISTS admin_password (
+    id TINYINT PRIMARY KEY COMMENT 'always 1',
+    hash VARCHAR(200) NOT NULL COMMENT 'scrypt:<salt hex>:<hash hex>',
+    env_mark CHAR(64) NOT NULL COMMENT 'which ADMIN_PASSWORD it replaced: a hand-changed ADMIN_PASSWORD wins again',
+    changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   )`,
 ];
 

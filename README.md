@@ -17,7 +17,7 @@ npm run db       # terminal 1: private MySQL on 127.0.0.1:3307 (data in %LOCALAP
 npm start        # terminal 2: app http://localhost:5173  ·  dashboard http://localhost:5173/admin
 ```
 
-- On first start the server creates the `cradlewell` database, its tables and the demo data. Sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD` from `.env.local`. That file is not committed; if the password is missing, a random one is created there.
+- On first start the server creates the `cradlewell` database, its tables and the demo data. Sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD` from `.env.local`. That file is not committed; if the password is missing, a random one is created there. A password set with "Forgot password?" is kept in the database (table `admin_password`), so every server copy uses it; changing `ADMIN_PASSWORD` in `.env.local` and restarting picks that one again.
 - To use another MySQL server, set `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD` and `MYSQL_DATABASE` in `.env.local`.
 - `npm run db:reset` deletes the database. The next `npm start` loads the demo data again.
 - **Overview:** today's sessions and home visits, items that need action (absent nurses, replacement requests, enquiries, care ending soon, reschedules), and charts.

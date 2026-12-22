@@ -1,6 +1,6 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES, shiftOptionsFor } from './catalog.js';
 import { slotState, onLeave, clashesWithMine } from './slots.js';
 import { withOffer, nursingTarget } from './offers.js';
 import { checkNurse, validateRange, earliestStart, MAX_RANGE_DAYS } from './nursing.js';
@@ -59,8 +59,11 @@ export const shiftOption = (shiftType, shiftId) =>
 export const firstCareDay = (now, n, pkg) => earliestStart(now, shiftOption(n.shiftType, n.shiftId)?.start, pkg.weeklyOff);
 // The package rules for the chosen dates, with that first day. Checked again when paying (the time may have passed).
 // Dates must be real calendar days ('2026-12-1' would sort before '2026-12-08' and pass the text comparisons).
-export const nursingDatesError = (pkg, n, now) => (pkg.shiftTypes && !pkg.shiftTypes.includes(n.shiftType)
+// The timing must be one of the shift timings (an extension keeps the family's own timing, whatever package it takes).
+export const nursingDatesError = (pkg, n, now, extension = false) => (pkg.shiftTypes && !pkg.shiftTypes.includes(n.shiftType)
   ? `${pkg.name} is not offered for ${n.shiftType === 'night' ? 'night' : 'day'} shifts. Please choose another package.`
+  : !(extension ? SHIFT_OPTIONS[n.shiftType] ?? [] : shiftOptionsFor(pkg, n.shiftType)).some((t) => t.id === n.shiftId)
+  ? 'That shift timing is no longer offered with this package. Please choose a timing again.'
   : !validDateTime(n.start, '00:00') || !validDateTime(n.end, '00:00')
   ? 'Choose the start and end dates again.'
   : validateRange(pkg, n.start, n.end, now.date, firstCareDay(now, n, pkg)));
@@ -250,7 +253,7 @@ export function confirmConsultBooking(db, draft, pay) {
 
 export function confirmNursingBooking(db, draft, pay) {
   const { now, nowMs } = pay;
-  const datesError = getNursingPackage(draft.nursing?.packageId) ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : 'Choose a care package.';
+  const datesError = getNursingPackage(draft.nursing?.packageId) ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now, !!draft.extendsBookingId) : 'Choose a care package.';
   if (datesError) return { db: draft.reservationId ? releaseReservation(db, draft.reservationId) : db, error: datesError };
   // An extension only ever extends one of this family's own care plans.
   if (draft.extendsBookingId && !nursingPlans(db).some((b) => b.id === draft.extendsBookingId)) {

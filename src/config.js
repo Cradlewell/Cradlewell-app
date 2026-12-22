@@ -79,6 +79,7 @@ export const SHIFT_OPTIONS = {
     { id: 'd-0800', start: '08:00', end: '16:00' },
     { id: 'd-0900', start: '09:00', end: '17:00' },
     { id: 'd-1000', start: '10:00', end: '18:00' },
+    { id: 'd-1200', start: '14:00', end: '20:00' }, // a shorter (6-hour) day shift
     { id: 'd-1800', start: '18:00', end: '02:00' }, // ends after midnight, like the night shifts
   ],
   night: [

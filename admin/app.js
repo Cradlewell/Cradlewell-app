@@ -1189,6 +1189,7 @@ function PackagesPage() {
   const [tab, setTab] = useState('nursing');
   const [edit, setEdit] = useState(null);
   const [pricesOpen, setPricesOpen] = useState(false);
+  const [timingsOpen, setTimingsOpen] = useState(false);
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
   const svc = Object.fromEntries(d.services.map((s) => [s.id, s.name]));
@@ -1199,7 +1200,8 @@ function PackagesPage() {
       <div class="seg" role="tablist">${[['nursing', 'Nursing care'], ['pregnancy', 'Pregnancy care']].map(([k, l]) =>
         html`<button role="tab" aria-selected=${tab === k} class=${tab === k ? 'on' : ''} onClick=${() => setTab(k)}>${l}</button>`)}</div>
       ${tab === 'pregnancy' && html`<button class="btn" style="margin-left:auto" onClick=${() => setPricesOpen(true)}><${Icon} name="indian-rupee" size=${16} />Session prices</button>`}
-      <button class="btn primary" style=${tab === 'nursing' ? 'margin-left:auto' : ''} onClick=${() => setEdit({ kind: tab })}><${Icon} name="plus" size=${16} />Add package</button>
+      ${tab === 'nursing' && html`<button class="btn" style="margin-left:auto" onClick=${() => setTimingsOpen(true)}><${Icon} name="clock" size=${16} />Shift timings</button>`}
+      <button class="btn primary" onClick=${() => setEdit({ kind: tab })}><${Icon} name="plus" size=${16} />Add package</button>
     </div>
     ${tab === 'nursing' ? html`<div class="card table-wrap"><table>
       <thead><tr><th>Package</th><th class="num">Service days</th><th style="text-align:right">Day shift</th><th style="text-align:right">Night shift</th><th>Comes with</th><th>Status</th><th><span class="sr">Delete</span></th></tr></thead>
@@ -1225,7 +1227,52 @@ function PackagesPage() {
       `}
     ${edit?.kind === 'nursing' && html`<${NursingPackageForm} pkg=${edit} onClose=${() => setEdit(null)} />`}
     ${edit?.kind === 'pregnancy' && html`<${PregnancyPackageForm} pkg=${edit} d=${d} onClose=${() => setEdit(null)} />`}
-    ${pricesOpen && html`<${PregnancyPricesForm} d=${d} onClose=${() => setPricesOpen(false)} />`}`;
+    ${pricesOpen && html`<${PregnancyPricesForm} d=${d} onClose=${() => setPricesOpen(false)} />`}
+    ${timingsOpen && html`<${ShiftTimingsForm} d=${d} onClose=${() => setTimingsOpen(false)} />`}`;
+}
+
+// The shift timings families choose from when they book a nurse: day and night, each for all packages or chosen ones.
+function ShiftTimingsForm({ d, onClose }) {
+  const [f, setF] = useState(() => ({ day: d.shiftTimings.day.map((t) => ({ ...t, packages: t.packages ?? [] })), night: d.shiftTimings.night.map((t) => ({ ...t, packages: t.packages ?? [] })) }));
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const setT = (type, i, patch) => setF((x) => ({ ...x, [type]: x[type].map((t, j) => (j === i ? { ...t, ...patch } : t)) }));
+  const add = (type) => setF((x) => ({ ...x, [type]: [...x[type], { start: type === 'day' ? '09:00' : '21:00', end: type === 'day' ? '17:00' : '06:00', packages: [] }] }));
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await api('/admin/shift-timings', { method: 'PUT', body: f }); toast('Shift timings saved. The app shows them within a few seconds.'); refreshAll(); onClose(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const length = (t) => {
+    const m = /^\d\d:\d\d$/.test(t.start) && /^\d\d:\d\d$/.test(t.end) ? (toMin(t.end) - toMin(t.start) + 1440) % 1440 : 0;
+    return m ? `${+(m / 60).toFixed(2)} hrs${t.end < t.start ? ' · ends next day' : ''}` : '';
+  };
+  const section = (type, icon, title) => {
+    const pkgs = d.nursing.filter((p) => p.shiftTypes.includes(type));
+    return html`<fieldset><legend><${Icon} name=${icon} size=${14} /> ${title}</legend>
+      ${f[type].map((t, i) => html`<div class="card" style="padding:12px;margin-bottom:8px">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input class="input" style="width:130px" type="time" step="900" aria-label=${`${title} ${i + 1} starts`} value=${t.start} onInput=${(e) => setT(type, i, { start: e.target.value })} />
+          <span class="small">to</span>
+          <input class="input" style="width:130px" type="time" step="900" aria-label=${`${title} ${i + 1} ends`} value=${t.end} onInput=${(e) => setT(type, i, { end: e.target.value })} />
+          <span class="small muted grow">${length(t)}</span>
+          <button class="btn sm" aria-label=${`Remove ${title} ${i + 1}`} disabled=${f[type].length === 1} onClick=${() => setF((x) => ({ ...x, [type]: x[type].filter((_, j) => j !== i) }))}><${Icon} name="trash-2" size=${15} /></button>
+        </div>
+        <div class="small muted" style="margin:10px 0 6px">Offered with</div>
+        <div class="checks">
+          <label class=${`check ${!t.packages.length ? 'on' : ''}`}><input type="checkbox" checked=${!t.packages.length} onChange=${() => setT(type, i, { packages: [] })} />All packages</label>
+          ${pkgs.map((p) => { const on = t.packages.includes(p.id); return html`<label class=${`check ${on ? 'on' : ''}`}><input type="checkbox" checked=${on}
+            onChange=${() => setT(type, i, { packages: on ? t.packages.filter((x) => x !== p.id) : [...t.packages, p.id] })} />${p.name}</label>`; })}
+        </div>
+      </div>`)}
+      ${f[type].length < 12 && html`<button class="btn sm" onClick=${() => add(type)}>+ Add ${type} timing</button>`}
+    </fieldset>`;
+  };
+  return html`<${Modal} wide title="Shift timings" onClose=${onClose}
+    footer=${html`${err && html`<div class="alert bad grow" role="alert" style="padding:8px 12px">${err}</div>`}<button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy} onClick=${save}>${busy ? 'Saving…' : 'Save timings'}</button>`}>
+    <p class="small muted" style="margin:0 0 16px">Families choose one of these when they book a nurse. A timing for chosen packages shows only with those packages. Bookings already made keep their times; the price stays the package price.</p>
+    ${section('day', 'sun', 'Day shift')}
+    ${section('night', 'moon', 'Night shift')}
+  <//>`;
 }
 
 // Deleting a package: families can no longer book it; bookings already made with it keep it.

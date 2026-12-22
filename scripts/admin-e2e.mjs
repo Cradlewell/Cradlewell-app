@@ -261,6 +261,26 @@ await step('payments', async () => {
   await shot('a09-payments');
 });
 
+await step('shift timings', async () => {
+  await p.hash('/packages'); await sleep(900);
+  await p.click('Shift timings'); await sleep(400);
+  check('12 Shift timings: day and night timings, each offered with all packages or chosen ones',
+    await p.evaluate(`(() => { const m = document.querySelector('.modal')?.innerText ?? ''; return ['Day shift', 'Night shift', 'All packages', '15-Day Care', '+ Add day timing'].every((k) => m.includes(k)); })()`));
+  await p.click('+ Add day timing');
+  // The new timing (last day row): 2 PM to 6 PM, for 15-Day Care only.
+  await p.evaluate(`(() => { const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+    const card = [...document.querySelectorAll('.modal fieldset')][0].querySelectorAll('.card'); const last = card[card.length - 1];
+    const [a, b] = last.querySelectorAll('input[type=time]'); set(a, '14:00'); set(b, '18:00'); })()`);
+  await sleep(200);
+  await p.evaluate(`(() => { const card = [...document.querySelectorAll('.modal fieldset')][0].querySelectorAll('.card'); const last = card[card.length - 1];
+    [...last.querySelectorAll('label.check')].find((l) => l.innerText.trim() === '15-Day Care').querySelector('input').click(); })()`);
+  await sleep(200);
+  await shot('a10-shift-timings');
+  await p.click('Save timings'); await sleep(900);
+  const saved = (await api('/admin/package-list')).shiftTimings.day.find((t) => t.start === '14:00');
+  check('    A new timing is saved with its package', saved?.end === '18:00' && saved.packages?.join() === 'care-15', JSON.stringify(saved));
+});
+
 const errors = p.errors.filter((e) => !/favicon|Unauthorized|Conflict/.test(e)); // 401/409 come from the deliberate wrong-password and refused-removal checks
 console.log(results.join('\n'));
 console.log(`\n${results.filter((r) => r.startsWith('PASS')).length}/${results.length} passed${errors.length ? `, JS errors: ${errors.join(' | ')}` : ''}`);

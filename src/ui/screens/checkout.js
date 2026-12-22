@@ -87,7 +87,7 @@ export function Review() {
 
   const price = priceSummary(amount, deal?.discount ?? 0);
   // The care dates are checked again: the first shift may have started while the family was paying.
-  const datesError = isNursing ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now) : null;
+  const datesError = isNursing ? nursingDatesError(getNursingPackage(draft.nursing.packageId), draft.nursing, now, !!draft.extendsBookingId) : null;
   // The invoice is billed to an address: nurse care uses its care address; anything else paid needs one. The family picks
   // one of their saved addresses (draft.billingAddressId, default the first) or adds a new one here.
   const billing = !isNursing && price.total > 0;

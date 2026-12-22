@@ -4,7 +4,7 @@ import rules from '../data/eligibility.js';
 import professionals from '../data/professionals.js';
 import nurses from '../data/nurses.js';
 import packages from '../data/packages.js';
-import { DEMO_MODE } from '../config.js';
+import { DEMO_MODE, SHIFT_OPTIONS } from '../config.js';
 import { fmtTimeRange } from './dates.js';
 
 export { services, rules, professionals, nurses };
@@ -113,6 +113,20 @@ export function setPackageEdits(list) {
   const prices = packages.pregnancyPrices;
   for (const k of Object.keys(prices)) delete prices[k];
   Object.assign(prices, copy(BUILT_PACKAGES.prices), copy(list.find((e) => e.kind === 'pregnancy-prices')?.data ?? {}));
+  // Shift timings set in the dashboard (kind 'shift-timings', data { day: [...], night: [...] }) replace the built-in ones.
+  const timings = list.find((e) => e.kind === 'shift-timings')?.data;
+  for (const t of ['day', 'night']) SHIFT_OPTIONS[t].splice(0, SHIFT_OPTIONS[t].length, ...copy(timings?.[t]?.length ? timings[t] : BUILT_SHIFTS[t]));
+}
+const BUILT_SHIFTS = copy(SHIFT_OPTIONS);
+
+// The shift timings a family can choose with a package: { id, start, end, packages? }. A timing with packages is only
+// for those packages (e.g. 12 PM to 6 PM with 15 and 30 days); one without is for all of them. A package left with
+// none (e.g. one added later) gets them all, so it can always be booked.
+const timingFor = (t, pkg) => !t.packages?.length || t.packages.includes(pkg?.id);
+export function shiftOptionsFor(pkg, shiftType) {
+  const all = SHIFT_OPTIONS[shiftType] ?? [];
+  const mine = all.filter((t) => timingFor(t, pkg));
+  return mine.length ? mine : all;
 }
 
 // Pregnancy care: combination packages only. For a month: the ones on sale now.

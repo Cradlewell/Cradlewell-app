@@ -3,7 +3,7 @@ import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
 import { ProfileSheet } from './pro.js';
 import { nursingTarget } from '../../lib/offers.js';
-import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat } from '../../lib/catalog.js';
+import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat, shiftOptionsFor } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, NURSE_LIMIT_MESSAGE } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
@@ -74,7 +74,9 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
   const pick = (pkg) => {
     const prev = (!draft.extendsBookingId && draft.nursing) || {};
     const shiftType = pkg.shiftTypes.includes(shift) ? shift : pkg.shiftTypes[0];
-    const shiftId = SHIFT_OPTIONS[shiftType].some((s) => s.id === prev.shiftId) ? prev.shiftId : (shiftType === 'day' ? 'd-0900' : 'n-2100');
+    // The timing chosen before if this package offers it, else 9 AM / 9 PM, else the package's first timing.
+    const offered = shiftOptionsFor(pkg, shiftType);
+    const shiftId = (offered.find((s) => s.id === prev.shiftId) ?? offered.find((s) => s.id === (shiftType === 'day' ? 'd-0900' : 'n-2100')) ?? offered[0])?.id;
     // Keep a start date the customer chose before if it still works; otherwise the first possible day.
     const first = firstCareDay(now, { shiftType, shiftId }, pkg);
     const start = prev.start && !validateRange(pkg, prev.start, serviceDates(prev.start, pkg.serviceDays, pkg.weeklyOff).at(-1), now.date, first) ? prev.start : first;
@@ -144,7 +146,7 @@ export function NursingDates() {
   const pkg = getNursingPackage(n.packageId);
   const suggestedEnd = n.start ? serviceDates(n.start, pkg.serviceDays, pkg.weeklyOff).at(-1) : null;
   const first = firstCareDay(now, n, pkg);
-  const error = nursingDatesError(pkg, n, now);
+  const error = nursingDatesError(pkg, n, now, !!draft.extendsBookingId);
   const shift = shiftOption(n.shiftType, n.shiftId);
   const address = db.addresses.find((a) => a.id === n.addressId);
   const days = n.start && n.end && n.end >= n.start ? countServiceDays(n.start, n.end, pkg.weeklyOff) : 0;
@@ -184,7 +186,7 @@ export function NursingDates() {
       ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
 
       <div class="field"><label>Preferred ${n.shiftType === 'night' ? 'night' : 'day'} shift timings</label>
-        <div class="stack-sm">${SHIFT_OPTIONS[n.shiftType].map((s) => html`<button class=${`opt ${n.shiftId === s.id ? 'selected' : ''}`} onClick=${() => pickTiming(s.id)}>
+        <div class="stack-sm">${(draft.extendsBookingId ? SHIFT_OPTIONS[n.shiftType] : shiftOptionsFor(pkg, n.shiftType)).map((s) => html`<button class=${`opt ${n.shiftId === s.id ? 'selected' : ''}`} onClick=${() => pickTiming(s.id)}>
           <span class="radio"></span>${fmtTimeRange(s.start, s.end)}${n.shiftType === 'night' ? html`<span class="muted small">(ends next morning)</span>` : s.end < s.start ? html`<span class="muted small">(ends after midnight)</span>` : ''}</button>`)}</div>
       </div>
 
@@ -231,7 +233,7 @@ export function NurseList() {
   const [profile, setProfile] = useState(null); // the nurse whose profile is open over the list
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
-  const invalid = !pkg || nursingDatesError(pkg, n, now);
+  const invalid = !pkg || nursingDatesError(pkg, n, now, !!draft.extendsBookingId);
   // Also when the dates stop being valid while the list is open (e.g. today's shift has just started).
   useEffect(() => {
     if (!invalid) return;

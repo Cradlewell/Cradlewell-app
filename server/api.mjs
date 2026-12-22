@@ -1,8 +1,9 @@
 // REST API: /api/app/* for the phone app (sync), /api/admin/* for the dashboard (login required).
-import { randomBytes, timingSafeEqual, createHash, createHmac } from 'node:crypto';
+import { randomBytes, timingSafeEqual, createHash, createHmac, scrypt } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { connect, db, insertPro, proToRow, bumpVersion, saveEnvValue } from './db.mjs';
+import { promisify } from 'node:util';
+import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
 import { mailOn, sendMail, outbox } from './mail.mjs';
 import { familyPins, missedPins, heldVisits } from './visit-codes.mjs';
 import { razorpayOn, createOrder, fetchPayment, orderPayments, capturePayment, refundPayment, signatureOk, methodLabel, paymentRef } from './razorpay.mjs';
@@ -13,7 +14,7 @@ import {
 } from './accounts.mjs';
 import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, shiftRow, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, moveToExtraDays, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
-import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY } from '../src/config.js';
+import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY, SHIFT_OPTIONS } from '../src/config.js';
 import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
@@ -59,8 +60,31 @@ async function readJson(req, limit = 8 * 1024 * 1024) {
 // ends every sign-in. Token: <kind>-<expiry ms, base 36>-<random hex>-<signature hex> (also the reset link's token).
 const SESSION_HOURS = 12;
 const digest = (s) => createHash('sha256').update(String(s)).digest();
+const scryptAsync = promisify(scrypt);
+
+// A password set with "Forgot password?" is kept in the database (admin_password: a scrypt hash), so every server copy
+// (pm2 cluster) and every restart uses it, also when ADMIN_PASSWORD comes from pm2's own settings. It counts while
+// ADMIN_PASSWORD stays what it was at the reset: changing ADMIN_PASSWORD by hand and restarting picks that one again.
+// Each copy reads it at most every 5 seconds, and always on sign-in, "Forgot password?" and the reset itself.
+let saved = { row: null, at: 0 };
+const envMark = () => createHmac('sha256', process.env.AUTH_SECRET).update(`admin-env:${process.env.ADMIN_PASSWORD ?? ''}`).digest('hex');
+async function loadSavedPassword(fresh = false) {
+  if (!fresh && Date.now() - saved.at < 5e3) return;
+  try {
+    await connect();
+    const [[row]] = await db().query('SELECT hash, env_mark FROM admin_password WHERE id = 1');
+    saved = { row: row ?? null, at: Date.now() };
+  } catch { saved.at = Date.now(); } // database down: keep what this copy knew, try again in 5 seconds
+}
+const savedHash = () => (saved.row && saved.row.env_mark === envMark() ? saved.row.hash : null);
+async function passwordIs(pw) {
+  const h = savedHash();
+  if (!h) return !!process.env.ADMIN_PASSWORD && timingSafeEqual(digest(pw), digest(process.env.ADMIN_PASSWORD));
+  const [, salt, hex] = h.split(':');
+  return timingSafeEqual(await scryptAsync(String(pw), Buffer.from(salt, 'hex'), 32), Buffer.from(hex, 'hex'));
+}
 const adminSig = (s) => createHmac('sha256', process.env.AUTH_SECRET)
-  .update(`admin:${(process.env.ADMIN_EMAIL ?? '').toLowerCase()}:${process.env.ADMIN_PASSWORD ?? ''}:${s}`).digest('hex');
+  .update(`admin:${(process.env.ADMIN_EMAIL ?? '').toLowerCase()}:${savedHash() ?? process.env.ADMIN_PASSWORD ?? ''}:${s}`).digest('hex');
 function adminToken(kind, minutes) {
   const s = `${kind}-${(Date.now() + minutes * 60e3).toString(36)}-${randomBytes(12).toString('hex')}`;
   return `${s}-${adminSig(s)}`;
@@ -124,6 +148,7 @@ export async function handleApi(req, res, url) {
     // A broken address (e.g. "%E0") is a bad request, never a crash.
     let params;
     try { params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(url.pathname.match(r.re)[i + 1])])); } catch { throw fail(400, 'Bad address.'); }
+    if (cookieToken(req)) await loadSavedPassword();
     if (r.admin && !isAdmin(req)) return send(res, 401, { error: 'Please sign in.' });
     const p = url.pathname;
     if (p.startsWith('/api/admin/') && writes(req) && !fromDashboard(req)) return send(res, 403, { error: 'This change must be made from the dashboard.' });
@@ -725,7 +750,7 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
       if (!draft.nursing || !d.addresses.some((a) => a.id === draft.nursing.addressId)) return { error: 'Choose the address where the nurse will come.' };
       const pkg = getNursingPackage(draft.nursing.packageId);
       if (!pkg || !shiftOption(draft.nursing.shiftType, draft.nursing.shiftId)) return { error: 'Choose a care package and a shift again.' };
-      const datesError = nursingDatesError(pkg, draft.nursing, ctx.now); // before any day-by-day work on dates from the app
+      const datesError = nursingDatesError(pkg, draft.nursing, ctx.now, !!draft.extendsBookingId); // before any day-by-day work on dates from the app
       if (datesError) return { error: datesError };
       const req = nursingRequest(d, draft.nursing);
       if (!req.pkg || !req.dates.length) return { error: 'Choose the care dates again.' };
@@ -1367,8 +1392,9 @@ route('GET', '/api/app/cal/slots', async ({ req, query }) => {
 // ===== Admin: login ============================================================================
 route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
   rateLimit(clientIp(req), 'admin', 10, 15 * 60e3, 'Too many sign-in tries. Please wait 15 minutes.');
+  await loadSavedPassword(true);
   const emailOk = timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest((process.env.ADMIN_EMAIL ?? '').toLowerCase()));
-  const passOk = timingSafeEqual(digest(body.password ?? ''), digest(process.env.ADMIN_PASSWORD));
+  const passOk = await passwordIs(String(body.password ?? ''));
   if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD || !emailOk || !passOk) { await new Promise((r) => setTimeout(r, 400)); throw fail(401, 'Wrong email or password.'); }
   const token = adminToken('session', SESSION_HOURS * 60);
   res.setHeader('Set-Cookie', `cw_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_HOURS * 3600}${secure(req)}`);
@@ -1376,8 +1402,8 @@ route('POST', '/api/admin/login', noDb(async ({ req, body, res }) => {
 }), { admin: false });
 
 // "Forgot password?": a link to ADMIN_EMAIL (server/mail.mjs), good for 30 minutes and once. The new password is saved
-// as ADMIN_PASSWORD in .env.local (not on test servers) and every dashboard sign-in ends. The answer is the same whether
-// or not the email is the admin's. The link always uses PUBLIC_URL, never the request's own address.
+// in the database (admin_password, see loadSavedPassword) and every dashboard sign-in ends. The answer is the same
+// whether or not the email is the admin's. The link always uses PUBLIC_URL, never the request's own address.
 // The link's token is signed with the current password (adminToken), so once the password changes it no longer works,
 // on every server copy and after a restart; the new password must differ from the old one for that.
 const RESET_MIN = 30;
@@ -1386,6 +1412,7 @@ route('POST', '/api/admin/forgot', noDb(async ({ req, body }) => {
   if (!mailOn()) throw fail(503, 'Email is not set up on the server yet (SMTP settings in .env.local). Until then, change ADMIN_PASSWORD in .env.local and restart the server.');
   const admin = (process.env.ADMIN_EMAIL ?? '').trim().toLowerCase();
   if (admin && timingSafeEqual(digest(String(body.email ?? '').trim().toLowerCase()), digest(admin))) {
+    await loadSavedPassword(true);
     const token = adminToken('reset', RESET_MIN);
     const base = (process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 5173}`).replace(/\/$/, '');
     await sendMail({ to: process.env.ADMIN_EMAIL, subject: 'Reset your Cradlewell admin password',
@@ -1397,15 +1424,26 @@ route('POST', '/api/admin/forgot', noDb(async ({ req, body }) => {
 // POST /api/admin/reset-password { token, password (10 to 200 characters) } -> { ok }
 route('POST', '/api/admin/reset-password', noDb(async ({ req, body }) => {
   rateLimit(clientIp(req), 'admin-reset', 10, 15 * 60e3, 'Too many tries. Please wait 15 minutes.');
+  await loadSavedPassword(true);
   const token = String(body.token ?? '');
   if (!adminTokenOk(token, 'reset') || spent.has(token)) throw fail(400, 'This link has expired or was already used. Ask for a new one.');
   const pw = String(body.password ?? '');
   if (pw.length < 10 || pw.length > 200) throw fail(400, 'Use 10 to 200 characters.');
   if (/[\u0000-\u001f\u007f]/.test(pw)) throw fail(400, 'The password cannot contain line breaks or tabs.');
-  if (pw === process.env.ADMIN_PASSWORD) throw fail(400, 'Choose a password different from the current one.');
+  if (await passwordIs(pw)) throw fail(400, 'Choose a password different from the current one.');
+  const salt = randomBytes(16);
+  const row = { hash: `scrypt:${salt.toString('hex')}:${(await scryptAsync(pw, salt, 32)).toString('hex')}`, env_mark: envMark() };
   spend(token);
-  if (process.env.CRADLEWELL_MAIL_TEST !== '1') saveEnvValue('ADMIN_PASSWORD', pw);
-  process.env.ADMIN_PASSWORD = pw; // new signing key: every sign-in and reset link so far stops working
+  try {
+    await connect();
+    await db().query(`INSERT INTO admin_password (id, hash, env_mark) VALUES (1, ?, ?)
+      ON DUPLICATE KEY UPDATE hash = VALUES(hash), env_mark = VALUES(env_mark)`, [row.hash, row.env_mark]);
+  } catch (e) {
+    spent.delete(token); // not saved: the link can be used again
+    console.error('Saving the new admin password failed:', e.message);
+    throw fail(503, 'Could not save the new password (database not reachable). Please try again.');
+  }
+  saved = { row, at: Date.now() }; // new signing key: every sign-in and reset link so far stops working
   return { ok: true };
 }), { admin: false });
 
@@ -2375,7 +2413,7 @@ route('GET', '/api/admin/package-list', async () => {
   return {
     nursing: packageData.nursing.filter((p) => !p.extension && !p.removed).map((p) => ({ ...p, builtIn: isBuiltInPackage(p.id) }))
       .sort((a, b) => !!a.withExpert - !!b.withExpert || a.serviceDays - b.serviceDays),
-    pregnancy, prices: packageData.pregnancyPrices,
+    pregnancy, prices: packageData.pregnancyPrices, shiftTimings: SHIFT_OPTIONS,
     services: pregnancyServices().map((s) => { const counts = sessionCounts(s.id); return { id: s.id, name: s.name, counts, inUse: used.has(s.id) }; }),
   };
 });
@@ -2440,6 +2478,46 @@ route('PUT', '/api/admin/pregnancy-prices', async ({ body }) => {
   if (missing) throw fail(400, `${getService(missing.serviceId)?.name ?? missing.serviceId} needs a price for ${missing.sessions} sessions.`);
   await savePackage('pregnancy-prices', 'pregnancy-prices', merged);
   return { ok: true };
+});
+
+// --- shift timings: the times a family can choose for its nurse's day or night shifts --------------------------
+// Saved as package_edits 'shift-timings' ({ day: [...], night: [...] }) in place of the built-in ones (src/config.js).
+// Each: { id, start, end, packages? }: with packages, only for those nursing packages; without, for all of them.
+// Bookings already made keep their own times. An edited timing keeps its id, so a booking in progress follows it.
+const TIMING_RE = /^([01]\d|2[0-3]):(00|15|30|45)$/;
+route('PUT', '/api/admin/shift-timings', async ({ body }) => {
+  await loadServices();
+  const sold = packageData.nursing.filter((p) => !p.extension && !p.removed);
+  const out = {};
+  for (const type of ['day', 'night']) {
+    const list = Array.isArray(body?.[type]) ? body[type] : [];
+    if (!list.length) throw fail(400, `Add at least one ${type} shift timing.`);
+    if (list.length > 12) throw fail(400, `Use at most 12 ${type} shift timings.`);
+    const timings = list.map((t) => {
+      const start = String(t?.start ?? ''); const end = String(t?.end ?? '');
+      if (!TIMING_RE.test(start) || !TIMING_RE.test(end)) throw fail(400, `Enter the start and end time of each ${type} timing (in steps of 15 minutes).`);
+      const label = fmtTimeRange(start, end);
+      const hours = ((toMin(end) - toMin(start) + 1440) % 1440) / 60;
+      if (hours < 2 || hours > 14) throw fail(400, `${label}: a shift must be 2 to 14 hours long.`);
+      if (type === 'night' && end > start) throw fail(400, `${label}: a night shift must end the next morning.`);
+      const packages = [...new Set((Array.isArray(t.packages) ? t.packages : []).map(String))];
+      if (packages.some((id) => !sold.some((p) => p.id === id && p.shiftTypes.includes(type)))) throw fail(400, `${label}: choose packages that are sold for ${type} shifts.`);
+      return { id: String(t.id ?? ''), start, end, label, ...(packages.length ? { packages } : {}) };
+    });
+    const dup = timings.find((t, i) => timings.findIndex((x) => x.start === t.start && x.end === t.end) !== i);
+    if (dup) throw fail(400, `${dup.label} is in the ${type} timings twice.`);
+    // Ids: an existing one is kept (once); a new timing gets d-0900 / n-2100 style, longer if that is taken.
+    const ids = new Set();
+    for (const t of timings) if (new RegExp(`^${type[0]}-[0-9a-z-]{1,20}$`).test(t.id) && !ids.has(t.id)) ids.add(t.id); else t.id = '';
+    for (const t of timings.filter((x) => !x.id)) {
+      const base = `${type[0]}-${t.start.replace(':', '')}`;
+      t.id = [base, `${base}-${t.end.replace(':', '')}`].find((x) => !ids.has(x)) ?? `${base}-${randomBytes(3).toString('hex')}`;
+      ids.add(t.id);
+    }
+    out[type] = timings.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end)).map(({ label: _l, ...t }) => t);
+  }
+  await savePackage('shift-timings', 'shift-timings', out);
+  return { ok: true, shiftTimings: out };
 });
 
 // --- offers: money off expert services between two dates, shown as the first Home banner in the app ---------
