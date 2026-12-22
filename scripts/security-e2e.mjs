@@ -660,16 +660,18 @@ await step('live tracking: the map stays on when the nurse reaches the home, unt
   const track = async () => (await call(`/api/app/track?customer=${F.customerId}&booking=${booking}&date=${date}`, { token: F.token })).data;
   try {
     await c.query(`INSERT INTO nurse_shifts (nurse_id, date, start, end, shift_type, customer_id, booking_id) VALUES ('CW-N-TRK', ?, '15:00', '23:00', 'day', ?, ?)`, [date, F.customerId, booking]);
+    // She set out from close by: her live position is still within 300 m of her starting point.
+    await c.query('REPLACE INTO nurse_locations (nurse_id, start_lat, start_lng, start_ms, lat, lng, accuracy, at_ms) VALUES (?, 12.9, 77.6, ?, 12.9005, 77.6, 10, ?)', ['CW-N-TRK', Date.now(), Date.now()]);
     const before = await track();
     await c.query('INSERT INTO nurse_arrivals (booking_id, date, arrived_at) VALUES (?, ?, ?)', [booking, date, `${date} 15:40:00`]);
     const arrived = await track();
     await c.query('INSERT INTO shift_checks (booking_id, date, checked_in_at) VALUES (?, ?, ?)', [booking, date, `${date} 15:50:00`]);
     const checkedIn = await track();
-    check('66 Tracking: on before she arrives; still on (reached) once she reaches the home; off when she checks in with the PIN',
-      before.open === true && before.arrivedAt === null && arrived.open === true && arrived.arrivedAt === '15:40' && arrived.trip?.status === 'reached'
+    check('66 Tracking: on before she arrives (hidden near where she set out); at the door she shows on the map until she checks in with the PIN',
+      before.open === true && before.arrivedAt === null && before.live === null && arrived.open === true && arrived.live?.lat != null && arrived.arrivedAt === '15:40' && arrived.trip?.status === 'reached'
       && checkedIn.open === false && checkedIn.checkedInAt === '15:50',
       `${JSON.stringify(before).slice(0, 80)} | ${JSON.stringify(arrived).slice(0, 160)} | ${JSON.stringify(checkedIn)}`);
-  } finally { await c.end(); }
+  } finally { await c.query("DELETE FROM nurse_locations WHERE nurse_id = 'CW-N-TRK'"); await c.end(); }
 });
 
 // Last: it changes the admin password in this test database (never .env.local).

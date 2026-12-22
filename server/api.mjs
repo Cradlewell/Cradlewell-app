@@ -325,9 +325,11 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   const since = Date.now() - (absMin(t.date, t.time) - (absMin(s.date, s.start) - TRACK_BEFORE_MIN)) * 60e3;
   const start = loc?.start_lat != null ? { lat: Number(loc.start_lat), lng: Number(loc.start_lng) } : null;
   // Her live position shows only once she is more than 300 m from her starting point (normally her own home), so the
-  // family never sees where she lives, only that she has not set out yet.
+  // family never sees where she lives, only that she has not set out yet. Near the family's own home (within 300 m) or
+  // once she has reached it, it always shows: she is at their door, whatever her starting point (it may be close by).
   const fresh = loc?.at_ms != null && Number(loc.at_ms) >= since ? { lat: Number(loc.lat), lng: Number(loc.lng) } : null;
-  const raw = fresh && (!start || distanceKm(fresh, start) > 0.3) ? fresh : null;
+  const atDoor = fresh && (arrivedAt || (home && distanceKm(fresh, home) <= 0.3));
+  const raw = fresh && (atDoor || !start || distanceKm(fresh, start) > 0.3) ? fresh : null;
   const trip = await tripNow(s, home, raw);
   const live = raw && { ...trip.dot, accuracy: loc.accuracy, agoSec: Math.max(0, Math.round((Date.now() - Number(loc.at_ms)) / 1000)) };
   const from = raw ? 'live' : start ? 'start' : null;
