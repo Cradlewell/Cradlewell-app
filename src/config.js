@@ -15,9 +15,10 @@ export const DEMO_CLOCK = { date: '2026-12-03', time: '15:52' };
 export const JOIN_WINDOW_MIN = 10;
 // Nurse visits: the check-in PIN opens 1 hour before the shift starts, the check-out PIN 1 hour before it ends.
 export const PIN_OPENS_BEFORE_MIN = 60;
-// The family's app shows the check-in PIN until the shift ends and the check-out PIN (after check-in) until 3 hours after
-// it ends. A PIN still not entered 3 hours after the shift ends goes to the care team (Missed PINs in the dashboard).
-export const MISSED_PIN_AFTER_MIN = 180;
+// The family's app shows the check-in PIN until the shift ends and the check-out PIN (after check-in) until it is entered.
+// A PIN still not entered when the shift ends goes to the care team at once (Missed PINs in the dashboard): minutes
+// after the end; 0 = as soon as the shift ends.
+export const MISSED_PIN_AFTER_MIN = 0;
 export const RESCHEDULE_CUTOFF_MIN = 60; // online sessions can be rescheduled until 1 hour before they start
 export const MAX_RESCHEDULES = 2; // each expert session can be rescheduled at most this many times
 

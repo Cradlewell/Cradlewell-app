@@ -2,7 +2,7 @@
 // The family's app shows a 4-digit PIN for a visit: the check-in PIN from 1 hour before the shift starts until it ends,
 // then, only once the nurse has checked in, a different check-out PIN from 1 hour before the shift ends until it is entered.
 // The server accepts each PIN from its opening time, with no closing time.
-// A PIN not entered 3 hours after the shift ends (MISSED_PIN_AFTER_MIN) also goes to the care team (Missed PINs in the
+// A PIN not entered when the shift ends (MISSED_PIN_AFTER_MIN after it, now 0) also goes to the care team (Missed PINs in the
 // dashboard, with both PINs), and the visit stays on the family's Home until both are entered. While a nurse has a
 // missed or unfinished visit to a family, the family's app shows no PINs for her later visits there ("held"); those
 // PINs are in the dashboard too. A backup or new nurse's visits have their own PINs as usual and are not held up.
@@ -88,7 +88,7 @@ export async function familyPins(customerId, today, now = { date: today, time: '
 
 const nowAbsOf = (now) => absMin(now.date, now.time);
 
-// For the dashboard (Missed PINs): visits with a PIN still not entered 3 hours after the shift ended, and visits whose
+// For the dashboard (Missed PINs): visits with a PIN still not entered when the shift ended, and visits whose
 // PINs the family's app holds back because the same nurse has an earlier visit there not finished (from 1 hour before
 // they start). Oldest first, with both PINs. why: 'missed' | 'held'.
 export async function missedPins(now) {

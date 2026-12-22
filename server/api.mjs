@@ -1672,7 +1672,7 @@ async function pinBoard(L, homeToday, leaves, t) {
 }
 
 // ===== Admin: missed PINs =======================================================================
-// Visits whose check-in or check-out PIN was still not entered 3 hours after the shift ended, and visits whose PINs the
+// Visits whose check-in or check-out PIN was still not entered when the shift ended (MISSED_PIN_AFTER_MIN), and visits whose PINs the
 // family's app holds back (the same nurse has an earlier visit there not finished): nurse, family, shift and both PINs,
 // so the care team can give the nurse the PIN to enter in her app.
 route('GET', '/api/admin/missed-pins', async () => {

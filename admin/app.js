@@ -1949,7 +1949,7 @@ function Pager({ p, noun }) {
 }
 
 // Payments
-// Missed PINs: visits whose check-in or check-out PIN was still not entered 3 hours after the shift ended, and visits
+// Missed PINs: visits whose check-in or check-out PIN was still not entered when the shift ended, and visits
 // whose PINs the family's app holds back because the same nurse has an earlier visit there not finished. Both PINs are
 // shown so the care team can give them to the nurse to enter in her app; a visit leaves the list once both are entered.
 // The nurse app's admin dashboard (attendance, schedules, leave and profile edits) from the nurse server, inside this page.

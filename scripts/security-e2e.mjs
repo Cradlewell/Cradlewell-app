@@ -335,6 +335,18 @@ await step('missed PINs: shown to the care team, entered late, and they hold bac
     `${JSON.stringify(lateOut.data)} ${JSON.stringify(pins)} ${JSON.stringify(list)}`);
 });
 
+await step('missed PINs: in the dashboard as soon as the shift ends', async () => {
+  // Fixed test clock 2026-12-03 15:52: one visit ended at 15:30 (22 minutes ago), another ends at 16:00.
+  const E = await newFamily('Echo Family');
+  const ended = `ME-${tag}`, going = `MG-${tag}`;
+  await addShifts(E, ended, 'CW-N-008', [{ date: '2026-12-03', start: '08:00', end: '15:30' }]);
+  await addShifts(E, going, 'CW-N-009', [{ date: '2026-12-03', start: '08:00', end: '16:00' }]);
+  const list = (await call('/api/admin/missed-pins', { cookie: ADMIN_COOKIE })).data.list ?? [];
+  const m = list.find((v) => v.bookingId === ended);
+  check('68 Missed PINs: a check-in not entered shows for the care team right after the shift ends, not before',
+    m?.why === 'missed' && m.step === 'check-in' && !list.some((v) => v.bookingId === going), JSON.stringify(list.filter((v) => [ended, going].includes(v.bookingId))));
+});
+
 await step('one family cannot take booking or enquiry numbers from another (audit 2)', async () => {
   const X = await newFamily('Xray Family');
   const Y = await newFamily('Yankee Family');
