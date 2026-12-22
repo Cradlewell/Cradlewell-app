@@ -1,6 +1,6 @@
 import { html, useState, Icon, navigate, rupees, canGoBack } from '../core.js';
 import { useStore } from '../../store.js';
-import { Avatar, TopBar, Empty, StatusChip, LocateButton } from '../components.js';
+import { Avatar, TopBar, Empty, StatusChip, LocateButton, ask } from '../components.js';
 import { getPerson, professionals, babyAges, stageLabel, bookingTitle } from '../../lib/catalog.js';
 import { displayStatus } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange } from '../../lib/dates.js';
@@ -56,7 +56,7 @@ export function Profile() {
     <div class="list">
       <button class="list-row quiet" onClick=${() => navigate('/profile/delete')}>
         <span class="ic"><${Icon} name="user-x" size=${18} /></span><span class="grow">Delete Account</span><${Icon} name="chevron-right" size=${18} /></button>
-      <button class="list-row danger" onClick=${() => { if (confirm('Log out of Cradlewell?')) logout(); }}>
+      <button class="list-row danger" onClick=${async () => { if (await ask('Log out of Cradlewell?', { yes: 'Log out' })) logout(); }}>
         <span class="ic"><${Icon} name="log-out" size=${18} /></span><span class="grow">Logout</span></button>
     </div>
     <div class="card row help-card">
@@ -174,8 +174,8 @@ function Addresses() {
   // An address the nurse still comes to (a nursing booking with visits from today on) stays: Extend care uses it.
   const inUse = (a) => db.bookings.some((b) => b.address?.id === a.id && b.status !== 'cancelled'
     && db.sessions.some((s) => s.bookingId === b.id && s.status !== 'cancelled' && s.date >= now.date));
-  const remove = (a) => {
-    if (!confirm(`Delete the address "${a.label}"?`)) return;
+  const remove = async (a) => {
+    if (!await ask(`Delete the address "${a.label}"?`, { yes: 'Delete', danger: true })) return;
     setDb((d) => ({ ...d, addresses: d.addresses.filter((x) => x.id !== a.id) }));
     toast('Address deleted.');
   };
@@ -368,8 +368,8 @@ function Refunds() {
 function DeleteAccount() {
   const { db, setDb, toast, now: today } = useStore();
   const sent = (db.enquiries ?? []).find((e) => e.type === 'delete-account' && e.status === 'received');
-  const request = () => {
-    if (!confirm('Send a request to delete your Cradlewell account?')) return;
+  const request = async () => {
+    if (!await ask('Send a request to delete your Cradlewell account?', { yes: 'Send request', danger: true })) return;
     const now = today.date; // India date (toISOString would give the UTC date before 05:30)
     setDb((d) => ({ ...d, enquiries: [...(d.enquiries ?? []), { id: `Q-${Date.now()}`, type: 'delete-account', status: 'received', createdAt: now,
       note: 'Customer asked to delete the account from Profile.', phone: d.customer.mobile }] }));

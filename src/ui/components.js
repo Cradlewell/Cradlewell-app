@@ -191,6 +191,28 @@ export function LocateButton({ setForm }) {
   </div>`;
 }
 
+// The app's own "Are you sure?" box, used instead of the browser's confirm(): that one is titled with the web address
+// ("admin.cradlewell.com says"), or the phone app's hidden one. Answers true (yes) or false (no, the backdrop, Esc).
+export function ask(text, { yes = 'OK', no = 'Cancel', danger = false } = {}) {
+  return new Promise((done) => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const esc = (e) => { if (e.key === 'Escape') close(false); };
+    const close = (v) => { removeEventListener('keydown', esc); render(null, el); el.remove(); done(v); };
+    addEventListener('keydown', esc);
+    render(html`<div class="ack-back ask-back" onClick=${(e) => e.target === e.currentTarget && close(false)}>
+      <div class="ask-box" role="alertdialog" aria-modal="true" aria-labelledby="ask-t">
+        <p id="ask-t">${text}</p>
+        <div class="ask-btns">
+          <button class="btn" onClick=${() => close(false)}>${no}</button>
+          <button class=${`btn ${danger ? 'danger-solid' : 'primary'}`} onClick=${() => close(true)}>${yes}</button>
+        </div>
+      </div>
+    </div>`, el);
+    el.querySelector('.ask-btns .btn:last-child')?.focus();
+  });
+}
+
 // Shows its children in a layer of their own on <body>, above the app's screens and bottom menu.
 function OnTop({ children }) {
   const el = useRef(null);

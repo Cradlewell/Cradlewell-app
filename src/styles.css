@@ -1031,6 +1031,12 @@ button.visit { cursor: pointer; }
 .ack-box h2 { margin: 0 0 12px; font-size: 19px; color: #1E2130; }
 .ack-box p { margin: 0 0 18px; color: #5B6070; line-height: 1.5; }
 .ack-box p.ack-lead { margin-bottom: 10px; }
+/* "Are you sure?" (ask() in components.js): the app's own box instead of the browser's, which shows the web address. */
+.ask-back { z-index: 110; }
+.ask-box { width: 100%; max-width: 340px; background: #fff; border-radius: 20px; padding: 22px 18px 18px; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+.ask-box p { margin: 0 0 20px; font-size: 16px; line-height: 1.45; color: #1E2130; font-weight: 500; }
+.ask-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.btn.danger-solid { background: var(--bad); color: #fff; border-color: var(--bad); }
 /* Extra care day: old end date struck through, new end date in blue. */
 .ack-dates { margin: 0 0 18px; padding: 4px 16px; background: #F5F6FA; border-radius: 14px; text-align: left; }
 .ack-dates div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 14px 0; }

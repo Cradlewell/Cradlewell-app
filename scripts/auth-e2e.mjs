@@ -23,7 +23,7 @@ const api = (path, init = {}) => fetch(`${BASE}api${path}`, { ...init, headers: 
 const post = (path, b, headers = {}) => api(path, { method: 'POST', headers, body: JSON.stringify(b) });
 const lastCode = (mobile) => api(`/app/test/code?mobile=${mobile}`).then((r) => r.data.code);
 const forgetCode = (mobile) => api(`/app/test/code?mobile=${mobile}`, { method: 'DELETE' });
-const signOut = async () => { await p.hash('/profile'); await p.evaluate('window.confirm = () => true'); await p.click('Logout'); await sleep(500); };
+const signOut = async () => { await p.hash('/profile'); await p.click('Logout'); await p.click('Log out', '.ask-box button'); await sleep(500); };
 // The whole sign-in on screen: mobile number, Send OTP, the code from the "SMS".
 const signInUI = async (mobile) => {
   await forgetCode(mobile);
