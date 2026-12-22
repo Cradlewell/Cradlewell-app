@@ -607,6 +607,8 @@ button.visit { cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {
   button.visit { transition: transform .2s var(--ease), box-shadow .2s var(--ease); }
   button.visit:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+  .visit-chat { transition: transform .2s var(--ease); }
+  .visit-wrap:has(> button.visit:hover) .visit-chat { transform: translateY(-2px); } /* moves with its card */
 }
 .nurse-visits .card-grid, .expert-sessions .card-grid { align-items: stretch; }
 
@@ -688,6 +690,11 @@ button.visit { cursor: pointer; }
 .visit-pin { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 10px; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: var(--lavender); color: var(--primary-dark); }
 .visit-pin b { font-size: 22px; letter-spacing: 0.18em; font-variant-numeric: tabular-nums; justify-self: end; }
 .visit-pin .tiny { grid-column: 1 / -1; }
+/* Home > Nurse visits: the message button with the unread count, over the card on the nurse's name line. */
+.visit-wrap { position: relative; display: grid; }
+.visit-chat { position: absolute; top: 36px; right: 42px; width: 32px; height: 32px; border-radius: 50%; border: 1px solid #E3E5ED; background: #fff; color: var(--primary); display: grid; place-items: center; cursor: pointer; box-shadow: 0 2px 6px -2px rgba(31, 41, 75, 0.12); }
+.card.visit.has-chat .visit-name { padding-right: 44px; margin-top: 4px; line-height: 32px; } /* room for the button */
+.visit-chat .vd-badge { top: -2px; right: -8px; }
 
 /* Home (new customers): Meet our experts, How Cradlewell works */
 .meet-experts { display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 6px; margin: 0 -2px; scrollbar-width: none; }
