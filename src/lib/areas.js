@@ -14,6 +14,8 @@ export function servedArea(address, spot = address) {
   if (named) return named.name;
   const p = { lat: Number(spot?.lat), lng: Number(spot?.lng) };
   if (spot?.lat == null || spot?.lng == null || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) return undefined;
-  const near = SERVICE_AREAS.find((a) => a.at.some(([lat, lng]) => distanceKm(p, { lat, lng }) <= SERVICE_RADIUS_KM));
+  // The nearest served area within SERVICE_RADIUS_KM of the spot (straight line).
+  const km = (a) => Math.min(...a.at.map(([lat, lng]) => distanceKm(p, { lat, lng })));
+  const near = SERVICE_AREAS.map((a) => ({ name: a.name, km: km(a) })).filter((a) => a.km <= SERVICE_RADIUS_KM).sort((x, y) => x.km - y.km)[0];
   return near ? near.name : null;
 }

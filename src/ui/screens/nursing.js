@@ -1,4 +1,4 @@
-import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees, goBack } from '../core.js';
+import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
 import { ProfileSheet } from './pro.js';
@@ -7,7 +7,7 @@ import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, sw
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, NURSE_LIMIT_MESSAGE } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
-import { SHIFT_OPTIONS, SERVICE_AREAS, SUPPORT } from '../../config.js';
+import { SHIFT_OPTIONS } from '../../config.js';
 import { servedArea } from '../../lib/areas.js';
 import { spotOf } from '../../lib/location.js';
 
@@ -170,7 +170,6 @@ export function NursingDates() {
     let area = servedArea(a);
     if (area === undefined) { setChecking(true); area = servedArea(a, await spotOf(a)); setChecking(false); }
     if (area !== null) return true;
-    setDraft({ notServedArea: a.area?.trim() || '' });
     navigate('/book/nursing/not-served');
     return false;
   };
@@ -242,29 +241,18 @@ export function NursingDates() {
   </div>`;
 }
 
-// The care address is not in or near an area we serve (src/lib/areas.js).
+// The care address is not in or near an area we serve (src/lib/areas.js): a picture, one line, and Back to home.
 export function NotServed() {
-  const { draft } = useStore();
-  const area = draft.notServedArea;
-  const tel = SUPPORT.phone.replace(/[^\d+]/g, '');
   return html`<div>
-    <${TopBar} title="Care address" />
-    <div class="page">
-      <div class="card empty">
-        <div class="ic"><${Icon} name="map-pin" size=${26} /></div>
-        <h2 class="not-served-title">We're not in ${area || 'your area'} yet</h2>
-        <div class="muted">Our nurses visit homes in and around the areas below. We're coming to more of Bengaluru very soon.</div>
-      </div>
-      <section class="card stack-sm" aria-label="Areas we serve">
-        <div class="section-title">Areas we serve</div>
-        <ul class="area-chips">${SERVICE_AREAS.map((a) => html`<li>${a.name}</li>`)}</ul>
+    <${TopBar} title="" />
+    <div class="page ns">
+      <section class="ns-hero" aria-labelledby="ns-title">
+        <div class="ns-art"><img src="assets/home/illustrations/nurse.jpg" alt="" /><span class="ns-badge"><${Icon} name="map-pin" size=${20} /></span></div>
+        <h2 id="ns-title">We're not in your area yet</h2>
+        <p>Coming soon to more of Bengaluru.</p>
       </section>
-      <div class="alert info small" role="note"><${Icon} name="bell" size=${18} />
-        <span>Want care at this address? Tell us and we'll let you know when we reach your area:
-          ${tel && html` call <a href=${`tel:${tel}`}>${SUPPORT.phone}</a> or`} email <a href=${`mailto:${SUPPORT.email}`}>${SUPPORT.email}</a>.</span></div>
-      <div class="stack-sm">
-        <button class="btn primary block" onClick=${() => goBack()}>Use a different address</button>
-        <button class="btn soft block" onClick=${() => navigate('/')}>Back to home</button>
+      <div class="ns-cta">
+        <button class="btn primary block" onClick=${() => navigate('/')}>Back to home</button>
       </div>
     </div>
   </div>`;
