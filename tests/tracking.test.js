@@ -53,7 +53,7 @@ describe('route and trip status', () => {
     expect(tripStatus({ live: {}, leftM: 3000, sec: 600 })).toBe('on_the_way');
     expect(tripStatus({ live: {}, leftM: 900, sec: 170 })).toBe('arriving');
     expect(tripStatus({ live: {}, leftM: 350, sec: 300 })).toBe('arriving');
-    expect(tripStatus({ live: {}, leftM: 60, sec: 20 })).toBe('reached');
+    expect(tripStatus({ live: {}, leftM: 60, sec: 20 })).toBe('arriving'); // at the door: still arriving until the PIN
     expect(tripStatus({ checkedIn: true, live: {} })).toBe('checked_in');
   });
 });

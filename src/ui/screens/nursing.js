@@ -1,4 +1,4 @@
-import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees } from '../core.js';
+import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees, goBack } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
 import { ProfileSheet } from './pro.js';
@@ -7,7 +7,9 @@ import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, sw
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
 import { nursingRequest, nurseCtx, shiftOption, firstCareDay, nursingDatesError, nurseLimitReached, NURSE_LIMIT_MESSAGE } from '../../lib/bookings.js';
 import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js';
-import { SHIFT_OPTIONS } from '../../config.js';
+import { SHIFT_OPTIONS, SERVICE_AREAS, SUPPORT } from '../../config.js';
+import { servedArea } from '../../lib/areas.js';
+import { spotOf } from '../../lib/location.js';
 
 // The first care day (also the default start date) and the package date rules live in lib/bookings.js,
 // so paying checks them again.
@@ -135,8 +137,9 @@ export function NursePackageList({ withExpert, from = '/book/nursing' }) {
 }
 
 export function NursingDates() {
-  const { db, now, draft, setNursing, setDb } = useStore();
+  const { db, now, draft, setNursing, setDb, setDraft } = useStore();
   const n = draft.nursing;
+  const [checking, setChecking] = useState(false); // looking up whether we serve the address
   const back = draft.nurseBack ?? '/book/nursing';
   useEffect(() => { if (!n?.packageId) replace(back); }, []);
   const [adding, setAdding] = useState(!db.addresses.length);
@@ -160,8 +163,19 @@ export function NursingDates() {
     const move = n.start && (n.start < f || (n.start === first && f < first));
     setNursing(move ? { shiftId, start: f, end: serviceDates(f, pkg.serviceDays, pkg.weeklyOff).at(-1) } : { shiftId });
   };
-  const saveAddress = () => {
-    if (!addrOk) return;
+  // Not in or near one of our areas: the "not in your area yet" screen instead. A typed address with no listed area
+  // name is placed on the map first; when the map cannot place it, the family can go on (the care team checks it).
+  const served = async (a) => {
+    if (draft.extendsBookingId) return true; // care already given at this home
+    let area = servedArea(a);
+    if (area === undefined) { setChecking(true); area = servedArea(a, await spotOf(a)); setChecking(false); }
+    if (area !== null) return true;
+    setDraft({ notServedArea: a.area?.trim() || '' });
+    navigate('/book/nursing/not-served');
+    return false;
+  };
+  const saveAddress = async () => {
+    if (!addrOk || checking || !(await served(addr))) return;
     const id = `A-${Date.now()}`;
     setDb((d) => ({ ...d, addresses: [...d.addresses, { id, city: 'Bengaluru', ...addr }] }));
     setNursing({ addressId: id });
@@ -203,7 +217,7 @@ export function NursingDates() {
                 <div class="field"><label for="ar">Area *</label><input id="ar" class="input" placeholder="e.g. Whitefield" value=${addr.area} onInput=${(e) => setAddr({ ...addr, area: e.target.value })} /></div>
                 <div class="field"><label for="pc">Pincode *</label><input id="pc" class="input" inputmode="numeric" maxlength="6" value=${addr.pincode} onInput=${(e) => setAddr({ ...addr, pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })} /></div>
               </div>
-              <div class="btn-row">${db.addresses.length > 0 && html`<button class="btn soft" onClick=${() => setAdding(false)}>Cancel</button>`}<button class="btn primary" disabled=${!addrOk} onClick=${saveAddress}>Save address</button></div>
+              <div class="btn-row">${db.addresses.length > 0 && html`<button class="btn soft" onClick=${() => setAdding(false)}>Cancel</button>`}<button class="btn primary" disabled=${!addrOk || checking} onClick=${saveAddress}>${checking ? html`<span class="spin"></span> Checking…` : 'Save address'}</button></div>
             </div>`
           : html`<button class="link-btn" style="align-self:flex-start" onClick=${() => setAdding(true)}><${Icon} name="plus" size=${16} /> Add a new address</button>`}
         ${addrError && html`<div class="alert info small" role="status"><${Icon} name="map-pin" size=${18} /><span>${addrError}</span></div>`}
@@ -222,7 +236,35 @@ export function NursingDates() {
         </dl>
       </div>
       <div class="sticky-cta">
-        <button class="btn primary block" disabled=${!!error || !!addrError} onClick=${() => navigate('/book/nursing/nurses')}>${addrError && !error ? 'Add the care address to continue' : 'Find Available Nurses'}</button>
+        <button class="btn primary block" disabled=${!!error || !!addrError || checking} onClick=${async () => { if (await served(address)) navigate('/book/nursing/nurses'); }}>${checking ? html`<span class="spin"></span> Checking the address…` : addrError && !error ? 'Add the care address to continue' : 'Find Available Nurses'}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+// The care address is not in or near an area we serve (src/lib/areas.js).
+export function NotServed() {
+  const { draft } = useStore();
+  const area = draft.notServedArea;
+  const tel = SUPPORT.phone.replace(/[^\d+]/g, '');
+  return html`<div>
+    <${TopBar} title="Care address" />
+    <div class="page">
+      <div class="card empty">
+        <div class="ic"><${Icon} name="map-pin" size=${26} /></div>
+        <h2 class="not-served-title">We're not in ${area || 'your area'} yet</h2>
+        <div class="muted">Our nurses visit homes in and around the areas below. We're coming to more of Bengaluru very soon.</div>
+      </div>
+      <section class="card stack-sm" aria-label="Areas we serve">
+        <div class="section-title">Areas we serve</div>
+        <ul class="area-chips">${SERVICE_AREAS.map((a) => html`<li>${a.name}</li>`)}</ul>
+      </section>
+      <div class="alert info small" role="note"><${Icon} name="bell" size=${18} />
+        <span>Want care at this address? Tell us and we'll let you know when we reach your area:
+          ${tel && html` call <a href=${`tel:${tel}`}>${SUPPORT.phone}</a> or`} email <a href=${`mailto:${SUPPORT.email}`}>${SUPPORT.email}</a>.</span></div>
+      <div class="stack-sm">
+        <button class="btn primary block" onClick=${() => goBack()}>Use a different address</button>
+        <button class="btn soft block" onClick=${() => navigate('/')}>Back to home</button>
       </div>
     </div>
   </div>`;

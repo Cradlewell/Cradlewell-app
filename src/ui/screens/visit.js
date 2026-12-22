@@ -72,7 +72,7 @@ export function VisitDetails({ id }) {
   const onLeave = !s.coverFor && (db.nurseLeaves ?? []).some((l) => l.nurseId === s.proId && s.date >= l.from && s.date <= l.to);
   const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
   const checkedIn = info?.checkedInAt ?? v?.checkedInAt?.slice(11, 16) ?? null;
-  const arrived = info?.arrivedAt ?? v?.arrivedAt?.slice(11, 16) ?? null; // reached the home (from her live position)
+  const arrived = info?.arrivedAt ?? v?.arrivedAt?.slice(11, 16) ?? null; // reached the home (from her live position); shown as "arriving" until the PIN
 
   // The top of the screen: a status line, a big title and one line under it.
   const trip = info?.open ? info.trip ?? {} : null;
@@ -84,8 +84,6 @@ export function VisitDetails({ id }) {
   else if (onLeave) head = ['warn', 'Arranging a backup nurse', visitTitle(s, now), `${name} is away this day. We'll confirm a backup nurse soon.`];
   else if (v?.checkedOutAt || phase === 'done') head = ['grey', 'Completed', 'Visit completed', fmtTimeRange(s.start, s.end)];
   else if (checkedIn) head = ['ok', 'Visit in progress', `${name} is with you`, `Checked in at ${fmtTime(checkedIn)} · until ${fmtTime(s.end)}`];
-  else if (arrived) head = ['ok', 'Nurse has reached', 'At your door', `${name} reached your home at ${fmtTime(arrived)}`];
-  else if (trip && trip.status === 'reached') head = ['ok', 'Nurse has reached', 'At your door', `${name} has reached your home`];
   else if (trip && trip.status === 'arriving') head = ['ok', 'Nurse is arriving', mins > 1 ? `Arriving in ${mins} min` : 'Arriving now', [eta && `Expected arrival · ${eta}`, away].filter(Boolean).join(' · ')];
   else if (trip && trip.status === 'on_the_way') {
     head = trip.offRoute ? ['warn', 'Nurse is on the way', 'Took a different road', 'Finding a new route…']

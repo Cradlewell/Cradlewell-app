@@ -36,11 +36,11 @@ export function snapToRoute(p, line) {
   return { point: best.point, offM: best.offM, leftM: Math.max(0, along - best.at), k: best.k };
 }
 
-// Where the visit stands for the family's map: 'checked_in' | 'starting' (no live position yet) | 'reached' | 'arriving' | 'on_the_way'.
+// Where the visit stands for the family's map: 'checked_in' | 'starting' (no live position yet) | 'arriving' | 'on_the_way'.
+// No "reached": at the door she is still arriving until she checks in with the family's PIN.
 export function tripStatus({ checkedIn, live, leftM, sec }) {
   if (checkedIn) return 'checked_in';
   if (!live) return 'starting';
-  if (leftM != null && leftM <= 100) return 'reached';
   if ((sec != null && sec <= 180) || (leftM != null && leftM <= 400)) return 'arriving';
   return 'on_the_way';
 }

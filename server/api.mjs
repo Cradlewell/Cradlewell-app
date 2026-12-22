@@ -30,6 +30,7 @@ import { placeParts, googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
 import { trackOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
+import { servedArea } from '../src/lib/areas.js';
 import { asksFeedback } from '../src/lib/feedback.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
@@ -334,7 +335,7 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   const live = raw && { ...trip.dot, accuracy: loc.accuracy, agoSec: Math.max(0, Math.round((Date.now() - Number(loc.at_ms)) / 1000)) };
   const from = raw ? 'live' : start ? 'start' : null;
   const km = home && from ? Math.round(distanceKm(raw ?? start, home) * 10) / 10 : null;
-  return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, arrivedAt, trip: { status: arrivedAt ? 'reached' : trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
+  return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, arrivedAt, trip: { status: arrivedAt ? 'arriving' : trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
 }, { admin: false });
 
 // ===== Visit feedback: the nurse's 1 to 5 stars and what she could do better, asked as soon as she checks out =====
@@ -751,7 +752,10 @@ const testClock = (c) => (process.env.CRADLEWELL_FIXED_CLOCK === '1' && /^\d{4}-
 async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
     const m = String(method).slice(0, 20);
     if (draft.kind === 'nursing') {
-      if (!draft.nursing || !d.addresses.some((a) => a.id === draft.nursing.addressId)) return { error: 'Choose the address where the nurse will come.' };
+      const home = draft.nursing && d.addresses.find((a) => a.id === draft.nursing.addressId);
+      if (!home) return { error: 'Choose the address where the nurse will come.' };
+      // An address on the map outside every served area (src/lib/areas.js); extending care already given keeps its home.
+      if (!draft.extendsBookingId && servedArea(home) === null) return { error: "We don't provide nursing care at this address yet. Please choose an address in one of our service areas." };
       const pkg = getNursingPackage(draft.nursing.packageId);
       if (!pkg || !shiftOption(draft.nursing.shiftType, draft.nursing.shiftId)) return { error: 'Choose a care package and a shift again.' };
       const datesError = nursingDatesError(pkg, draft.nursing, ctx.now, !!draft.extendsBookingId); // before any day-by-day work on dates from the app
@@ -1206,7 +1210,7 @@ const placeCache = new Map();
 // Google (GOOGLE_GEOCODE_KEY in .env.local, Geocoding API turned on): building and street names are more exact in India.
 // Each lookup is a Google Geocoding request plus a Places Nearby request (both paid per request after the monthly free use).
 // Null when not set up or Google refuses, so OpenStreetMap answers instead.
-let googleWarned = false;
+let googleWarned = false; let osmWarned = false;
 async function googleAddress(lat, lng) {
   const key = process.env.GOOGLE_GEOCODE_KEY;
   if (!key) return null;
@@ -1232,13 +1236,41 @@ async function googlePlace(lat, lng) {
 async function osmAddress(lat, lng) {
   const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`;
   const r = await fetch(url, { headers: { 'User-Agent': 'Cradlewell app', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+  if (!r?.ok && !osmWarned) { osmWarned = true; console.log(`OpenStreetMap address lookup failed (${r ? `HTTP ${r.status}` : 'no answer'}); the app asks OpenStreetMap itself.`); }
   const data = r?.ok ? await r.json().catch(() => null) : null;
   return data?.address ? placeParts(data) : null;
+}
+// A typed address -> { lat, lng } (the care address check, src/lib/areas.js), or null when Google / OpenStreetMap can
+// only place it as the whole city (that would put every unknown address in the city centre).
+async function spotOfText(q) {
+  const key = process.env.GOOGLE_GEOCODE_KEY;
+  if (key) {
+    const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}&components=country:IN&language=en&key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+    const data = r?.ok ? await r.json().catch(() => null) : null;
+    if (data?.status === 'ZERO_RESULTS') return null;
+    const hit = data?.results?.[0];
+    if (hit) return hit.types.some((t) => /^(locality|administrative_area|country)/.test(t)) ? null : hit.geometry.location;
+  }
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=${encodeURIComponent(q)}`, { headers: { 'User-Agent': 'Cradlewell app', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) }).catch(() => null);
+  const hit = r?.ok ? (await r.json().catch(() => null))?.[0] : null;
+  return hit && !['city', 'state', 'country', 'county', 'state_district'].includes(hit.addresstype) ? { lat: Number(hit.lat), lng: Number(hit.lon) } : null;
 }
 route('GET', '/api/app/geocode', async ({ req, query }) => {
   rateLimit(clientIp(req), 'geocode', 30, 60e3);
   const who = tokenClaim(bearer(req))?.id;
   await ownOnly(req, who);
+  const q = query.get('q');
+  if (q != null) {
+    const text = String(q).trim().slice(0, 300);
+    if (!text) throw fail(400, 'Type the address first.');
+    const key = `q:${text.toLowerCase()}`;
+    if (placeCache.has(key)) return placeCache.get(key);
+    rateLimit(who ?? 'admin', 'geocode-family', 100, 3600e3, 'Too many address lookups. Please try again later.');
+    const out = (await spotOfText(text)) ?? {}; // {}: cannot tell where it is
+    if (placeCache.size > 500) placeCache.clear();
+    placeCache.set(key, out);
+    return out;
+  }
   const lat = Number(query.get('lat')), lng = Number(query.get('lng'));
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw fail(400, 'That location is not valid.');
   const key = `${lat.toFixed(5)},${lng.toFixed(5)}`; // about 1 metre: the exact spot under the pin

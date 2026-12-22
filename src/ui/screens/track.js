@@ -1,7 +1,8 @@
 // Track your nurse, like a delivery app: from 1 hour before a home nursing visit until the nurse checks in at the home (rules:
 // src/lib/tracking.js), a Google map (one map reused while the app is open; OpenStreetMap without a key) with the family's home, the nurse's live phone GPS position
 // (an arrow sliding the way she moves), the road route still to go (from OSRM: faded when she takes another road, then
-// recalculated), about how long she needs, and the steps On the way > Arriving > Reached > Checked in.
+// recalculated), about how long she needs, and the steps On the way > Arriving > Checked in (no "Reached": she has
+// arrived only when she checks in with the family's PIN).
 // Opened from Home > Nurse visits and from Visit Details ("Track nurse"). Needs the server (her position is there).
 import { html, useState, useEffect, useRef, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
@@ -47,11 +48,10 @@ export function useTrip(s, on = true) {
   return { info, err };
 }
 
-// The bubble above the crawling baby (her position): "8 mins away", "Arriving", "Reached"...
+// The bubble above the crawling baby (her position): "8 mins away", "Arriving now"...
 function etaText(info, name) {
   const t = info?.trip ?? {};
   const mins = t.sec != null ? Math.max(1, Math.round(t.sec / 60)) : null;
-  if (t.status === 'reached') return 'Reached';
   if (t.offRoute) return 'Finding a new route';
   if (t.status === 'arriving') return mins && mins > 1 ? `${mins} mins away` : 'Arriving now';
   return mins ? `${mins} min${mins === 1 ? '' : 's'} away` : esc(name);
@@ -123,12 +123,10 @@ export function TrackNurse({ id }) {
       on_the_way: trip.offRoute ? html`<span class="strong">${name} took a different road</span><span class="small muted">Finding a new route…</span>${updated}`
         : html`<span class="strong">${mins ? `Arriving in about ${mins} min` : `${name} is on the way`}</span>${trip.rerouted ? html`<span class="small route-new">Route updated · new arrival time ${mins} min</span>` : null}${updated}`,
       arriving: html`<span class="strong">${name} is arriving${mins && mins > 1 ? ` in ${mins} min` : ' now'}</span>${updated}`,
-      reached: html`<span class="strong">${info.arrivedAt ? `${name} reached your home at ${fmtTime(info.arrivedAt)}` : `${name} has reached your home`}</span>
-        <span class="small muted">The map stays on until she checks in with your PIN.</span>${updated}`,
     }[trip.status ?? 'starting'];
   }
-  const STEPS = [['on_the_way', 'On the way'], ['arriving', 'Arriving'], ['reached', 'Reached'], ['checked_in', 'Checked in']];
-  const stepAt = info?.checkedInAt ? 3 : info?.arrivedAt ? 2 : STEPS.findIndex(([k]) => k === trip.status);
+  const STEPS = [['on_the_way', 'On the way'], ['arriving', 'Arriving'], ['checked_in', 'Checked in']];
+  const stepAt = info?.checkedInAt ? 2 : STEPS.findIndex(([k]) => k === trip.status);
   const steps = html`<ol class="trip-steps" aria-label="Visit progress">
     ${STEPS.map(([k, label], i) => html`<li class=${i < stepAt ? 'done' : i === stepAt ? 'now' : ''} aria-current=${i === stepAt ? 'step' : undefined}>${label}</li>`)}
   </ol>`;
@@ -148,17 +146,7 @@ export function TrackNurse({ id }) {
         </div>
         ${steps}
       </section>`}
-      ${info?.arrivedAt && !info.open && !info.checkedInAt && html`<section class="card stack-sm" aria-live="polite">
-        <div class="row" style="gap:12px;align-items:flex-start">
-          <span class="loc-ic"><${Icon} name="house" size=${22} /></span>
-          <div class="grow" style="display:flex;flex-direction:column;gap:2px">
-            <span class="strong">${name} reached your home at ${fmtTime(info.arrivedAt)}</span>
-            <span class="small muted">Live tracking has ended for this visit.</span>
-          </div>
-        </div>
-        ${steps}
-      </section>`}
-      ${info && !info.open && !info.checkedInAt && !info.arrivedAt && html`<section class="card stack-sm">
+      ${info && !info.open && !info.checkedInAt && html`<section class="card stack-sm">
         <span class="strong">Tracking is not on right now</span>
         <span class="small muted">You can see where ${name} is from ${opensAt}, ${TRACK_BEFORE_MIN / 60} hour${TRACK_BEFORE_MIN === 60 ? '' : 's'} before the shift starts, until she checks in at your home.</span>
       </section>`}

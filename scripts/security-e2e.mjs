@@ -650,6 +650,18 @@ await step('shift timings chosen in a nursing package\'s form: checked, only for
     `${other.status} ${unticked.status} ${paid.status} ${JSON.stringify(paid.data).slice(0, 120)} ${JSON.stringify(shifts.map((s) => s.start))}`);
 });
 
+await step('care address: nursing is refused for an address on the map outside every service area', async () => {
+  const F = await newFamily('Far Family');
+  const home = (id, area, lat, lng) => ({ id, label: 'Home', line1: 'Flat 1', line2: 'Main Road', area, city: 'Bengaluru', pincode: '560067', lat, lng });
+  const c = await stateOf(F);
+  await call('/api/app/state', { method: 'PUT', token: F.token, body: { db: { ...c, addresses: [home('A-1', 'Hoskote', 13.0707, 77.7982), home('A-2', 'Munnekolala', 12.975, 77.695)] }, baseVersion: c.version } });
+  const far = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30'));
+  const near = await act(F, 'pay', nursing('CW-N-004', '2026-12-28', '2026-12-30', { addressId: 'A-2' }));
+  check('67 Care address: refused 30 km out (Hoskote), not refused for an unlisted area 1.8 km from Marathahalli',
+    far.status === 409 && /don't provide nursing care at this address/.test(far.data.error) && !/don't provide nursing care/.test(near.data?.error ?? ''),
+    `${far.status} ${JSON.stringify(far.data).slice(0, 120)} ${near.status} ${JSON.stringify(near.data).slice(0, 120)}`);
+});
+
 await step('live tracking: the map stays on when the nurse reaches the home, until she checks in with the PIN', async () => {
   if (!/test/.test(process.env.MYSQL_DATABASE ?? '')) throw new Error('needs MYSQL_DATABASE (a test database) to add a visit');
   const { config } = await import('../server/db.mjs');
@@ -667,8 +679,8 @@ await step('live tracking: the map stays on when the nurse reaches the home, unt
     const arrived = await track();
     await c.query('INSERT INTO shift_checks (booking_id, date, checked_in_at) VALUES (?, ?, ?)', [booking, date, `${date} 15:50:00`]);
     const checkedIn = await track();
-    check('66 Tracking: on before she arrives (hidden near where she set out); at the door she shows on the map until she checks in with the PIN',
-      before.open === true && before.arrivedAt === null && before.live === null && arrived.open === true && arrived.live?.lat != null && arrived.arrivedAt === '15:40' && arrived.trip?.status === 'reached'
+    check('66 Tracking: on before she arrives (hidden near where she set out); at the door she shows on the map, still "arriving", until she checks in with the PIN',
+      before.open === true && before.arrivedAt === null && before.live === null && arrived.open === true && arrived.live?.lat != null && arrived.arrivedAt === '15:40' && arrived.trip?.status === 'arriving'
       && checkedIn.open === false && checkedIn.checkedInAt === '15:50',
       `${JSON.stringify(before).slice(0, 80)} | ${JSON.stringify(arrived).slice(0, 160)} | ${JSON.stringify(checkedIn)}`);
   } finally { await c.query("DELETE FROM nurse_locations WHERE nurse_id = 'CW-N-TRK'"); await c.end(); }

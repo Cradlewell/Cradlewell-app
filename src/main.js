@@ -9,7 +9,7 @@ import { VisitDetails } from './ui/screens/visit.js';
 import { TrackNurse } from './ui/screens/track.js';
 import { FamilyChat } from './ui/screens/chat.js';
 import { BookStart, BookChoice, BookExpert, ServiceRouter, ExpertList, ConsultOptions, SlotPicker, Enquiry } from './ui/screens/book.js';
-import { NurseType, NursingPackages, NursingDates, NurseList } from './ui/screens/nursing.js';
+import { NurseType, NursingPackages, NursingDates, NotServed, NurseList } from './ui/screens/nursing.js';
 import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/checkout.js';
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 import { Auth } from './ui/screens/auth.js';
@@ -61,6 +61,7 @@ const ROUTES = [
   ['/book/nurse-type', NurseType, 'book'],
   ['/book/nursing', NursingPackages, 'book'],
   ['/book/nursing/dates', NursingDates, 'book'],
+  ['/book/nursing/not-served', NotServed, 'book'],
   ['/book/nursing/nurses', NurseList, 'book'],
   ['/book/review', Review, 'book'],
   ['/book/confirmed/:id', Confirmed, 'book'],

@@ -33,6 +33,38 @@ export const NURSE_REST_HOURS = 8;
 // Days ahead that count as "available soon" on the expert list.
 export const EXPERT_AVAILABILITY_WINDOW_DAYS = 7;
 
+// Areas of Bengaluru where nurses visit homes (src/lib/areas.js). A care address is served when its Area (or street)
+// names one of them, or when the address is within SERVICE_RADIUS_KM of one. Otherwise the family sees
+// "We're not in your area yet". also: other spellings families type. at: the area's centre [lat, lng]; a long road
+// has a few points along it.
+export const SERVICE_RADIUS_KM = 2.5;
+export const SERVICE_AREAS = [
+  { name: 'Whitefield', at: [[12.9698, 77.7500]] },
+  { name: 'Koramangala', also: ['Koramangla'], at: [[12.9352, 77.6245]] },
+  { name: 'Indiranagar', at: [[12.9719, 77.6412]] },
+  { name: 'HSR Layout', also: ['HSR'], at: [[12.9121, 77.6446]] },
+  { name: 'Marathahalli', also: ['Marthahalli', 'Marathalli'], at: [[12.9591, 77.6974]] },
+  { name: 'Electronic City', also: ['Electronics City'], at: [[12.8452, 77.6602]] },
+  { name: 'Jayanagar', also: ['Jaynagar'], at: [[12.9299, 77.5826]] },
+  { name: 'JP Nagar', also: ['Jayaprakash Nagar'], at: [[12.9077, 77.5851]] },
+  { name: 'Bannerghatta Road', also: ['Bannerghatta Main Road', 'BG Road'], at: [[12.9150, 77.6000], [12.8890, 77.5970], [12.8650, 77.5930]] },
+  { name: 'Sarjapur Road', also: ['Sarjapura Road', 'Sarjapur Main Road'], at: [[12.9200, 77.6720], [12.9070, 77.6870], [12.9010, 77.7110]] },
+  { name: 'Hebbal', at: [[13.0358, 77.5970]] },
+  { name: 'Yelahanka', at: [[13.1007, 77.5963]] },
+  { name: 'Rajajinagar', at: [[12.9915, 77.5545]] },
+  { name: 'Malleswaram', also: ['Malleshwaram'], at: [[13.0031, 77.5643]] },
+  { name: 'Basavanagudi', also: ['Basavangudi'], at: [[12.9416, 77.5755]] },
+  { name: 'Banashankari', also: ['Banshankari'], at: [[12.9255, 77.5468]] },
+  { name: 'BTM Layout', also: ['BTM'], at: [[12.9166, 77.6101]] },
+  { name: 'Bellandur', at: [[12.9257, 77.6762]] },
+  { name: 'Domlur', at: [[12.9609, 77.6387]] },
+  { name: 'Frazer Town', also: ['Fraser Town'], at: [[12.9986, 77.6150]] },
+  { name: 'KR Puram', also: ['Krishnarajapuram', 'Krishnarajapura'], at: [[13.0077, 77.6950]] },
+  { name: 'Bommanahalli', also: ['Bommanhalli'], at: [[12.9031, 77.6240]] },
+  { name: 'Nagarabhavi', also: ['Nagarbhavi'], at: [[12.9605, 77.5110]] },
+  { name: 'Vijayanagar', also: ['Vijaynagar'], at: [[12.9711, 77.5376]] },
+];
+
 // Demo test link only. Real meeting links come from Google Calendar / Meet in production.
 export const DEMO_MEET_URL = 'https://meet.google.com/';
 

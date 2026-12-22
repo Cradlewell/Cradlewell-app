@@ -36,15 +36,35 @@ function fromBrowser() {
 export const currentPosition = () => (window.ReactNativeWebView ? fromPhoneApp() : fromBrowser());
 
 // The address at a spot: { building, street, area, city, pincode, text } (see place.js); empty fields if not found.
+// The server's answer first (Google, more exact); when it has none (no answer, too many lookups, Google and
+// OpenStreetMap refused the server), the phone asks OpenStreetMap itself.
 export async function addressAt(lat, lng) {
   const base = apiBase();
+  const ask = async (url, headers = {}) => {
+    const r = await fetch(url, { headers }).catch(() => null);
+    if (r && !r.ok) console.warn(`Address lookup: HTTP ${r.status} from ${url.split('?')[0]}`);
+    const data = r?.ok ? await r.json().catch(() => null) : null;
+    const out = data?.address ? placeParts(data) : data; // the map service's own answer, or the server's (already in fields)
+    return out && (out.area || out.street || out.pincode) ? out : null;
+  };
+  return (base !== null && await ask(`${base}/api/app/geocode?lat=${lat}&lng=${lng}`, authHeaders()))
+    || await ask(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`)
+    || { building: '', street: '', area: '', city: '', pincode: '', text: '' };
+}
+
+// The spot { lat, lng } of a typed address, or null when the map service cannot place it more exactly than the city.
+export async function spotOf(a) {
+  const q = [a.line2, a.area, 'Bengaluru', `Karnataka ${a.pincode ?? ''}`.trim(), 'India'].filter(Boolean).join(', ');
+  const base = apiBase();
   const url = base === null
-    ? `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}` // no server: ask the map service directly
-    : `${base}/api/app/geocode?lat=${lat}&lng=${lng}`;
+    ? `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=${encodeURIComponent(q)}`
+    : `${base}/api/app/geocode?q=${encodeURIComponent(q)}`;
   const r = await fetch(url, { headers: base === null ? {} : authHeaders() }).catch(() => null);
   const data = r?.ok ? await r.json().catch(() => null) : null;
-  if (!data) return { building: '', street: '', area: '', city: '', pincode: '', text: '' };
-  return data.address ? placeParts(data) : data; // the map service's own answer, or the server's (already in fields)
+  const hit = Array.isArray(data) ? data[0] : data; // the map service's own list, or the server's one answer
+  if (!hit || ['city', 'state', 'country', 'county', 'state_district'].includes(hit.addresstype)) return null;
+  const lat = Number(hit.lat), lng = Number(hit.lng ?? hit.lon);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
 }
 
 // The Google map key from the server (null: no server, or none set up, so the map is OpenStreetMap). Asked once.
