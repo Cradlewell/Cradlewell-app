@@ -36,8 +36,8 @@ function fromBrowser() {
 export const currentPosition = () => (window.ReactNativeWebView ? fromPhoneApp() : fromBrowser());
 
 // The address at a spot: { building, street, area, city, pincode, text } (see place.js); empty fields if not found.
-// The server's answer first (Google, more exact); when it has none (no answer, too many lookups, Google and
-// OpenStreetMap refused the server), the phone asks OpenStreetMap itself.
+// From the server (Google) only; empty fields when it has no answer, and the family types the address. Only without a
+// server (the offline demo on a PC) does the phone ask OpenStreetMap.
 export async function addressAt(lat, lng) {
   const base = apiBase();
   const ask = async (url, headers = {}) => {
@@ -47,8 +47,8 @@ export async function addressAt(lat, lng) {
     const out = data?.address ? placeParts(data) : data; // the map service's own answer, or the server's (already in fields)
     return out && (out.area || out.street || out.pincode) ? out : null;
   };
-  return (base !== null && await ask(`${base}/api/app/geocode?lat=${lat}&lng=${lng}`, authHeaders()))
-    || await ask(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`)
+  return (base !== null ? await ask(`${base}/api/app/geocode?lat=${lat}&lng=${lng}`, authHeaders())
+    : await ask(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`))
     || { building: '', street: '', area: '', city: '', pincode: '', text: '' };
 }
 
@@ -67,6 +67,6 @@ export async function spotOf(a) {
   return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
 }
 
-// The Google map key from the server (null: no server, or none set up, so the map is OpenStreetMap). Asked once.
+// The Google map key from the server (null: no server, so the offline demo's map is OpenStreetMap). Asked once.
 let keyAsk = null;
 export const mapsKey = () => (keyAsk ??= apiBase() === null ? Promise.resolve(null) : authConfig(apiBase()).then((c) => c.mapsKey || null, () => { keyAsk = null; return null; }));

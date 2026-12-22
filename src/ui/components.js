@@ -200,10 +200,12 @@ function OnTop({ children }) {
   return null;
 }
 
-// The map: Google Maps when the server has a key for it (the map families know, with shops and buildings named),
-// otherwise Leaflet (vendor/leaflet.js) with OpenStreetMap. Either is loaded only when a map is first opened.
+// The map: Google Maps whenever the server has a key for it (always on the live server). When Google does not load or
+// refuses the key, the screen says the map could not load: never another map. Only without any key (the offline demo
+// and tests on a PC) is it Leaflet (vendor/leaflet.js) with OpenStreetMap. Either is loaded only when a map is first opened.
 let googleMaps = null;
-let googleRefused = false; // Google turned the key down: OpenStreetMap until the app is reloaded
+let googleRefused = false; // Google turned the key down: no map until the app is reloaded
+const NO_GOOGLE = 'Google Maps did not load';
 const loadGoogle = (key) => (googleMaps ??= new Promise((ok, no) => {
   window.cradlewellMapsReady = () => ok(window.google.maps);
   const s = document.createElement('script');
@@ -215,25 +217,24 @@ const loadGoogle = (key) => (googleMaps ??= new Promise((ok, no) => {
 // The tracking map (Track nurse, Visit Details): Google Maps, the same map reused for as long as the app is open, so
 // opening tracking again does not load (and pay for) a new map: Google counts each new map, not what moves on it. The
 // pins, tags and route are our own drawings on it (no Google lookups: the route comes from our server, the address from
-// the booking). Without a Google key, or when Google refuses it: OpenStreetMap. Same answer as openMap below.
+// the booking). Without a Google key: OpenStreetMap (offline demo only). Same answer as openMap below.
 let shared = null; // { div, m, g }: the one Google tracking map
 export async function openTrackMap(el, start, onRefused) {
-  const key = !googleRefused && await mapsKey();
+  const key = await mapsKey();
   if (key) {
-    try {
-      const g = await loadGoogle(key);
-      window.gm_authFailure = () => { googleRefused = true; shared?.div.remove(); shared = null; onRefused(); };
-      if (!shared) {
-        const div = document.createElement('div');
-        div.className = 'gm-canvas';
-        el.appendChild(div);
-        const m = new g.Map(div, { center: start, zoom: 16, disableDefaultUI: true, gestureHandling: 'greedy', clickableIcons: false, keyboardShortcuts: false });
-        shared = { div, m, g };
-      } else { el.appendChild(shared.div); shared.m.setCenter(start); }
-      return googleTracking(shared);
-    } catch { /* no internet to Google: OpenStreetMap below */ }
+    if (googleRefused) throw new Error(NO_GOOGLE);
+    const g = await loadGoogle(key);
+    window.gm_authFailure = () => { googleRefused = true; shared?.div.remove(); shared = null; onRefused(); };
+    if (!shared) {
+      const div = document.createElement('div');
+      div.className = 'gm-canvas';
+      el.appendChild(div);
+      const m = new g.Map(div, { center: start, zoom: 16, disableDefaultUI: true, gestureHandling: 'greedy', clickableIcons: false, keyboardShortcuts: false });
+      shared = { div, m, g };
+    } else { el.appendChild(shared.div); shared.m.setCenter(start); }
+    return googleTracking(shared);
   }
-  return openMap(el, start, () => {}, () => {}, { google: false });
+  return openMap(el, start, () => {}, () => {});
 }
 
 // pin(), line(), fit(), touched(), follow() and remove() on the shared Google map; remove() keeps the map for next time.
@@ -284,25 +285,24 @@ function googleTracking({ div, m, g }) {
   };
 }
 
-// Opens a map on el at start; onMoved runs each time it stops moving. google: false always uses OpenStreetMap (free).
+// Opens a map on el at start; onMoved runs each time it stops moving. Google with a key, else OpenStreetMap (see above).
 // Answers { center(), go(spot), remove() }; the OpenStreetMap map also pin(), line() and fit() (tracking):
 //   pin(name, spot, { kind: 'nurse' | 'home', color, label? }): the home is a round pin, the nurse a crawling baby;
 //     label: a dark tag above it (HTML; changes when a new one is given).
 //     Same name again: slides there over a second (as on a delivery app); spot null: removed.
 //   line(name, spots, { color, dashed }): a route line; same name again: redrawn; spots null: removed.
-async function openMap(el, start, onMoved, onRefused, { google = true } = {}) {
-  const key = google && !googleRefused && await mapsKey();
+async function openMap(el, start, onMoved, onRefused) {
+  const key = await mapsKey();
   if (key) {
-    try {
-      const g = await loadGoogle(key);
-      window.gm_authFailure = () => { googleRefused = true; onRefused(); };
-      const m = new g.Map(el, { center: start, zoom: 18, disableDefaultUI: true, zoomControl: true, zoomControlOptions: { position: g.ControlPosition.RIGHT_CENTER }, gestureHandling: 'greedy', clickableIcons: false });
-      m.addListener('idle', onMoved);
-      return {
-        center: () => ({ lat: m.getCenter().lat(), lng: m.getCenter().lng() }), go: (p) => { m.setCenter(p); m.setZoom(18); },
-        remove: () => { g.event.clearInstanceListeners(m); el.replaceChildren(); },
-      };
-    } catch { /* no internet to Google: OpenStreetMap below */ }
+    if (googleRefused) throw new Error(NO_GOOGLE);
+    const g = await loadGoogle(key);
+    window.gm_authFailure = () => { googleRefused = true; onRefused(); };
+    const m = new g.Map(el, { center: start, zoom: 18, disableDefaultUI: true, zoomControl: true, zoomControlOptions: { position: g.ControlPosition.RIGHT_CENTER }, gestureHandling: 'greedy', clickableIcons: false });
+    m.addListener('idle', onMoved);
+    return {
+      center: () => ({ lat: m.getCenter().lat(), lng: m.getCenter().lng() }), go: (p) => { m.setCenter(p); m.setZoom(18); },
+      remove: () => { g.event.clearInstanceListeners(m); el.replaceChildren(); },
+    };
   }
   const L = await loadLeaflet();
   const m = L.map(el, { zoomControl: false, attributionControl: true }).setView([start.lat, start.lng], 18);
@@ -407,7 +407,7 @@ function MapPicker({ start, onDone, onClose }) {
   const map = useRef(null);
   const [place, setPlace] = useState(null); // null while looking up
   const [error, setError] = useState(null);
-  const [refused, setRefused] = useState(false); // Google said no: open the OpenStreetMap map instead
+  const [refused, setRefused] = useState(false); // Google said no: opened again, which then shows "could not load"
   const at = useRef(start);
   useEffect(() => {
     let alive = true; let timer = null; let asked = 0;

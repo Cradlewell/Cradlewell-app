@@ -26,7 +26,7 @@ import {
 } from '../src/lib/bookings.js';
 import { daySlots, calTimes } from '../src/lib/slots.js';
 import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
-import { placeParts, googleParts } from '../src/lib/place.js';
+import { googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
 import { trackOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
@@ -257,23 +257,36 @@ async function homeOf(bookingId) {
   return a?.lat != null && a?.lng != null ? { lat: Number(a.lat), lng: Number(a.lng) } : null;
 }
 
-// Road route from her live phone GPS position to the family's home, from OSRM (free, open-source routing on OpenStreetMap
-// roads; no Google). OSRM_URL: your own OSRM server; unset: OSRM's public demo server, for testing only (its rules do not
-// allow app traffic). Asked once when she sets out, and again only when she leaves the route by more than 80 m (at most
-// every 30 seconds): "route recalculated". Time left: the route's metres at about 18 km/h (city traffic; OSRM has no live
-// traffic). Without a route (OSRM not reachable): roads about 1.35 times the straight line.
+// Road route from her live phone GPS position to the family's home, from Google (Routes API, GOOGLE_GEOCODE_KEY, the same
+// key as the address lookup; one paid request each time): by two-wheeler, with today's traffic. Asked once when she sets
+// out, and again only when she leaves the route by more than 80 m (at most every 30 seconds): "route recalculated".
+// Time left: the metres still to go at the speed Google expects on that route (traffic included). Without a route (no
+// key, Google not reachable): roads about 1.35 times the straight line at about 18 km/h.
 // shortcut: routes are kept in this server's memory (one server); several servers would share them in Redis.
 const OFF_ROUTE_M = 80;
-const roadRoutes = new Map(); // `${bookingId}|${date}` -> { line, tried (ms), reroutedAt (ms) | null }
-let osrmWarned = false;
-async function osrmRoute(from, to) {
-  const base = (process.env.OSRM_URL || 'https://router.project-osrm.org').replace(/\/$/, '');
-  const r = await fetch(`${base}/route/v1/driving/${from.lng},${from.lat};${to.lng},${to.lat}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
+const roadRoutes = new Map(); // `${bookingId}|${date}` -> { line, secPerM, tried (ms), reroutedAt (ms) | null }
+let routeWarned = false;
+async function googleRoute(from, to) {
+  const key = process.env.GOOGLE_GEOCODE_KEY;
+  if (!key) return null;
+  const at = (p) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
+  const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    method: 'POST', signal: AbortSignal.timeout(8000),
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline' },
+    body: JSON.stringify({ origin: at(from), destination: at(to), travelMode: 'TWO_WHEELER', routingPreference: 'TRAFFIC_AWARE' }),
+  }).catch(() => null);
   const x = r?.ok ? (await r.json().catch(() => null))?.routes?.[0] : null;
-  const pts = x?.geometry?.coordinates;
-  if (Array.isArray(pts) && pts.length > 1) return pts.map(([lng, lat]) => ({ lat, lng }));
-  if (!osrmWarned) { osrmWarned = true; console.log(`OSRM route lookup failed (${r?.status ?? 'no answer'}); tracking shows estimates without a route line.`); }
+  const line = x?.polyline?.encodedPolyline ? decodePolyline(x.polyline.encodedPolyline) : [];
+  if (line.length > 1) return { line, secPerM: x.distanceMeters > 0 ? parseFloat(x.duration) / x.distanceMeters : 0.2 };
+  if (!routeWarned) { routeWarned = true; console.log(`Google route lookup failed (${r?.status ?? 'no answer'}); tracking shows estimates without a route line. Turn on the Routes API for GOOGLE_GEOCODE_KEY.`); }
   return null;
+}
+// Google's encoded polyline -> [{ lat, lng }] (developers.google.com/maps/documentation/utilities/polylinealgorithm).
+function decodePolyline(s) {
+  const out = []; let i = 0, lat = 0, lng = 0;
+  const next = () => { let shift = 0, v = 0, b; do { b = s.charCodeAt(i++) - 63; v |= (b & 31) << shift; shift += 5; } while (b >= 32 && i < s.length); return v & 1 ? ~(v >> 1) : v >> 1; };
+  while (i < s.length) { lat += next(); lng += next(); out.push({ lat: lat / 1e5, lng: lng / 1e5 }); }
+  return out;
 }
 const estimate = (from, to) => { const m = distanceKm(from, to) * 1350; return { leftM: Math.round(m), sec: Math.round(m / 5) }; }; // 18 km/h = 5 m/s
 
@@ -287,16 +300,16 @@ async function tripNow(s, home, live) {
   let r = roadRoutes.get(key);
   let snap = r?.line ? snapToRoute(live, r.line) : null;
   if ((!snap || snap.offM > OFF_ROUTE_M) && !(r && Date.now() - r.tried < 30e3)) {
-    r = { line: r?.line ?? null, reroutedAt: r?.reroutedAt ?? null, tried: Date.now() };
+    r = { line: r?.line ?? null, secPerM: r?.secPerM ?? 0.2, reroutedAt: r?.reroutedAt ?? null, tried: Date.now() };
     if (roadRoutes.size > 2000) roadRoutes.clear();
     roadRoutes.set(key, r); // before asking, so updates arriving meanwhile do not ask again
-    const line = await osrmRoute(live, home);
-    if (line) { if (r.line) r.reroutedAt = Date.now(); r.line = line; snap = snapToRoute(live, line); }
+    const found = await googleRoute(live, home);
+    if (found) { if (r.line) r.reroutedAt = Date.now(); r.line = found.line; r.secPerM = found.secPerM; snap = snapToRoute(live, found.line); }
   }
   const rerouted = !!r?.reroutedAt && Date.now() - r.reroutedAt < 60e3;
   let out;
   if (snap && snap.offM <= OFF_ROUTE_M) {
-    out = { dot: snap.point, line: [snap.point, ...r.line.slice(snap.k + 1)], leftM: Math.round(snap.leftM), sec: Math.round(snap.leftM / 5), offRoute: false };
+    out = { dot: snap.point, line: [snap.point, ...r.line.slice(snap.k + 1)], leftM: Math.round(snap.leftM), sec: Math.round(snap.leftM * r.secPerM), offRoute: false };
   } else if (snap) {
     out = { dot: live, line: [snap.point, ...r.line.slice(snap.k + 1)], ...estimate(live, home), offRoute: true }; // the old route, shown faded
   } else out = { dot: live, line: null, ...estimate(live, home), offRoute: false };
@@ -1132,7 +1145,7 @@ async function createAccount(conn, who) {
 }
 
 // mapsKey: the Google key for the map in "Use my current location" (GOOGLE_MAPS_BROWSER_KEY, Maps JavaScript API). It is
-// sent to every phone, so restrict it in Google Cloud to that API and the Cradlewell websites; none = OpenStreetMap map.
+// sent to every phone, so restrict it in Google Cloud to that API and the Cradlewell websites; none (a PC demo only) = the OpenStreetMap map.
 route('GET', '/api/app/auth/config', noDb(async () => ({ razorpay: razorpayOn(), mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || null })), { admin: false });
 
 // Sign in, step 1. Body: { mobile }. Sends a 6-digit code by SMS. Answers { sent: true, mobile }.
@@ -1202,22 +1215,21 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
 }
 
 // "Use my current location" on the address forms: turns the phone's position into an address.
-// Uses OpenStreetMap's free lookup (at most about 1 request a second; for a big launch use a paid
-// one such as Google Geocoding). Answers { building, street, area, city, pincode, text } (see src/lib/place.js).
-// Signed-in families only, and at most 30 lookups a minute from one place, so nobody can use the server to get it
-// blocked by OpenStreetMap. The map picker asks again each time the pin stops moving; nearby spots share a cache entry.
+// Google only (GOOGLE_GEOCODE_KEY). Answers { building, street, area, city, pincode, text } (see src/lib/place.js).
+// Signed-in families only, and at most 30 lookups a minute from one place, so nobody can run up the Google bill through
+// the server. The map picker asks again each time the pin stops moving; the same spot shares a cache entry.
 const placeCache = new Map();
 // Google (GOOGLE_GEOCODE_KEY in .env.local, Geocoding API turned on): building and street names are more exact in India.
 // Each lookup is a Google Geocoding request plus a Places Nearby request (both paid per request after the monthly free use).
-// Null when not set up or Google refuses, so OpenStreetMap answers instead.
-let googleWarned = false; let osmWarned = false;
+// Null when not set up or Google refuses: the family is asked to type the address.
+let googleWarned = false;
 async function googleAddress(lat, lng) {
   const key = process.env.GOOGLE_GEOCODE_KEY;
   if (!key) return null;
   const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(8000) }).catch(() => null);
   const data = r?.ok ? await r.json().catch(() => null) : null;
   if (data?.status === 'OK') return googleParts(data.results);
-  if (!googleWarned && data?.status !== 'ZERO_RESULTS') { googleWarned = true; console.log(`Google address lookup refused (${data?.status ?? 'no answer'}); using OpenStreetMap. Turn on the Geocoding API for GOOGLE_GEOCODE_KEY.`); }
+  if (!googleWarned && data?.status !== 'ZERO_RESULTS') { googleWarned = true; console.log(`Google address lookup refused (${data?.status ?? 'no answer'}). Turn on the Geocoding API for GOOGLE_GEOCODE_KEY.`); }
   return null;
 }
 // The nearest named place to the spot (a shop, office, building...: "BTM Sub-Registrar Office"), from Google Places
@@ -1233,15 +1245,8 @@ async function googlePlace(lat, lng) {
   const data = r?.ok ? await r.json().catch(() => null) : null;
   return data?.places?.[0]?.displayName?.text?.trim() || null;
 }
-async function osmAddress(lat, lng) {
-  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`;
-  const r = await fetch(url, { headers: { 'User-Agent': 'Cradlewell app', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) }).catch(() => null);
-  if (!r?.ok && !osmWarned) { osmWarned = true; console.log(`OpenStreetMap address lookup failed (${r ? `HTTP ${r.status}` : 'no answer'}); the app asks OpenStreetMap itself.`); }
-  const data = r?.ok ? await r.json().catch(() => null) : null;
-  return data?.address ? placeParts(data) : null;
-}
-// A typed address -> { lat, lng } (the care address check, src/lib/areas.js), or null when Google / OpenStreetMap can
-// only place it as the whole city (that would put every unknown address in the city centre).
+// A typed address -> { lat, lng } (the care address check, src/lib/areas.js), from Google, or null when Google can
+// only place it as the whole city (or has no answer) (that would put every unknown address in the city centre).
 async function spotOfText(q) {
   const key = process.env.GOOGLE_GEOCODE_KEY;
   if (key) {
@@ -1251,9 +1256,7 @@ async function spotOfText(q) {
     const hit = data?.results?.[0];
     if (hit) return hit.types.some((t) => /^(locality|administrative_area|country)/.test(t)) ? null : hit.geometry.location;
   }
-  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=${encodeURIComponent(q)}`, { headers: { 'User-Agent': 'Cradlewell app', 'Accept-Language': 'en' }, signal: AbortSignal.timeout(8000) }).catch(() => null);
-  const hit = r?.ok ? (await r.json().catch(() => null))?.[0] : null;
-  return hit && !['city', 'state', 'country', 'county', 'state_district'].includes(hit.addresstype) ? { lat: Number(hit.lat), lng: Number(hit.lon) } : null;
+  return null;
 }
 route('GET', '/api/app/geocode', async ({ req, query }) => {
   rateLimit(clientIp(req), 'geocode', 30, 60e3);
@@ -1278,7 +1281,7 @@ route('GET', '/api/app/geocode', async ({ req, query }) => {
   // Each new spot costs two paid Google requests: at most 100 an hour per family as well, whatever address they use.
   rateLimit(who ?? 'admin', 'geocode-family', 100, 3600e3, 'Too many address lookups. Please type the address in, or try again later.');
   const [g, near] = await Promise.all([googleAddress(lat, lng), googlePlace(lat, lng)]);
-  let out = g ?? await osmAddress(lat, lng);
+  let out = g;
   // The nearest named place goes in "Flat / house, building", so the family sees exactly where the pin is (they can edit it).
   if (out && near && !out.building.includes(near)) out = { ...out, place: near, building: [out.building, near].filter(Boolean).join(", ") };
   if (!out) throw fail(502, 'Could not find the address for your location. Please type it in.');

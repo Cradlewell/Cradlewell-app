@@ -1,6 +1,6 @@
 // Track your nurse, like a delivery app: from 1 hour before a home nursing visit until the nurse checks in at the home (rules:
-// src/lib/tracking.js), a Google map (one map reused while the app is open; OpenStreetMap without a key) with the family's home, the nurse's live phone GPS position
-// (an arrow sliding the way she moves), the road route still to go (from OSRM: faded when she takes another road, then
+// src/lib/tracking.js), a Google map (one map reused while the app is open) with the family's home, the nurse's live phone GPS position
+// (an arrow sliding the way she moves), the road route still to go (from Google: faded when she takes another road, then
 // recalculated), about how long she needs, and the steps On the way > Arriving > Checked in (no "Reached": she has
 // arrived only when she checks in with the family's PIN).
 // Opened from Home > Nurse visits and from Visit Details ("Track nurse"). Needs the server (her position is there).
@@ -66,7 +66,7 @@ export function TripMap({ info, name, place, onError }) {
   const map = useRef(null);
   const fitted = useRef('');
   const [ready, setReady] = useState(false);
-  const [refused, setRefused] = useState(false); // Google refused the key: open again on OpenStreetMap
+  const [refused, setRefused] = useState(false); // Google refused the key: opened again, which then shows "could not load"
   const where = info?.live ?? info?.home;
   useEffect(() => {
     if (!where || !box.current) return undefined;
