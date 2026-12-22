@@ -650,6 +650,28 @@ await step('shift timings chosen in a nursing package\'s form: checked, only for
     `${other.status} ${unticked.status} ${paid.status} ${JSON.stringify(paid.data).slice(0, 120)} ${JSON.stringify(shifts.map((s) => s.start))}`);
 });
 
+await step('live tracking: the map stays on when the nurse reaches the home, until she checks in with the PIN', async () => {
+  if (!/test/.test(process.env.MYSQL_DATABASE ?? '')) throw new Error('needs MYSQL_DATABASE (a test database) to add a visit');
+  const { config } = await import('../server/db.mjs');
+  const mysql = (await import('mysql2/promise')).default;
+  const c = await mysql.createConnection({ ...config, database: process.env.MYSQL_DATABASE });
+  const F = await newFamily('Tracking Family');
+  const booking = `TRK-${tag}`; const date = '2026-12-03'; // the test server's fixed clock: Thu 3 Dec, 3:52 PM
+  const track = async () => (await call(`/api/app/track?customer=${F.customerId}&booking=${booking}&date=${date}`, { token: F.token })).data;
+  try {
+    await c.query(`INSERT INTO nurse_shifts (nurse_id, date, start, end, shift_type, customer_id, booking_id) VALUES ('CW-N-TRK', ?, '15:00', '23:00', 'day', ?, ?)`, [date, F.customerId, booking]);
+    const before = await track();
+    await c.query('INSERT INTO nurse_arrivals (booking_id, date, arrived_at) VALUES (?, ?, ?)', [booking, date, `${date} 15:40:00`]);
+    const arrived = await track();
+    await c.query('INSERT INTO shift_checks (booking_id, date, checked_in_at) VALUES (?, ?, ?)', [booking, date, `${date} 15:50:00`]);
+    const checkedIn = await track();
+    check('66 Tracking: on before she arrives; still on (reached) once she reaches the home; off when she checks in with the PIN',
+      before.open === true && before.arrivedAt === null && arrived.open === true && arrived.arrivedAt === '15:40' && arrived.trip?.status === 'reached'
+      && checkedIn.open === false && checkedIn.checkedInAt === '15:50',
+      `${JSON.stringify(before).slice(0, 80)} | ${JSON.stringify(arrived).slice(0, 160)} | ${JSON.stringify(checkedIn)}`);
+  } finally { await c.end(); }
+});
+
 // Last: it changes the admin password in this test database (never .env.local).
 await step('admin forgot password: an emailed link, once, sets a new password and ends every sign-in', async () => {
   const ip = '10.9.9.9';

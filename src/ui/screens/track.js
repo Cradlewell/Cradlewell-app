@@ -24,7 +24,7 @@ export const homePlace = (db, s) => { const a = db.bookings?.find((b) => b.id ==
 // Can the family track the nurse for this visit now? (Server connected: its visit PINs are there.)
 export function canTrack(db, s, now) {
   const v = (db.visitPins ?? []).find((x) => x.bookingId === s.bookingId && x.date === s.date);
-  return !!v && s.status !== 'cancelled' && trackOpen(s, v.checkedInAt ?? v.arrivedAt, now); // ends when she checks in or reaches the home
+  return !!v && s.status !== 'cancelled' && trackOpen(s, v.checkedInAt, now); // ends when she checks in with the PIN (not when she reaches the home)
 }
 
 const ago = (sec) => (sec < 45 ? 'just now' : sec < 90 ? '1 min ago' : sec < 3600 ? `${Math.round(sec / 60)} min ago` : 'over an hour ago');
@@ -123,7 +123,8 @@ export function TrackNurse({ id }) {
       on_the_way: trip.offRoute ? html`<span class="strong">${name} took a different road</span><span class="small muted">Finding a new route…</span>${updated}`
         : html`<span class="strong">${mins ? `Arriving in about ${mins} min` : `${name} is on the way`}</span>${trip.rerouted ? html`<span class="small route-new">Route updated · new arrival time ${mins} min</span>` : null}${updated}`,
       arriving: html`<span class="strong">${name} is arriving${mins && mins > 1 ? ` in ${mins} min` : ' now'}</span>${updated}`,
-      reached: html`<span class="strong">${name} has reached your home</span>${updated}`,
+      reached: html`<span class="strong">${info.arrivedAt ? `${name} reached your home at ${fmtTime(info.arrivedAt)}` : `${name} has reached your home`}</span>
+        <span class="small muted">The map stays on until she checks in with your PIN.</span>${updated}`,
     }[trip.status ?? 'starting'];
   }
   const STEPS = [['on_the_way', 'On the way'], ['arriving', 'Arriving'], ['reached', 'Reached'], ['checked_in', 'Checked in']];
@@ -147,7 +148,7 @@ export function TrackNurse({ id }) {
         </div>
         ${steps}
       </section>`}
-      ${info?.arrivedAt && !info.checkedInAt && html`<section class="card stack-sm" aria-live="polite">
+      ${info?.arrivedAt && !info.open && !info.checkedInAt && html`<section class="card stack-sm" aria-live="polite">
         <div class="row" style="gap:12px;align-items:flex-start">
           <span class="loc-ic"><${Icon} name="house" size=${22} /></span>
           <div class="grow" style="display:flex;flex-direction:column;gap:2px">

@@ -243,7 +243,7 @@ onNewNotifications((customerId, notes) => {
 
 // ===== Live nurse tracking (rules: src/lib/tracking.js) =========================================================
 // Shifts from yesterday (a night shift may still be going) to today, with check-in / check-out times.
-// arrived_at: she reached the home (nurse_arrivals); like a check-in, it ends that visit's tracking.
+// arrived_at: she reached the home (nurse_arrivals). The map stays on until she checks in with the family's PIN.
 const trackShifts = (where, args, today) => db().query(`SELECT s.booking_id, s.date, s.start, s.end, s.nurse_id, s.customer_id, c.checked_in_at, c.checked_out_at, a.arrived_at
   FROM nurse_shifts s LEFT JOIN shift_checks c ON c.booking_id = s.booking_id AND c.date = s.date
   LEFT JOIN nurse_arrivals a ON a.booking_id = s.booking_id AND a.date = s.date
@@ -303,7 +303,8 @@ async function tripNow(s, home, live) {
 }
 
 // The family's map: where their nurse is for one visit, only while its tracking is on.
-// Query: customer, booking, date. Answers { open: false, checkedInAt? (HH:MM, she has arrived) } or { open: true, nurseName, home, live, km, from, trip }:
+// Query: customer, booking, date. Answers { open: false, checkedInAt? (HH:MM, she entered the PIN), arrivedAt? } or
+// { open: true, nurseName, home, live, km, from, trip, arrivedAt (HH:MM she reached the home, or null) }:
 //   home { lat, lng } | null; live { lat, lng (on the road when on the route), accuracy, agoSec } | null;
 //   km: straight line from her live position, else from her starting point (whose place is never sent); from: 'live' | 'start' | null;
 //   trip { status, line ([{ lat, lng }] still to go) | null, leftM, sec, offRoute, rerouted } (see tripNow).
@@ -313,9 +314,10 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   rateLimit(id, 'track', 30, 60e3);
   const t = now();
   const s = (await trackShifts('s.customer_id = ? AND s.booking_id = ? AND s.date = ?', [id, query.get('booking'), query.get('date')], t.date))[0];
-  if (s?.checked_in_at) return { open: false, checkedInAt: s.checked_in_at.slice(11, 16) }; // she has arrived: tracking is over
-  if (s?.arrived_at) return { open: false, arrivedAt: s.arrived_at.slice(11, 16) }; // she reached the home
-  if (!s || !trackOpen(s, null, t)) return { open: false };
+  if (s?.checked_in_at) return { open: false, checkedInAt: s.checked_in_at.slice(11, 16) }; // she checked in with the PIN: tracking is over
+  // Reaching the home does not end it: the family keeps the map until she checks in.
+  const arrivedAt = s?.arrived_at ? s.arrived_at.slice(11, 16) : null;
+  if (!s || !trackOpen(s, null, t)) return { open: false, ...(arrivedAt && { arrivedAt }) };
   const [[pro]] = await db().query('SELECT name FROM professionals WHERE id = ?', [s.nurse_id]);
   const home = await homeOf(s.booking_id);
   const loc = await nurseLocation(s.nurse_id);
@@ -330,7 +332,7 @@ route('GET', '/api/app/track', async ({ req, query }) => {
   const live = raw && { ...trip.dot, accuracy: loc.accuracy, agoSec: Math.max(0, Math.round((Date.now() - Number(loc.at_ms)) / 1000)) };
   const from = raw ? 'live' : start ? 'start' : null;
   const km = home && from ? Math.round(distanceKm(raw ?? start, home) * 10) / 10 : null;
-  return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, trip: { status: trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
+  return { open: true, nurseName: pro?.name ?? 'Your nurse', home, live, km, from, arrivedAt, trip: { status: arrivedAt ? 'reached' : trip.status, line: trip.line, leftM: trip.leftM, sec: trip.sec, offRoute: trip.offRoute, rerouted: trip.rerouted } };
 }, { admin: false });
 
 // ===== Visit feedback: the nurse's 1 to 5 stars and what she could do better, asked as soon as she checks out =====
