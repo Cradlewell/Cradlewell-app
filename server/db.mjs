@@ -423,10 +423,12 @@ async function writeOwnPrices(p) {
 
 // Once per database (22 Dec 2026, asked by the care team): every booking of these people is removed, with all its rows,
 // after a backup in ~/cradlewell-backups/. A booking paid with real money (Razorpay) is kept and logged.
-//   Malli: the nurse.  Raghav (also spelt Raagav, Raghava): as the nurse, and as a family that booked.
+//   Malli: the nurse (asked again on 23 Dec 2026: the bookings made since).  Raghav (also spelt Raagav, Raghava): as
+//   the nurse, and as a family that booked.
 async function removeAskedBookings(p) {
-  await removeBookingsOnce(p, 'removed-malli-bookings', 'Malli', 'malli',
-    "kind = 'nurse' AND (LOWER(TRIM(name)) = 'malli' OR LOWER(TRIM(name)) LIKE 'malli %')", null);
+  const malli = "kind = 'nurse' AND (LOWER(TRIM(name)) = 'malli' OR LOWER(TRIM(name)) LIKE 'malli %')";
+  await removeBookingsOnce(p, 'removed-malli-bookings', 'Malli', 'malli', malli, null);
+  await removeBookingsOnce(p, 'removed-malli-bookings-2', 'Malli', 'malli', malli, null);
   const raghav = "LOWER(TRIM(name)) REGEXP '^r+a+gh?a+va?( |$)'";
   await removeBookingsOnce(p, 'removed-raghav-bookings', 'Raghav', 'raghav',
     raghav, raghav);
