@@ -14,6 +14,7 @@ import { Review, Confirmed, ScheduledConfirmed, Receipt } from './ui/screens/che
 import { Profile, ProfileSection, SignedOut } from './ui/screens/profile.js';
 import { Auth } from './ui/screens/auth.js';
 import { Splash } from './ui/splash.js';
+import { ProblemScreens, ScreenGuard } from './ui/offline.js';
 import { VisitRating } from './ui/rating.js';
 import { fmtDate, fmtDateRuns } from './lib/dates.js';
 import { sendStep } from './lib/sync.js';
@@ -123,7 +124,7 @@ function App() {
   const ack = (db.notifications ?? []).find((n) => n.mustAck && !n.read);
 
   return html`<div class=${showNav ? 'app with-nav' : 'app no-nav'}>
-    <main><${Screen} key=${path} ...${params} /></main>
+    <main><${ScreenGuard} key=${path}><${Screen} ...${params} /><//></main>
     <${BookingSteps} path=${path} />
     ${showNav && html`<nav class="bottom-nav" aria-label="Main">
       <div class="nav-brand" aria-hidden="true"><${Logo} /></div>
@@ -151,4 +152,4 @@ function App() {
   </div>`;
 }
 
-render(html`<${StoreProvider}><${App} /><${Splash} /><//>`, document.getElementById('root'));
+render(html`<${StoreProvider}><${App} /><${Splash} /><${ProblemScreens} /><//>`, document.getElementById('root'));

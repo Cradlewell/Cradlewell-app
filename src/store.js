@@ -98,6 +98,8 @@ export function StoreProvider({ children }) {
     Object.assign(sync.current, { on: false, customerVersion: null, lastKey: null });
     commit({ db: buildSeed('new'), draft: emptyDraft() });
   };
+  // The server ended the sign-in (signed out on another phone, or it ran out): "Please sign in again" (src/ui/offline.js).
+  const ended = () => { forget(); dispatchEvent(new Event('cradlewell:signin-ended')); };
   // What was last saved to (or loaded from) the server, kept so changes made offline are saved after a restart.
   const remember = () => {
     const S = sync.current;
@@ -126,7 +128,7 @@ export function StoreProvider({ children }) {
         if (r.conflict) { applyServer(r); setToast(r.conflict); return true; }
         S.customerVersion = r.customerVersion; S.lastKey = ownKey(db); S.version = r.version; remember();
         return ownKey(ref.current.db) === S.lastKey;
-      } catch (e) { if (e.status === 401) forget(); return false; /* kept on the phone; saved later */ }
+      } catch (e) { if (e.status === 401) ended(); return false; /* kept on the phone; saved later */ }
     })().finally(() => { S.saving = null; });
     return S.saving;
   };
@@ -148,7 +150,7 @@ export function StoreProvider({ children }) {
         S.on = true;
         applyServer(st);
         if (!S.installed) { S.installed = true; registerInstall(S.base, id()); registerPush(S.base, id()); }
-      } catch (e) { S.on = false; if (e.status === 401) forget(); /* else no server yet: try again shortly */ }
+      } catch (e) { S.on = false; if (e.status === 401) ended(); /* else no server yet: try again shortly */ }
     };
     S.connect = connect;
     connect();
@@ -163,7 +165,7 @@ export function StoreProvider({ children }) {
         const st = await fetchState(S.base, id());
         // Checked again after the download: an edit saved meanwhile must not be replaced by the older copy.
         if (!S.saving && !S.timer && !S.acting && ownKey(ref.current.db) === S.lastKey) applyServer(st);
-      } catch (e) { if (e.status === 401) forget(); /* else server unreachable for now */ }
+      } catch (e) { if (e.status === 401) ended(); /* else server unreachable for now */ }
     }, 4000);
     return () => { stopped = true; clearInterval(poll); };
   }, []);
@@ -186,7 +188,7 @@ export function StoreProvider({ children }) {
       applyServer(r);
       return { ...r.result, db: ref.current.db };
     } catch (e) {
-      if (e.status === 401) { forget(); return { error: 'Please sign in again.' }; }
+      if (e.status === 401) { ended(); return { error: 'Please sign in again.' }; }
       return e.status ? { error: e.message } : { error: 'Could not reach Cradlewell. Check your internet connection and try again.', offline: true };
     } finally { S.acting = false; }
   };
@@ -247,7 +249,7 @@ export function StoreProvider({ children }) {
             if (!order.free) razorpay = await openCheckout(order);
           } catch (e) {
             if (e.dismissed) return { error: e.message }; // closed Razorpay: nothing taken, the nurse is still held
-            if (e.status === 401) { forget(); return { error: 'Please sign in again.' }; }
+            if (e.status === 401) { ended(); return { error: 'Please sign in again.' }; }
             return { error: e.status || e.message.startsWith('Could not open') ? e.message : 'Could not reach Cradlewell. Check your internet connection and try again.' };
           }
         }

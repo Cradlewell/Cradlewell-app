@@ -21,7 +21,7 @@ for (const w of [400, 500, 600, 700]) {
 
 // Lucide outline icons (ISC licence): only the ones the app uses.
 const ICONS = [
-  'house', 'users', 'calendar-plus', 'user', 'bell', 'chevron-left', 'chevron-right', 'video', 'clock', 'map-pin', 'credit-card',
+  'wifi-off', 'cloud-off', 'log-in', 'house', 'users', 'calendar-plus', 'user', 'bell', 'chevron-left', 'chevron-right', 'video', 'clock', 'map-pin', 'credit-card',
   'circle-check', 'receipt', 'mail', 'log-out', 'shield-check', 'languages', 'graduation-cap', 'award', 'info', 'x',
   'plus', 'heart', 'file-text', 'circle-help', 'sun', 'moon', 'triangle-alert', 'calendar', 'baby', 'calendar-clock', 'milk',
   'brain', 'flower-2', 'stethoscope', 'message-circle-heart', 'check', 'check-check', 'heart-handshake', 'wallet', 'refresh-cw', 'arrow-left-right', 'calendar-check', 'hand-heart', 'heart-pulse', 'history',

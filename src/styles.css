@@ -1044,6 +1044,16 @@ button.visit { cursor: pointer; }
 .ack-box p.ack-lead { margin-bottom: 10px; }
 /* "Are you sure?" (ask() in components.js): the app's own box instead of the browser's, which shows the web address. */
 .ask-back { z-index: 110; }
+/* No Internet Connection (offline.js): over everything, the loading screen too, until the connection is back. */
+.net-back { z-index: 1100; }
+.net-box { width: 100%; max-width: 360px; background: #fff; border-radius: 24px; padding: 28px 22px 26px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+.net-ic { width: 64px; height: 64px; border-radius: 20px; display: inline-grid; place-items: center; background: #FDECEC; color: #C34C58; margin-bottom: 16px; }
+.net-box h2 { margin: 0 0 8px; font-size: 20px; color: #1E2130; }
+.net-box p { margin: 0; color: #5B6070; line-height: 1.5; }
+/* Cradlewell isn't responding, Please sign in again (offline.js): the whole screen, in the "not in your area" design. */
+.trouble { position: fixed; inset: 0; z-index: 1100; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; background: var(--bg, #F6F7FB);
+  padding: calc(env(safe-area-inset-top) + 8vh) 20px calc(env(safe-area-inset-bottom) + 24px); }
+.trouble .ns-cta { width: 100%; max-width: 420px; margin: auto auto 0; }
 .ask-box { width: 100%; max-width: 340px; background: #fff; border-radius: 20px; padding: 22px 18px 18px; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
 .ask-box p { margin: 0 0 20px; font-size: 16px; line-height: 1.45; color: #1E2130; font-weight: 500; }
 .ask-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

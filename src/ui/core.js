@@ -1,8 +1,8 @@
 // Shared UI primitives: Preact + htm, icons, router.
-import { h, html, render, createContext, useState, useEffect, useRef, useContext } from '../../vendor/preact-htm.js';
+import { h, html, render, createContext, useState, useEffect, useRef, useContext, Component } from '../../vendor/preact-htm.js';
 import ICONS from '../../vendor/icons.js';
 
-export { h, html, render, createContext, useState, useEffect, useRef, useContext };
+export { h, html, render, createContext, useState, useEffect, useRef, useContext, Component };
 
 const kebab = (name) => name.replace(/([a-z])([A-Z0-9])/g, '$1-$2').toLowerCase();
 

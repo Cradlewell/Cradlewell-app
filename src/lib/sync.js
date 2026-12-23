@@ -58,8 +58,30 @@ export const setToken = (t) => { token = t; };
 // The sign-in header for calls made outside this file (e.g. the address lookup).
 export const authHeaders = () => (token ? { Authorization: `Bearer ${token}` } : {});
 
+// Whether the Cradlewell server answers, for the "Cradlewell isn't responding" screen (src/ui/offline.js). Down after two
+// requests in a row got no answer while the phone is online (the app asks every 4 seconds), or when the web server in
+// front of it says the app server is not running (502, 503, 504); up again with the first answer. A phone without a
+// connection is the "No Internet Connection" pop-up instead, so its failed requests do not count here.
+let misses = 0;
+export let serverDown = false;
+function answered(ok) {
+  misses = ok ? 0 : misses + 1;
+  if ((misses >= 2) !== serverDown) { serverDown = misses >= 2; dispatchEvent(new Event('cradlewell:server')); }
+}
+// Asks the server at once (Try again, and every 10 seconds while it is down). Answers whether it is up.
+export async function checkServer(base) {
+  try {
+    const r = await fetch(`${base}/api/health`, { cache: 'no-store' });
+    answered(r.ok);
+    return r.ok;
+  } catch { if (navigator.onLine !== false) answered(false); return false; }
+}
+
 async function call(base, path, init, auth = token) {
-  const r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${auth}` }) } });
+  let r;
+  try { r = await fetch(`${base}/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${auth}` }) } }); }
+  catch (e) { if (navigator.onLine !== false) answered(false); throw e; }
+  answered(![502, 503, 504].includes(r.status));
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status });
   return data;
