@@ -355,6 +355,8 @@ async function open() {
     ['month_from', 'TINYINT NULL'], ['month_to', 'TINYINT NULL'], ['packages', 'JSON NULL']]) {
     if (!await hasColumn(p, 'offers', c)) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
   }
+  // A nurse's intro video link (YouTube, Vimeo, Google Drive or a video file), played on her profile in the app (src/lib/video.js).
+  if (!await hasColumn(p, 'professionals', 'video_url')) await p.query("ALTER TABLE professionals ADD COLUMN video_url VARCHAR(255) NULL COMMENT 'intro video link, played in the app'");
   // An expert's own session prices, set in the dashboard (empty: the standard prices).
   if (!await hasColumn(p, 'professionals', 'prices')) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
   // Chat messages that were edited (edited_ms) or deleted by the family (deleted_ms; the text becomes "This message was
@@ -540,7 +542,7 @@ export function proToRow(p, i = 0) {
     qualification: p.qualification ?? '', experience: Number(p.experience) || 0, photo: p.photo || null,
     phone: p.phone || null, email: p.email || null,
     languages: J(p.languages), specialisations: J(p.specialisations), education: J(p.education), certifications: J(p.certifications),
-    about: p.about ?? '', verified: p.verified ? 1 : 0, active: p.active === false ? 0 : 1, cal_url: p.calUrl || null,
+    about: p.about ?? '', verified: p.verified ? 1 : 0, active: p.active === false ? 0 : 1, cal_url: p.calUrl || null, video_url: p.videoUrl || null,
     mode: nurse ? null : (p.mode || 'Online (Google Meet)'),
     services: nurse ? null : J(p.services), work_days: nurse ? null : J(p.schedule?.workDays), slots: nurse ? null : J(p.schedule?.slots),
     skills: nurse ? J(p.skills ?? ['newborn-nursing']) : null, shift_types: nurse ? J(p.shiftTypes) : null,
@@ -566,7 +568,7 @@ export function rowToPro(r, leaves = []) {
     id: r.id, name: r.name, role: r.role, designation: r.designation, qualification: r.qualification, experience: r.experience,
     photo: uploadedPhoto(r.photo), phone: r.phone || '', email: r.email || '', languages: r.languages, about: r.about || '',
     education: r.education, certifications: r.certifications, specialisations: r.specialisations,
-    verified: !!r.verified, active: !!r.active, calUrl: r.cal_url || '', sortOrder: r.sort_order, sample: !!r.sample,
+    verified: !!r.verified, active: !!r.active, calUrl: r.cal_url || '', videoUrl: r.video_url || '', sortOrder: r.sort_order, sample: !!r.sample,
   };
   if (r.kind === 'nurse') {
     return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };

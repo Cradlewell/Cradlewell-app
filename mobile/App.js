@@ -188,6 +188,9 @@ export default function App() {
         injectedJavaScriptBeforeContentLoaded={API_SCRIPT + restoreScript(signIn)}
         javaScriptEnabled
         domStorageEnabled
+        allowsInlineMediaPlayback
+        allowsFullscreenVideo
+        mediaPlaybackRequiresUserAction={false}
         setSupportMultipleWindows={false}
         onShouldStartLoadWithRequest={onShouldStart}
         onMessage={onMessage}

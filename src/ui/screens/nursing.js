@@ -1,7 +1,7 @@
 import { html, useState, useEffect, Icon, Verified, navigate, replace, rupees } from '../core.js';
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, LocateButton, OfferPrice } from '../components.js';
-import { ProfileSheet } from './pro.js';
+import { ProfileSheet, VideoViewer } from './pro.js';
 import { nursingTarget } from '../../lib/offers.js';
 import { nursingPackages, getNursingPackage, getPerson, nurses, packagePrice, swapWhat, shiftOptionsFor } from '../../lib/catalog.js';
 import { serviceDates, validateRange, countServiceDays, searchNurses } from '../../lib/nursing.js';
@@ -10,6 +10,7 @@ import { fmtDate, fmtTimeRange, fmtRange, fmtDateRuns } from '../../lib/dates.js
 import { SHIFT_OPTIONS } from '../../config.js';
 import { servedArea } from '../../lib/areas.js';
 import { spotOf } from '../../lib/location.js';
+import { videoEmbed } from '../../lib/video.js';
 
 // The first care day (also the default start date) and the package date rules live in lib/bookings.js,
 // so paying checks them again.
@@ -261,6 +262,7 @@ export function NotServed() {
 export function NurseList() {
   const { db, now, nowMs, draft, setNursing, reserve, toast } = useStore();
   const [profile, setProfile] = useState(null); // the nurse whose profile is open over the list
+  const [watch, setWatch] = useState(null); // the nurse whose intro video is playing, in a small pop-up (Watch video)
   const n = draft.nursing;
   const pkg = n?.packageId && getNursingPackage(n.packageId);
   const invalid = !pkg || nursingDatesError(pkg, n, now, !!draft.extendsBookingId);
@@ -331,7 +333,8 @@ export function NurseList() {
       ${nurse.languages?.length > 0 && html`<li><${Icon} name="languages" size=${16} />${nurse.languages.join(', ')}</li>`}
     </ul>
     ${backupDates && html`<div class="backup-days"><${Icon} name="info" size=${15} /><span>${nurse.name} is away on <b>${fmtDateRuns(backupDates)}</b>. We will arrange a backup nurse on ${backupDates.length === 1 ? 'that day' : 'those days'}.</span></div>`}
-    <div class="nc-actions">
+    <div class=${videoEmbed(nurse.videoUrl) ? 'btn-row nc-actions' : 'nc-actions'}>
+      ${videoEmbed(nurse.videoUrl) && html`<button class="btn secondary" onClick=${(e) => { e.stopPropagation(); setWatch(nurse); }}><${Icon} name="video" size=${18} />Watch video</button>`}
       <button class="btn primary block" onClick=${(e) => { e.stopPropagation(); select(nurse); }}>Select nurse</button>
     </div>
   </article>`;
@@ -357,5 +360,6 @@ export function NurseList() {
       ${busy.map((x) => busyCard(x))}
     </div>
     ${profile && html`<${ProfileSheet} person=${profile} onClose=${() => setProfile(null)} />`}
+    ${watch && html`<${VideoViewer} person=${watch} popup onClose=${() => setWatch(null)} />`}
   </div>`;
 }

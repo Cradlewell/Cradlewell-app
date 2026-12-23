@@ -961,6 +961,7 @@ button.visit { cursor: pointer; }
 .nc-facts li svg { flex: none; color: var(--primary); }
 .nc-actions { display: grid; }
 .nc-actions .btn { min-height: 46px; }
+.nc-actions.btn-row { display: flex; } /* Watch video + Select nurse side by side */
 /* Tap a nurse card: their profile opens in the middle of the screen, over the list */
 .tap-card { cursor: pointer; }
 .profile-back { align-items: center; padding: 16px; }
@@ -1109,3 +1110,57 @@ button.visit { cursor: pointer; }
 .ns-hero h2 { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; color: var(--text); }
 .ns-hero p { margin: 0; color: var(--muted); }
 .ns-cta { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
+
+/* Intro video on a nurse's profile (src/lib/video.js): plays inside the app */
+.video-box { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: #1D1F2B; }
+.video-box.tall { aspect-ratio: 9 / 16; max-height: 70vh; width: auto; margin: 0 auto; }
+.video-box iframe, .video-box video { width: 100%; height: 100%; border: 0; display: block; background: #000; }
+.video-poster { width: 100%; height: 100%; border: 0; padding: 0; display: grid; place-items: center; cursor: pointer; background: #1D1F2B center / cover no-repeat; }
+.video-play { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; padding-left: 4px; background: rgba(255, 255, 255, 0.94); color: var(--primary); box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.5); transition: transform .15s var(--ease); }
+.video-poster:hover .video-play { transform: scale(1.06); }
+.video-poster { position: relative; }
+.video-poster video { position: absolute; inset: 0; object-fit: cover; pointer-events: none; }
+.video-poster .video-play { position: relative; }
+
+/* The intro video player (always small: .vv.mini below): black, the video, round buttons below */
+.vv { position: fixed; inset: 0; z-index: 200; background: #000; color: #fff; animation: chat-fade .15s ease-out; }
+.vv-in { position: absolute; inset: 0; display: flex; flex-direction: column; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.vv-top { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 20px; }
+.vv-title { flex: 1; min-width: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vv-stage { flex: 1; min-height: 0; }
+.vv-stage iframe, .vv-stage video { width: 100%; height: 100%; border: 0; display: block; background: #000; }
+.vv-bar { display: grid; gap: 14px; padding: 12px 20px 24px; }
+.vv-bar:empty { display: none; }
+.vv-time { display: flex; align-items: center; gap: 12px; font-size: 13px; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .8); }
+.vv-seek { flex: 1; min-width: 0; height: 32px; margin: 0; accent-color: #fff; cursor: pointer; }
+.vv-keys { display: flex; align-items: center; justify-content: center; gap: 32px; }
+.vv-btn { width: 52px; height: 52px; flex: none; border: 0; border-radius: 50%; display: grid; place-items: center; padding: 0; background: rgba(255, 255, 255, .14); color: #fff; cursor: pointer; transition: background .15s, transform .1s, opacity .15s; -webkit-tap-highlight-color: transparent; }
+.vv-btn:hover { background: rgba(255, 255, 255, .24); }
+.vv-btn:active { transform: scale(.92); }
+.vv-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.vv-btn:disabled { opacity: .35; cursor: default; transform: none; }
+.vv-play { width: 76px; height: 76px; background: #fff; color: #15161F; }
+.vv-play:hover { background: #fff; }
+.vv-play svg { margin-left: 0; }
+.vv-play[aria-label="Play"] svg { margin-left: 4px; }
+/* The video small, in the profile card or the Watch video pop-up: the same player, its close button in a slim row above the video
+   (over it, it would hide a logo in the video's corner); the box takes the video's own shape. No full screen. */
+.vv.mini { position: relative; inset: auto; z-index: auto; border-radius: 12px; overflow: hidden; animation: none; }
+.vv.mini .vv-in { position: relative; inset: auto; padding: 0; }
+.vv.mini .vv-top { gap: 8px; padding: 4px 6px; }
+.vv.mini .vv-top .vv-btn { width: 36px; height: 36px; background: none; }
+.vv.mini .vv-top .vv-btn:hover { background: rgba(255, 255, 255, .14); }
+.vv.mini .vv-title { visibility: hidden; }
+.vv.mini .vv-stage { flex: none; aspect-ratio: 16 / 9; }
+.vv.mini.tall .vv-stage { aspect-ratio: 9 / 16; max-height: 70vh; }
+.vv.mini .vv-bar { gap: 6px; padding: 6px 12px 12px; }
+.vv.mini .vv-keys { gap: 24px; }
+.vv.mini .vv-keys .vv-btn { width: 42px; height: 42px; }
+.vv.mini .vv-keys .vv-play { width: 54px; height: 54px; }
+/* Vimeo draws its own play, time and settings bar: room enough for it. A video that cannot be played: a line of text. */
+.vv.mini.own .vv-stage { aspect-ratio: auto; height: clamp(380px, 60vh, 480px); }
+.vv-fail { margin: 0; min-height: 180px; display: grid; place-items: center; padding: 24px; text-align: center; font-size: 15px; color: rgba(255, 255, 255, .8); }
+/* Watch video (from the nurse list): the small player in a pop-up over a dimmed screen. */
+.vv-pop { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 16px; background: rgba(15, 23, 42, .6); }
+.vv-pop-in { width: min(100%, 560px); }
+.vv-pop .vv.mini .vv-title { visibility: visible; font-size: 15px; padding-left: 8px; }

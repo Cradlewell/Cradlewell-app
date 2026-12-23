@@ -3,6 +3,8 @@ import { randomBytes, timingSafeEqual, createHash, createHmac, scrypt } from 'no
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { connect, db, insertPro, proToRow, bumpVersion } from './db.mjs';
 import { mailOn, sendMail, outbox } from './mail.mjs';
 import { familyPins, missedPins, heldVisits } from './visit-codes.mjs';
@@ -31,6 +33,7 @@ import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
 import { trackOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
 import { servedArea } from '../src/lib/areas.js';
+import { videoEmbed } from '../src/lib/video.js';
 import { asksFeedback } from '../src/lib/feedback.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
@@ -593,6 +596,27 @@ route('GET', '/api/app/chat/file', async ({ res, query }) => {
     'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox",
     'Content-Disposition': `inline; filename="${f.name.replace(/[^\w .()-]/g, '_')}"` });
   res.end(f.data);
+}, { admin: false });
+// GET /api/app/video/:id: a nurse's or expert's Google Drive intro video (the link set in the dashboard), passed
+// through. Drive refuses to let another website's video player stream its files, but answers a server; so the app plays
+// it in its own player from here (no Drive buttons over the video). Seeking works (Range is passed on). Only the video
+// set on that profile, nothing else; anything but a video from Drive (e.g. its "too big to scan" page) is refused (the
+// app then says the video cannot be played).
+route('GET', '/api/app/video/:id', async ({ req, res, params }) => {
+  const [[p]] = await db().query('SELECT video_url FROM professionals WHERE id = ?', [params.id]);
+  const v = videoEmbed(p?.video_url);
+  if (!v?.drive) throw fail(404, 'No video.');
+  const range = /^bytes=\d*-\d*$/.test(req.headers.range ?? '') ? req.headers.range : null;
+  const stop = new AbortController();
+  res.on('close', () => stop.abort());
+  let r;
+  try { r = await fetch(v.src, { headers: range ? { Range: range } : {}, signal: stop.signal }); } catch { throw fail(404, 'The video could not be loaded.'); }
+  const type = r.headers.get('content-type') ?? '';
+  if (![200, 206].includes(r.status) || !type.startsWith('video/')) { await r.body?.cancel(); throw fail(404, 'The video could not be loaded.'); }
+  const head = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' };
+  for (const k of ['content-length', 'content-range']) if (r.headers.get(k)) head[k] = r.headers.get(k);
+  res.writeHead(r.status, head);
+  await pipeline(Readable.fromWeb(r.body), res).catch(() => {}); // the family closed the video or skipped ahead
 }, { admin: false });
 route('POST', '/api/app/chat', async ({ req, body }) => {
   const id = body?.customer; const nurseId = body?.nurse;
@@ -2079,7 +2103,7 @@ function cleanPro(b, existing) {
     photo: String(b.photo ?? '').trim(), phone: String(b.phone ?? '').trim(), email: String(b.email ?? '').trim(),
     languages: list(b.languages), specialisations: list(b.specialisations), education: list(b.education), certifications: list(b.certifications),
     about: String(b.about ?? '').trim(), verified: !!b.verified, active: b.active !== false, calUrl: String(b.calUrl ?? '').trim(),
-    sortOrder: existing?.sortOrder, sample: existing?.sample ?? false,
+    videoUrl: String(b.videoUrl ?? '').trim(), sortOrder: existing?.sortOrder, sample: existing?.sample ?? false,
   };
   if (!p.designation) throw fail(400, 'Designation is required.');
   // Phone and email are required: the care team calls and messages nurses and experts (not shown to families).
@@ -2087,6 +2111,7 @@ function cleanPro(b, existing) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) throw fail(400, 'Enter a valid email address.');
   if (p.photo && !/^assets\/[\w./-]+\.(jpe?g|png|webp)$/i.test(p.photo)) throw fail(400, 'Upload the photo again.');
   if (p.calUrl && !/^https:\/\/(app\.)?cal\.com\/\S+$/i.test(p.calUrl)) throw fail(400, 'Cal.com link must look like https://cal.com/name/30min');
+  if (p.videoUrl && (p.videoUrl.length > 255 || !videoEmbed(p.videoUrl))) throw fail(400, 'Paste a YouTube, Vimeo or Google Drive video link, or a link to an .mp4 file.');
   // The ID the care team types (nurse ID or expert ID); the system ID (CW-N-…, CW-E-…) never changes.
   p.staffId = String(b.staffId ?? '').trim();
   if (!/^[\w./-]{0,30}$/.test(p.staffId)) throw fail(400, 'The ID can have letters, numbers and - _ . / (up to 30).');

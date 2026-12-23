@@ -68,8 +68,14 @@ export function goBack() {
 export const startTab = (path) => { trail.length = 0; trail.push(path); navigate(path); };
 // True when there is an earlier page to go back to (e.g. Profile opened from the payment screen).
 export const canGoBack = () => trail.length > 1;
+// Open popups and viewers: the phone's own Back closes the top one before going a page back.
+const closers = [];
+export function useBackClose(close) {
+  const ref = useRef(close); ref.current = close;
+  useEffect(() => { const c = () => ref.current(); closers.push(c); return () => closers.splice(closers.indexOf(c), 1); }, []);
+}
 // The phone's own Back button (mobile/App.js) calls this; it closes the app when there is nowhere to go.
-window.cradlewellBack = () => goBack();
+window.cradlewellBack = () => { if (closers.length) { closers[closers.length - 1](); return true; } return goBack(); };
 
 export function match(pattern, path) {
   const a = pattern.split('/'); const b = path.split('?')[0].split('/');

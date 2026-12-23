@@ -335,6 +335,19 @@ await step('missed PINs: shown to the care team, entered late, and they hold bac
     `${JSON.stringify(lateOut.data)} ${JSON.stringify(pins)} ${JSON.stringify(list)}`);
 });
 
+await step('nurse intro video: a link set in the dashboard reaches the app; a link that cannot play is refused', async () => {
+  const save = async (videoUrl) => { const p = await proNow('CW-N-002');
+    return call('/api/admin/pros/CW-N-002', { method: 'PUT', cookie: ADMIN_COOKIE, body: { ...p, phone: p.phone || '9845012347', email: p.email || 'nurse2@example.net', videoUrl } }); };
+  const F = await newFamily('Video Family');
+  const bad = await save('https://example.com/page');
+  const ok = await save('https://youtu.be/dQw4w9WgXcQ');
+  const inApp = (await call(`/api/app/state?customer=${F.customerId}`, { token: F.token })).data.shared.pros.find((p) => p.id === 'CW-N-002');
+  const cleared = await save('');
+  check('69 Intro video: a YouTube link is saved and sent to the app; a page link is refused; it can be removed',
+    bad.status === 400 && /YouTube/.test(bad.data.error) && ok.status === 200 && inApp?.videoUrl === 'https://youtu.be/dQw4w9WgXcQ' && cleared.status === 200 && (await proNow('CW-N-002')).videoUrl === '',
+    `${bad.status} ${ok.status} ${JSON.stringify(ok.data).slice(0, 120)} ${inApp?.videoUrl} ${cleared.status}`);
+});
+
 await step('missed PINs: in the dashboard as soon as the shift ends', async () => {
   // Fixed test clock 2026-12-03 15:52: one visit ended at 15:30 (22 minutes ago), another ends at 16:00.
   const E = await newFamily('Echo Family');

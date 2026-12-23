@@ -6,6 +6,7 @@ import { INVOICE_LOGO } from '../src/lib/invoice-logo.js';
 import { esc } from '../src/lib/invoice.js';
 import { xlsxBlob } from './xlsx.js';
 import { NURSE_TOPICS } from '../src/lib/feedback.js';
+import { videoEmbed } from '../src/lib/video.js';
 
 // ---------- small helpers ----------
 const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
@@ -1704,7 +1705,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     experience: pro.experience ?? '', phone: pro.phone ?? '', email: pro.email ?? '', photo: pro.photo ?? '',
     languages: (pro.languages ?? ['English']).join(', '), specialisations: (pro.specialisations ?? []).join(', '),
     education: (pro.education ?? []).join(', '), certifications: (pro.certifications ?? []).join(', '), about: pro.about ?? '',
-    verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '',
+    verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '', videoUrl: pro.videoUrl ?? '',
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
     services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
@@ -1746,6 +1747,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     if (!nurse && !picked.length) { setErr(kind === 'group' ? 'Choose the group class this expert teaches.' : 'Choose at least one service.'); return; }
     const noPrice = !nurse && picked.flatMap((s) => (catalog[s.id] ?? []).filter((o) => o.price > 0 && !(Number(f.prices[o.id]) > 0)).map((o) => `${s.short} · ${o.label}`));
     if (noPrice?.length) { setErr(`Enter the price for ${noPrice[0]}.`); return; }
+    if (f.videoUrl.trim() && !videoEmbed(f.videoUrl)) { setErr('Paste a YouTube, Vimeo or Google Drive video link, or a link to an .mp4 file.'); return; }
     if (needsCal && !liveCal) { setErr("Add the expert's Cal.com booking link: they set the days and times they take sessions there."); return; }
     setBusy(true); setErr(null);
     try {
@@ -1786,7 +1788,13 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
       </div>
     </div></fieldset>
 
-    ${nurse ? html`<fieldset><legend>Nursing</legend>
+    ${nurse ? html`<fieldset><legend>Intro video</legend>
+      <label class="f">Video link<input class="input" type="url" value=${f.videoUrl} onInput=${set('videoUrl')} placeholder="https://youtu.be/…" /></label>
+      <p class=${`hint${f.videoUrl.trim() && !videoEmbed(f.videoUrl) ? ' bad-text' : ''}`} style="margin:6px 0 0">${!f.videoUrl.trim()
+        ? 'Optional. A YouTube, Vimeo or Google Drive link (shared with "Anyone with the link"), or a link to an .mp4 file. Families watch it on her profile, inside the app.'
+        : videoEmbed(f.videoUrl) ? 'Families watch this video on her profile, inside the app.' : 'This link cannot be played. Use a YouTube, Vimeo or Google Drive video link, or a link to an .mp4 file.'}</p>
+    </fieldset>
+    <fieldset><legend>Nursing</legend>
       <p class="hint" style="margin:0">Works day and night shifts, Monday to Saturday (Sunday off).</p>
     </fieldset>`
     : html`${f.role !== 'coordinator' && html`<fieldset><legend>Session type <span class="req">*</span></legend>
