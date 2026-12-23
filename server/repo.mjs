@@ -218,6 +218,18 @@ export async function changeCustomer(id, fn) {
 // --- what the phone app needs besides its own data -----------------------------------------
 // Other families' bookings are shared only as busy dates and times: no names or addresses.
 // Only from `from` (yesterday: a night shift then still needs its rest time) onwards; older days never matter.
+// Times experts on the Cradlewell calendar are busy in their own Google Calendar, copied every 10 minutes by the
+// experts dashboard (its xd_busy table: times only). [] when that table is not there (no experts dashboard).
+export async function googleBusy(from, proId = null) {
+  try {
+    const [rows] = await db().query(`SELECT pro_id, date, start, end FROM xd_busy WHERE date >= ?${proId ? ' AND pro_id = ?' : ''}`, proId ? [from, proId] : [from]);
+    return rows;
+  } catch (e) {
+    if (e.code === 'ER_NO_SUCH_TABLE') return [];
+    throw e;
+  }
+}
+
 export async function sharedFor(customerId, from) {
   const pros = await loadPros();
   const [rows] = await db().query('SELECT * FROM nurse_shifts WHERE customer_id <> ? AND date >= ? ORDER BY date', [customerId, from]);
@@ -225,7 +237,7 @@ export async function sharedFor(customerId, from) {
     .map(({ nurseId, date, start, end, shiftType }) => ({ nurseId, date, start, end, shiftType, customerId: 'other', bookingId: 'other' }));
   const [taken] = await db().query(`SELECT pro_id, date, start, end FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND customer_id <> ? AND date >= ?`, [customerId, from]);
   const [blocked] = await db().query('SELECT pro_id, date, start, end FROM expert_blocks WHERE date >= ?', [from]); // kept free by the care team
-  const busy = [...taken, ...blocked];
+  const busy = [...taken, ...blocked, ...await googleBusy(from)];
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
     // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").

@@ -14,7 +14,7 @@ import {
   cleanMobile, cleanEmail, cleanName, rateLimit, clientIp, newAccountData,
   sendCode, useCode, lastTestCode,
 } from './accounts.mjs';
-import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, shiftRow, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
+import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, shiftRow, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, googleBusy, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, moveToExtraDays, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY, SHIFT_OPTIONS } from '../src/config.js';
 import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange } from '../src/lib/dates.js';
@@ -26,7 +26,7 @@ import {
   requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
   bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession,
 } from '../src/lib/bookings.js';
-import { daySlots, calTimes } from '../src/lib/slots.js';
+import { daySlots, calTimes, slotsOn } from '../src/lib/slots.js';
 import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
 import { googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
@@ -1790,7 +1790,8 @@ async function othersBusy(proId, customerId) {
 // Times the care team keeps this expert free: busy for every booking.
 async function blockedBusy(proId, from, conn = db()) {
   const [rows] = await conn.query('SELECT date, start, end FROM expert_blocks WHERE pro_id = ? AND date >= ?', [proId, from]);
-  return rows.map((r) => ({ proId, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) }));
+  // And the times she is busy in her own Google Calendar (experts dashboard).
+  return [...rows, ...await googleBusy(from, proId)].map((r) => ({ proId, date: r.date, time: r.start, duration: toMin(r.end) - toMin(r.start) }));
 }
 
 route('GET', '/api/admin/packages/:id', async ({ params }) => {
@@ -2229,6 +2230,10 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   const row = proToRow(p);
   delete row.id;
   await db().query(`UPDATE professionals SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
+  // The care team changed her days or times here: the same times every working day again (her own per-day times,
+  // from the experts dashboard, would hide the change).
+  const sched = (x) => JSON.stringify([x?.workDays ?? [], x?.slots ?? []]);
+  if (p.role !== 'nurse' && sched(p.schedule) !== sched(existing.schedule)) await db().query('UPDATE professionals SET day_slots = NULL WHERE id = ?', [params.id]);
   // Taken off the team, or her email or mobile number changed: her phones get no more alerts (they sign in again).
   const contactChanged = existing.email !== p.email || existing.phone !== p.phone;
   if ((existing.active !== false && p.active === false) || contactChanged) await db().query('DELETE FROM nurse_devices WHERE nurse_id = ?', [params.id]);
@@ -2886,6 +2891,7 @@ route('GET', '/api/admin/experts/calendar', async ({ query }) => {
   const L = await lookups();
   const [sess] = await db().query(`SELECT * FROM sessions WHERE mode = 'online' AND status <> 'cancelled' AND date BETWEEN ? AND ?`, [dates[0], dates.at(-1)]);
   const [blocks] = await db().query('SELECT id, pro_id, date, start, end, reason FROM expert_blocks WHERE date BETWEEN ? AND ?', [dates[0], dates.at(-1)]);
+  const gbusy = (await googleBusy(dates[0])).filter((x) => x.date <= dates.at(-1)); // busy in their own Google Calendar
   const experts = L.pros.filter((p) => p.role !== 'nurse');
   const booked = (s) => ({ time: s.start, status: 'booked', sessionId: s.id, customer: L.customers[s.customer_id]?.name, title: s.title });
   return {
@@ -2899,14 +2905,16 @@ route('GET', '/api/admin/experts/calendar', async ({ query }) => {
         if (leave) return { status: 'leave', reason: leave.reason, leaveId: leave.id };
         if (!e.schedule.workDays.includes(dow(d))) return { status: 'off' };
         const mine = sess.filter((s) => s.pro_id === e.id && s.date === d);
-        const slots = e.schedule.slots.map((time) => {
+        const open = slotsOn(e, d);
+        const slots = open.map((time) => {
           const s = mine.find((x) => x.start === time);
           const b = blocks.find((x) => x.pro_id === e.id && x.date === d && x.start === time);
-          return s ? booked(s) : b ? { time, status: 'blocked', blockId: b.id, reason: b.reason }
+          const g = gbusy.some((x) => x.pro_id === e.id && x.date === d && x.start <= time && time < x.end);
+          return s ? booked(s) : b ? { time, status: 'blocked', blockId: b.id, reason: b.reason } : g ? { time, status: 'busy' }
             : { time, status: d < t.date || (d === t.date && time <= t.time) ? 'past' : 'free' };
         });
         // Sessions at times outside the regular slots (e.g. booked before the hours changed).
-        for (const s of mine.filter((x) => !e.schedule.slots.includes(x.start))) slots.push(booked(s));
+        for (const s of mine.filter((x) => !open.includes(x.start))) slots.push(booked(s));
         if (summary) return { status: 'work', b: slots.filter((x) => x.status === 'booked').length, f: slots.filter((x) => x.status === 'free').length };
         return { status: 'work', slots: slots.sort((a, b) => a.time.localeCompare(b.time)) };
       }),
@@ -3015,7 +3023,7 @@ route('POST', '/api/admin/experts/:id/blocks', async ({ params, body }) => {
   const L = await lookups();
   const pro = L.pros.find((p) => p.id === params.id && p.role !== 'nurse');
   const date = String(body.date ?? ''); const start = String(body.start ?? '');
-  if (!pro || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !pro.schedule.slots.includes(start)) throw fail(400, 'Choose an open time.');
+  if (!pro || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !slotsOn(pro, date).includes(start)) throw fail(400, 'Choose an open time.');
   if (date < now().date) throw fail(400, 'That day has passed.');
   const [[taken]] = await db().query("SELECT id FROM sessions WHERE pro_id = ? AND date = ? AND start = ? AND mode = 'online' AND status <> 'cancelled' LIMIT 1", [pro.id, date, start]);
   if (taken) throw fail(409, 'A family has booked this time. Move or cancel that session first.');

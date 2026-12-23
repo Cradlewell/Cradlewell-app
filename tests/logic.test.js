@@ -213,6 +213,14 @@ describe('consultations', () => {
     const ananya = getPerson('CW-E-001');
     expect(daySlots(ananya, '2026-12-04', 45, expertCtx(db, NOW)).find((s) => s.time === '11:00').reason).toBe('You have another session');
   });
+  it('times set per day (experts dashboard): that day\'s own times; a day without its own: the usual times', () => {
+    // 2026-12-04 is a Friday (5), 2026-12-05 a Saturday (6).
+    const own = { ...meera, schedule: { ...meera.schedule, daySlots: { 5: ['13:00', '18:00'], 6: [] } } };
+    expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).map((s) => s.time)).toEqual(['13:00', '18:00']);
+    expect(daySlots(own, '2026-12-05', 45, expertCtx(db, NOW)).map((s) => s.time)).toEqual(meera.schedule.slots);
+    expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).find((s) => s.time === '13:00').available).toBe(true);
+    expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).some((s) => s.time === '09:00')).toBe(false);
+  });
   it('a pack of sessions is one booking: the first session now, each next one after the one before', () => {
     const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', date: '2026-12-04', time: '09:00' }, { now: NOW, method: 'UPI' });
     const b = out.booking;

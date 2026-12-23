@@ -865,7 +865,7 @@ function ExpertCalendar() {
     const reason = await askReason(`Remove ${cur.expert.name}'s leave on ${fmtDate(date, 'short')}? If the leave covers more days, all of it is removed.`, 'Remove leave');
     if (reason) act(() => api(`/admin/leaves/${day.leaveId}`, { method: 'DELETE', body: { reason } }), 'Leave removed.');
   };
-  const STATE = { free: ['ok', 'Available'], booked: ['bk', 'Booked'], blocked: ['bl', 'Kept free'], past: ['past', 'Past'] };
+  const STATE = { free: ['ok', 'Available'], booked: ['bk', 'Booked'], blocked: ['bl', 'Kept free'], busy: ['bl', 'Busy in their Google Calendar'], past: ['past', 'Past'] };
   return html`
     <div class="toolbar">
       <div class="month-nav">
@@ -899,7 +899,7 @@ function ExpertCalendar() {
       ${cur && day && html`<div class="xpanel">
         <div class="xpanel-h"><div><h2>${cur.expert.name} · ${fmtDate(date, 'long')}</h2><div class="muted">${cur.expert.designation}</div></div>
           ${day.status === 'leave' && day.leaveId && html`<button class="btn sm danger" style="margin-left:auto" onClick=${unleave}>Remove leave</button>`}</div>
-        ${day.status === 'off' ? html`<div class="muted">Weekly off. Change working days in the expert's profile.</div>`
+        ${day.status === 'off' ? html`<div class="muted">Weekly off. The expert sets their working days on the experts dashboard (My times).</div>`
           : day.status === 'leave' ? html`<div class="muted">On leave${day.reason && day.reason !== 'Leave' ? `: ${day.reason}` : ''}. No family can book this day.</div>`
           : html`<h3 class="xslots-h">Time slots</h3><div class="xslots">${day.slots.map((x) => html`<div class=${`xslot ${STATE[x.status][0]}`}>
               <span class="xt">${fmtTime(x.time)}</span><span class="xs">${x.status === 'booked' ? x.customer ?? 'Booked' : STATE[x.status][1]}</span>
@@ -1709,8 +1709,11 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
     services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
+  // Where families book the expert: the Cradlewell calendar (the expert sets days, times and leave on the experts
+  // dashboard, which also makes the meeting links in the expert's own Google or Zoom) or Cal.com (their Cal.com link).
+  const [calendar, setCalendar] = useState(() => (pro.calUrl ? 'cal' : 'own'));
   // An expert with a Cal.com link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
-  const liveCal = !nurse && /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim());
+  const liveCal = !nurse && calendar === 'cal' && /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim());
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
@@ -1733,7 +1736,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   const chooseKind = (k) => { setKind(k); setErr(null); setF((x) => ({ ...x, services: x.services.filter((id) => { const s = svcs.find((y) => y.id === id); return s && fits(k, s); }) })); };
   const picked = svcs.filter((s) => f.services.includes(s.id));
   const classOf = (s) => f.classes[s.id] ?? classForm(s.group);
-  const needsCal = !nurse && picked.some((s) => !isClass(s));
+  const needsCal = !nurse && calendar === 'cal' && picked.some((s) => !isClass(s));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
   const toggle = (k, v) => setF((x) => ({ ...x, [k]: x[k].includes(v) ? x[k].filter((y) => y !== v) : [...x[k], v] }));
 
@@ -1754,7 +1757,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
       // Every nurse works day and night shifts, every day but Sunday, from the app's own calendar (no Cal.com).
       // Class days and times of every group class she teaches (saved to that class's timetable).
       const classes = Object.fromEntries(picked.filter(isClass).map((s) => { const c = classOf(s); return [s.id, { ...c, minutes: Number(c.minutes) }]; }));
-      const body = { ...f, classes, experience: Number(f.experience) || 0, key: pro.key, ...(nurse && { shiftTypes: ['day', 'night'], weeklyOff: [0], calUrl: '' }) }; // key: the profile as it was opened (see server)
+      const body = { ...f, classes, experience: Number(f.experience) || 0, key: pro.key, ...(calendar === 'own' && { calUrl: '' }), ...(nurse && { shiftTypes: ['day', 'night'], weeklyOff: [0], calUrl: '' }) }; // key: the profile as it was opened (see server)
       if (isNew) await api('/admin/pros', { method: 'POST', body }); else await api(`/admin/pros/${pro.id}`, { method: 'PUT', body });
       toast(isNew ? `${f.name} added. They now appear in the app.` : 'Saved. The app updates within a few seconds.');
       refreshAll(); onClose();
@@ -1813,11 +1816,14 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
         ${picked.filter(isClass).map((s) => html`<${ClassTimes} svc=${s} value=${classOf(s)} onChange=${(change) => setF((x) => ({ ...x, classes: { ...x.classes, [s.id]: change(x.classes[s.id] ?? classForm(s.group)) } }))} />`)}
       </fieldset>`}`}
 
-    ${!nurse && html`<fieldset><legend>Session timing</legend>
-      <label class="f"><span>Cal.com booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session" /></label>
+    ${!nurse && html`<fieldset><legend>Calendar</legend>
+      <div class="seg" role="radiogroup" aria-label="Calendar">${[['own', 'Cradlewell calendar'], ['cal', 'Cal.com']].map(([k, l]) =>
+        html`<button type="button" role="radio" aria-checked=${calendar === k} class=${calendar === k ? 'on' : ''} onClick=${() => { setCalendar(k); setErr(null); }}>${l}</button>`)}</div>
+      ${calendar === 'own' ? html`<p class="hint" style="margin:8px 0 0">The expert sets the days and times they take sessions, and their leave, on the experts dashboard (My times). When a family books, the meeting link is made in the expert's own account (Google Meet; Zoom for yoga) and the family gets a calendar invite. The expert connects that account once, on their experts dashboard.</p>`
+        : html`<label class="f" style="margin-top:8px"><span>Cal.com booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session" /></label>
       <p class="hint" style="margin:6px 0 0">${liveCal
         ? 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
-        : 'The expert sets the days and times they take sessions in their own Cal.com account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>
+        : 'The expert sets the days and times they take sessions in their own Cal.com account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

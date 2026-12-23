@@ -181,6 +181,9 @@ await step('team', async () => {
 
   await p.hash('/expert-list'); await sleep(800);
   await p.evaluate('[...document.querySelectorAll("tbody tr")].find(r => r.innerText.includes("Meera S.")).click()'); await sleep(500);
+  // No Cal.com link yet: she is on the Cradlewell calendar. Choose Cal.com to give her one.
+  check('    Expert without a Cal.com link: on the Cradlewell calendar, no Cal.com box', await p.evaluate(`[...document.querySelectorAll('.modal [role=radio]')].find((b) => b.innerText === 'Cradlewell calendar')?.getAttribute('aria-checked') === 'true' && !document.querySelector('.modal input[type=url]')`));
+  await p.evaluate(`[...document.querySelectorAll('.modal [role=radio]')].find((b) => b.innerText === 'Cal.com').click()`); await sleep(200);
   await p.evaluate(`(() => { const el = document.querySelector('.modal input[type=url]'); el.value = 'https://cal.com/meera/lactation'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   // Phone and email are required: the sample expert has none yet.
   await p.click('Save changes'); await sleep(600);
@@ -195,7 +198,7 @@ await step('team', async () => {
   const noCalForm = await p.evaluate('document.querySelector(".modal").innerText');
   await p.click('Save changes'); await sleep(600);
   check('    Without a Cal.com link: not saved, asked for the link; no fixed slot times shown',
-    (await t()).includes("Add the expert's Cal.com booking link") && !noCalForm.includes('Slot start times') && noCalForm.includes('Session timing'));
+    (await t()).includes("Add the expert's Cal.com booking link") && !noCalForm.includes('Slot start times') && noCalForm.includes('Calendar'));
   await setUrl('https://cal.com/meera/lactation');
   const form = await p.evaluate('document.querySelector(".modal").innerText');
   check('    Expert with a Cal.com link: no fixed timing or leave', !form.includes('Availability (demo calendar)') && !form.includes('Leave and absence') && form.includes('Families book from this Cal.com calendar'));

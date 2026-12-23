@@ -26,6 +26,12 @@ export const calTimes = (cal, date, duration, sessions) => (cal.slots[date] ?? [
   return { time, available: !clash, reason: clash ? 'You have another session' : null };
 });
 
+// The start times on this date: the day's own times (set in the experts dashboard), else the same times every day.
+export const slotsOn = (pro, date) => {
+  const own = pro.schedule.daySlots?.[dow(date)];
+  return Array.isArray(own) && own.length ? own : pro.schedule.slots;
+};
+
 export function onLeave(pro, date) {
   return (pro.leave || []).some((l) => date >= l.from && date <= l.to);
 }
@@ -37,7 +43,7 @@ export function slotState(pro, date, time, duration, ctx) {
   if (date === ctx.now.date && start <= toMin(ctx.now.time)) return 'Time has passed';
   if (onLeave(pro, date)) return 'On leave';
   if (!pro.schedule.workDays.includes(dow(date))) return 'Not a working day';
-  if (!pro.schedule.slots.includes(time)) return 'Outside working hours';
+  if (!slotsOn(pro, date).includes(time)) return 'Outside working hours';
   if (inGroupClass(pro, date, start, end)) return 'Booked';
   const proBusy = [
     ...ctx.external.filter((x) => x.proId === pro.id && x.date === date),
@@ -50,7 +56,7 @@ export function slotState(pro, date, time, duration, ctx) {
 }
 
 export function daySlots(pro, date, duration, ctx) {
-  return pro.schedule.slots.map((time) => {
+  return slotsOn(pro, date).map((time) => {
     const reason = slotState(pro, date, time, duration, ctx);
     return { time, end: fromMin(toMin(time) + duration), available: !reason, reason };
   });
