@@ -1,6 +1,6 @@
 import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
-import { Empty, TopBar, Avatar, StatusChip, JoinButton } from '../components.js';
+import { Empty, TopBar, Avatar, StatusChip, JoinButton, joinLink } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
 import { getPerson, getService } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, shortNotification, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
@@ -447,12 +447,12 @@ export function MeetingView({ id }) {
   const { db } = useStore();
   const s = db.sessions.find((x) => x.id === id);
   const back = `/appointment/${id}`;
-  if (!s?.meetUrl) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
+  if (!s || !joinLink(s)) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
   return html`<div>
     <${TopBar} title=${s.title} />
     <div class="page">
       <${Empty} icon="video" title="Your session opens in Google Meet" body="Google Meet opens in a new browser tab. Come back to this tab when the session ends.">
-        <a class="btn primary" href=${s.meetUrl} target="_blank" rel="noopener noreferrer">Open Google Meet</a>
+        <a class="btn primary" href=${joinLink(s)} target="_blank" rel="noopener noreferrer">Open Google Meet</a>
         <button class="btn secondary" onClick=${() => navigate(back)}>Back to the session</button>
       <//>
     </div>

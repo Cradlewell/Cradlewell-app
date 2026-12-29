@@ -67,14 +67,18 @@ export function joinState(session, now) {
   return { state: n >= opens && n < end ? 'open' : 'waiting' };
 }
 
+// The link the Join button opens: the session's Join link on the experts dashboard when there is one (the family
+// types their email there, which marks them present, then it opens the meeting), else the meeting link itself.
+export const joinLink = (session) => session.joinUrl || session.meetUrl;
+
 // Opens the meeting inside the app: the phone app shows it full screen (see mobile/App.js),
 // the web app on its own page with a Close button.
 function openMeeting(session) {
   if (window.ReactNativeWebView) {
-    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open', url: session.meetUrl, back: `/appointment/${session.id}` }));
+    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open', url: joinLink(session), back: `/appointment/${session.id}` }));
   } else {
     // Web: a new tab (Google Meet refuses to show inside another page). Blocked by the browser: a page with the link.
-    const tab = window.open(session.meetUrl, '_blank');
+    const tab = window.open(joinLink(session), '_blank');
     if (tab) tab.opener = null; else navigate(`/appointment/${session.id}/join`);
   }
 }
