@@ -37,7 +37,7 @@ export function PlanDetail({ id }) {
         ${sessions.map((s) => html`<button class="list-row" onClick=${() => navigate(`/appointment/${s.id}`)}>
           <span class="grow">
             <span class="strong">${fmtDate(s.date)}</span><br/>
-            <span class="small muted">Session ${s.seq} · ${fmtTimeRange(s.start, s.end)}</span>
+            <span class="small muted">${s.makeupFor ? 'Extra class' : `Session ${s.seq}`} · ${fmtTimeRange(s.start, s.end)}</span>
           </span>
           <${StatusChip} status=${displayStatus(s, now)} />
         </button>`)}
@@ -340,7 +340,7 @@ export function YogaChoice({ id }) {
 export function YogaSchedule({ id, serviceId }) {
   const { db, now, scheduleYoga } = useStore();
   const plan = classesToPlan(db, now).find((i) => i.booking.id === id && (serviceId ? i.serviceId === serviceId : i.serviceId === 'postnatal-yoga'));
-  const sid = plan?.serviceId ?? 'postnatal-yoga', all = yogaClass(sid);
+  const sid = plan?.serviceId ?? 'postnatal-yoga', all = yogaClass(sid, plan?.sessions); // prenatal yoga: days by number of classes
   const teacher = yogaTeacher(sid);
   // A class with more than one time (prenatal yoga): the family picks one, and every class is at that time.
   const times = classTimes(all);
@@ -354,8 +354,8 @@ export function YogaSchedule({ id, serviceId }) {
   const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
   const top = html`<${TopBar} title="Choose first class" />`;
   if (!plan || !teacher || !cls) return html`<div>${top}<div class="page"><${Empty} title="These classes are all planned." /></div></div>`;
-  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid) ? 'off' : yogaDates(db, d, plan.left, now, sid, start, open).error ? 'full' : 'available');
-  const picked = date ? yogaDates(db, date, plan.left, now, sid, start, open) : null;
+  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid, plan.sessions) ? 'off' : yogaDates(db, d, plan.left, now, sid, start, open, plan.sessions).error ? 'full' : 'available');
+  const picked = date ? yogaDates(db, date, plan.left, now, sid, start, open, plan.sessions) : null;
   const confirm = async () => {
     setBusy(true);
     const out = await scheduleYoga({ bookingId: id, serviceId: sid, date, start });

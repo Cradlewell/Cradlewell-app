@@ -566,11 +566,19 @@ export const sampleOnly = (r) => process.env.CRADLEWELL_DEMO !== '1' && !!r.samp
 // Only a photo that was uploaded (in the admin dashboard, or sent from the nurse app): files in assets/uploads. The
 // built-in sample photos (assets/profiles) are never shown as someone's face; without an upload the app shows initials.
 const uploadedPhoto = (p) => (/^assets\/uploads\/[\w.-]+\.(jpe?g|png|webp)$/i.test(p ?? '') ? p : '');
+// Local demos only (CRADLEWELL_DEMO=1): a sample person still under their sample name gets their own built-in photo
+// (assets/profiles/nurse-001.jpg for CW-N-001). Never on the live server.
+function demoPhoto(r) {
+  if (process.env.CRADLEWELL_DEMO !== '1' || !r.sample || SAMPLE_NAMES.get(r.id) !== r.name) return '';
+  const m = /^CW-([EN])-(\d{3})$/.exec(r.id);
+  const file = m && `assets/profiles/${m[1] === 'N' ? 'nurse' : 'expert'}-${m[2]}.jpg`;
+  return file && existsSync(fileURLToPath(new URL(`../${file}`, import.meta.url))) ? file : '';
+}
 
 export function rowToPro(r, leaves = []) {
   const base = {
     id: r.id, name: r.name, role: r.role, designation: r.designation, qualification: r.qualification, experience: r.experience,
-    photo: uploadedPhoto(r.photo), phone: r.phone || '', email: r.email || '', languages: r.languages, about: r.about || '',
+    photo: uploadedPhoto(r.photo) || demoPhoto(r), phone: r.phone || '', email: r.email || '', languages: r.languages, about: r.about || '',
     education: r.education, certifications: r.certifications, specialisations: r.specialisations,
     verified: !!r.verified, active: !!r.active, calUrl: r.cal_url || '', videoUrl: r.video_url || '', sortOrder: r.sort_order, sample: !!r.sample,
   };

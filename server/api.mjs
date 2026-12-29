@@ -24,10 +24,10 @@ import rules from '../src/data/eligibility.js';
 import {
   schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
   requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
-  bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession,
+  bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession, makeupClass, undoMakeupClass,
 } from '../src/lib/bookings.js';
 import { daySlots, calTimes, slotsOn } from '../src/lib/slots.js';
-import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
+import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, classDaysFor, MAKEUP_SERVICES, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
 import { googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
@@ -1222,6 +1222,15 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
   route('POST', '/api/app/test/age-code', async ({ body }) => { await db().query('UPDATE sms_codes SET sent_at = sent_at - 31000 WHERE mobile = ?', [cleanMobile(body.mobile)]); return { ok: true }; }, { admin: false });
   // A family's sessions as stored, with the Cal.com IDs the app no longer gets.
   route('GET', '/api/app/test/sessions', async ({ query }) => (await loadCustomer(query.get('customer'))).sessions, { admin: false });
+  // An attendance mark as the experts dashboard saves it ({ sessionId, status }), then the extra-class check at once.
+  route('POST', '/api/app/test/attendance', async ({ body }) => {
+    await db().query(`CREATE TABLE IF NOT EXISTS xd_attendance (session_id VARCHAR(40) PRIMARY KEY, pro_id VARCHAR(20) NOT NULL, customer_id VARCHAR(20) NOT NULL,
+      status VARCHAR(10) NOT NULL, marked_by VARCHAR(120) NOT NULL, marked_at BIGINT NOT NULL)`);
+    const [[s]] = await db().query('SELECT pro_id, customer_id FROM sessions WHERE id = ?', [String(body.sessionId)]);
+    await db().query('REPLACE INTO xd_attendance VALUES (?,?,?,?,?,?)', [String(body.sessionId), s.pro_id, s.customer_id, String(body.status), 'test', Date.now()]);
+    await makeupTick();
+    return { ok: true };
+  }, { admin: false });
   // What the nurse server writes when a nurse enters a PIN ({ bookingId, date, step, nurseId }), or when her app calls in
   // ({ chat: 'delivered' | 'read', nurseId, customer }): for testing this server's side of PINs and chat ticks.
   route('POST', '/api/app/test/nurse', async ({ body }) => {
@@ -1631,6 +1640,61 @@ async function autoCoverTick() {
 }
 export function startAutoCover() {
   setInterval(autoCoverTick, Number(process.env.AUTO_COVER_TICK_MS ?? 30000)).unref();
+  setInterval(makeupTick, Number(process.env.MAKEUP_TICK_MS ?? 5 * 60e3)).unref();
+}
+
+// ===== Extra classes for missed prenatal yoga classes ===========================================
+// The experts dashboard keeps who came to each class (its xd_attendance table). A class marked absent gets one extra
+// class inside the mother's valid days, or a note that none is left (makeupClass); a mark changed back to present
+// takes the extra class away again if it has not started (undoMakeupClass). Nothing when that table is not there.
+let makingUp = false;
+export async function makeupTick() {
+  if (makingUp) return;
+  makingUp = true;
+  try {
+    await connect();
+    let rows;
+    try {
+      [rows] = await db().query(
+        `SELECT s.id, s.customer_id, s.pro_id, a.status FROM sessions s JOIN xd_attendance a ON a.session_id = s.id
+         WHERE s.service_id IN (?) AND s.status <> 'cancelled' AND s.date >= ?
+           AND ((a.status = 'absent' AND JSON_EXTRACT(s.data, '$.makeup') IS NULL)
+             OR (a.status = 'present' AND JSON_UNQUOTE(JSON_EXTRACT(s.data, '$.makeup')) LIKE 'CW-S-%'))`, [MAKEUP_SERVICES, addDays(now().date, -60)]);
+    } catch (e) { if (e.code === 'ER_NO_SUCH_TABLE') return; throw e; }
+    if (!rows.length) return;
+    await loadPros();
+    for (const r of rows) {
+      try { await (r.status === 'absent' ? giveMakeup(r) : takeBackMakeup(r)); }
+      catch (e) { console.log(`Extra class for ${r.id} failed:`, e.message); }
+    }
+  } catch (e) { if (db()) console.log('Extra class check failed:', e.message); }
+  finally { makingUp = false; }
+}
+
+async function giveMakeup(r) {
+  // A teacher on Cal.com: only a class day Cal.com still offers, and a seat in it, as when the classes were booked.
+  const pro = await calEventOf(r.pro_id);
+  let open = null, seat = null;
+  if (pro) {
+    open = await calOpenTimes(pro, now().date, 60);
+    const trial = makeupClass(await loadCustomer(r.customer_id), r.id, now(), open);
+    if (trial.session) {
+      seat = await calBook(pro, r.customer_id, trial.session.date, trial.session.start, trial.session.title);
+      if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats'); throw new Error(`${pro.name}'s Cal.com event has no seats.`); }
+    }
+  }
+  try {
+    const out = await changeCustomer(r.customer_id, (data) => makeupClass(data, r.id, now(), open, seat));
+    if (out.session) console.log(`Extra class ${out.session.id} on ${out.session.date} for missed class ${r.id}.`);
+  } catch (e) {
+    if (seat) calCancel(seat.uid, 'Extra class not saved in the Cradlewell app', seat.seatUid);
+    throw e;
+  }
+}
+
+async function takeBackMakeup(r) {
+  const out = await changeCustomer(r.customer_id, (data) => undoMakeupClass(data, r.id, now()));
+  if (out.session?.calUid) calCancel(out.session.calUid, 'Extra class not needed: the class was attended', out.session.calSeatUid);
 }
 
 // ===== Admin: overview ===========================================================================
@@ -2082,10 +2146,12 @@ route('GET', '/api/admin/reports', async ({ query }) => {
 // older copy (another tab, another person) is refused instead of undoing the newer change.
 const proKey = (p) => createHash('sha256').update(JSON.stringify(proToRow(p))).digest('base64url').slice(0, 16);
 
+// Prenatal yoga: the class days for each number of classes bought ({ 8: [2, 4], ... }); {} for other services.
+const daysByCount = (id) => Object.fromEntries((packageData.consultation[id] ?? []).map((o) => [o.sessions, classDaysFor(id, o.sessions)]).filter(([, d]) => d));
 route('GET', '/api/admin/pros', async () => {
   const pros = (await loadPros()).map((p) => ({ ...p, key: proKey(p) }));
   const [leaves] = await db().query('SELECT * FROM leaves ORDER BY from_date');
-  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services, consultation: packageData.consultation, now: now() };
+  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services: services.map((s) => ({ ...s, daysByCount: daysByCount(s.id) })), consultation: packageData.consultation, now: now() };
 });
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -2247,7 +2313,9 @@ route('GET', '/api/admin/services', async () => {
   const custom = await loadServices();
   const list = services.filter((s) => s.kind === 'expert').map((s) => {
     const c = !isBuiltIn(s.id) && custom.find((x) => x.id === s.id);
-    return { ...(c ? { ...c, custom: true } : { id: s.id, name: s.name, short: s.short, about: s.about ?? '', custom: false, active: true, removed: !!s.removed, classTimes: CLASS_SERVICES.includes(s.id) ? (CLASS_REQUIRED.includes(s.id) ? 'required' : 'optional') : null, pregnancy: rules.pregnancy[s.id] ?? null, postpartum: rules.postpartum[s.id] ?? [], options: packageData.consultation[s.id] ?? [] }), group: groupClass(s.id) };
+    return { ...(c ? { ...c, custom: true } : { id: s.id, name: s.name, short: s.short, about: s.about ?? '', custom: false, active: true, removed: !!s.removed, classTimes: CLASS_SERVICES.includes(s.id) ? (CLASS_REQUIRED.includes(s.id) ? 'required' : 'optional') : null, pregnancy: rules.pregnancy[s.id] ?? null, postpartum: rules.postpartum[s.id] ?? [], options: packageData.consultation[s.id] ?? [] }), group: groupClass(s.id),
+      // Prenatal yoga: the days follow the number of classes bought (shown in the form instead of day boxes).
+      daysByCount: daysByCount(s.id) };
   });
   // packaged: services that come inside a package (they stay there even when removed from booking on their own)
   const packaged = [...new Set([...JSON.stringify(packageData).matchAll(/"serviceId":"([^"]+)"/g)].map((m) => m[1]))];

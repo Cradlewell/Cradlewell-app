@@ -1150,12 +1150,14 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
         ${dupName && html`<span class="field-err" role="alert">There is already a service called ${dupName.name}.</span>`}</label>
       ${!isNew && !builtIn && html`<div class="full"><label class=${`check ${f.active ? 'on' : ''}`}><input type="checkbox" checked=${f.active} onChange=${set('active')} />Active (families can book it)</label></div>`}
     </div></fieldset>
-    ${builtIn && svc.classTimes && html`<fieldset><legend>Class days and time</legend><div class="stack">
+    ${builtIn && svc.classTimes && html`<fieldset><legend>${Object.keys(svc.daysByCount ?? {}).length ? 'Class times' : 'Class days and time'}</legend><div class="stack">
       ${svc.classTimes === 'optional'
         ? html`<label class=${`check ${f.isGroup ? 'on' : ''}`} style="align-self:flex-start"><input type="checkbox" checked=${f.isGroup} onChange=${set('isGroup')} />Group class at a fixed time</label>`
         : ''}
       ${f.isGroup ? html`
-        <div class="checks">${DAYS.map((name, i) => html`<label class=${`check ${f.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>
+        ${Object.keys(svc.daysByCount ?? {}).length
+          ? html`<p class="hint" style="margin:0">The days follow how many classes the family buys: ${Object.entries(svc.daysByCount).map(([n, d]) => `${n} classes on ${d.map((i) => DAYS[i]).join(', ')}`).join('; ')}.</p>`
+          : html`<div class="checks">${DAYS.map((name, i) => html`<label class=${`check ${f.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>`}
         <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${f.start} onInput=${set('start')} /></label>
           <label class="f">Second start time (optional)<input class="input" type="time" value=${f.start2} onInput=${set('start2')} /></label>
           <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${f.minutes} onInput=${set('minutes')} /></label></div>`
@@ -1690,7 +1692,9 @@ function ClassTimes({ svc, value, onChange }) {
   const set = (k, v) => onChange((c) => ({ ...c, [k]: v }));
   const toggleDay = (d) => onChange((c) => ({ ...c, days: c.days.includes(d) ? c.days.filter((y) => y !== d) : [...c.days, d].sort() }));
   return html`<div class="price-svc"><div class="strong small">${svc.name}</div>
-    <div class="checks" style="margin:6px 0">${DAYS.map((name, i) => html`<label class=${`check ${value.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${value.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>
+    ${Object.keys(svc.daysByCount ?? {}).length
+      ? html`<p class="hint" style="margin:6px 0">The days follow how many classes the family buys: ${Object.entries(svc.daysByCount).map(([n, d]) => `${n} classes on ${d.map((i) => DAYS[i]).join(', ')}`).join('; ')}.</p>`
+      : html`<div class="checks" style="margin:6px 0">${DAYS.map((name, i) => html`<label class=${`check ${value.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${value.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>`}
     <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${value.start} onInput=${(e) => set('start', e.target.value)} /></label>
       <label class="f">Second batch start (optional)<input class="input" type="time" value=${value.start2} onInput=${(e) => set('start2', e.target.value)} /></label>
       <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${value.minutes} onInput=${(e) => set('minutes', e.target.value)} /></label></div>

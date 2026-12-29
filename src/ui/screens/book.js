@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine, OfferPrice } from '../components.js';
 import {
-  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes,
+  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes, classForCount, classDaysFor, classDaysLabel, classValidDays,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, slotState } from '../../lib/slots.js';
@@ -274,6 +274,8 @@ export function ConsultOptions() {
           <span class="grow">
             <span class="strong">${o.label}</span><br/>
             <span class="small muted">${o.sessions > 1 ? `${o.sessions} sessions × ${o.duration} min · ${rupees(Math.round(o.price / o.sessions))}/session` : `${o.duration} minutes · Online`}</span>
+            ${classDaysFor(draft.serviceId, o.sessions) && html`<br/><span class="small muted">${classDaysLabel(classDaysFor(draft.serviceId, o.sessions))}</span>`}
+            ${classValidDays(draft.serviceId, o.sessions) && html`<br/><span class="tiny muted">All classes within ${classValidDays(draft.serviceId, o.sessions)} days of the first. A missed class gets one extra class if a class day is left in that time.</span>`}
             ${o.sessions > 1 && oneByOne && html`<br/><span class="tiny muted">Book the first session now, then each next one after it${o.validityDays ? `, within ${o.validityDays} days` : ''}.</span>`}
           </span>
           <span class="price"><${OfferPrice} target=${draft.serviceId} price=${o.price} stack /></span>
@@ -346,7 +348,9 @@ function ClassDates({ pro, service, option, cls: all }) {
   const { db, now, draft, setDraft } = useStore();
   // A class with more than one time (prenatal yoga): the family picks one, and every class is at that time.
   const times = classTimes(all);
-  const cls = classAt(all, times.some((t) => t.start === draft.time) ? draft.time : undefined);
+  // On the days for the number of classes bought (prenatal yoga: 8 on Tuesdays and Thursdays, ...).
+  const cls = classForCount(classAt(all, times.some((t) => t.start === draft.time) ? draft.time : undefined), service.id, option.sessions);
+  const days = classForCount(all, service.id, option.sessions);
   // A teacher with Cal.com: only class days her Cal.com still offers at the class time (the server checks the same).
   const cal = useCalSlots(pro, now.date, 200);
   const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
@@ -361,7 +365,7 @@ function ClassDates({ pro, service, option, cls: all }) {
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
         ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="card stack">
-        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${all.label}</span></div>
+        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${days.label}</span></div>
         <p class="small muted" style="margin:0">A live online class with other mothers at a fixed time. Everyone booked joins the same class.</p>
         ${times.length > 1 && html`<div class="f small strong" style="margin-top:4px">Class time</div>
           <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === cls.start} class=${`chip-btn ${t.start === cls.start ? 'on' : ''}`} onClick=${() => setDraft({ time: t.start, date: null })}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>`}

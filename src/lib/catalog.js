@@ -67,7 +67,7 @@ export function setCustomServices(list) {
     if (BUILT_IN.has(s.id)) {
       Object.assign(getService(s.id), { name: s.name, short: s.short, about: s.about || BUILT_IN.get(s.id).about, removed: !!s.removed });
       if (s.removed) { delete rules.pregnancy[s.id]; delete rules.postpartum[s.id]; }
-      if (CLASS_SERVICES.includes(s.id) && s.group) getService(s.id).group = withLabel(s.group); // class times set in the dashboard
+      if (CLASS_SERVICES.includes(s.id) && s.group) getService(s.id).group = withLabel(allDays(s.id, s.group)); // class times set in the dashboard
       continue;
     }
     services.push({ id: s.id, name: s.name, short: s.short, about: s.about, kind: 'expert', icon: s.icon || 'sparkles', custom: true, active: s.active,
@@ -198,7 +198,24 @@ export function classAt(cls, start) {
   const t = cls && (start ? classTimes(cls).find((x) => x.start === start) : classTimes(cls)[0]);
   return t ? { ...cls, start: t.start, end: t.end, times: [t], label: classLabel({ days: cls.days, ...t }) } : null;
 }
-const defaultClass = (id) => withLabel(DEFAULT_CLASS[id]);
+// Prenatal yoga: the days depend on how many classes are bought (each about a month): 8 classes on Tuesdays and
+// Thursdays, 12 on Mondays, Wednesdays and Fridays, 20 Monday to Friday. The class times stay the class's own.
+const DAYS_BY_COUNT = { 'prenatal-yoga': { 8: [2, 4], 12: [1, 3, 5], 20: [1, 2, 3, 4, 5] } };
+export const classDaysFor = (serviceId, sessions) => DAYS_BY_COUNT[serviceId]?.[sessions] ?? null;
+export const classDaysLabel = (days) => dayLabel(days);
+// Days (counted from the first class, which is day 1) in which every class must be done, extra classes for missed
+// ones included: prenatal yoga 8 classes in 35 days, 12 in 40, 20 in 45. No extra class after that.
+const VALID_BY_COUNT = { 'prenatal-yoga': { 8: 35, 12: 40, 20: 45 } };
+export const classValidDays = (serviceId, sessions) => VALID_BY_COUNT[serviceId]?.[sessions] ?? null;
+export const MAKEUP_SERVICES = Object.keys(VALID_BY_COUNT);
+// The class for a number of classes bought: on that number's days (above), else on the class's own days.
+export function classForCount(cls, serviceId, sessions) {
+  const days = cls && classDaysFor(serviceId, sessions);
+  return days ? withLabel({ ...cls, days }) : cls;
+}
+// The class as a whole runs on every one of those days (the teacher's calendar is closed then, and its label says so).
+const allDays = (id, c) => (c && DAYS_BY_COUNT[id] ? { ...c, days: [...new Set(Object.values(DAYS_BY_COUNT[id]).flat())].sort() } : c);
+const defaultClass = (id) => withLabel(allDays(id, DEFAULT_CLASS[id]));
 for (const id of CLASS_SERVICES) { const s = getService(id); if (s) s.group = defaultClass(id); }
 // Length of one session of a service (its single-session option).
 export const sessionMinutes = (serviceId) => {

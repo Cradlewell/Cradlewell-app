@@ -12,8 +12,9 @@ const check = (name, cond, extra = '') => results.push((cond ? 'PASS  ' : 'FAIL 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- the stand-in for Cal.com: a seated yoga event ---
-// Free times (India time): Mon/Wed 08:00 and 18:30, Tue/Fri 07:00, except Mon 21 Dec at 18:30 (full).
-const FULL = '2026-12-21T18:30';
+// Free times (India time): Monday to Friday 08:00 and 18:30 (prenatal yoga), Tue/Fri 07:00 (postnatal yoga), except
+// Tue 22 Dec at 18:30 (full).
+const FULL = '2026-12-22T18:30';
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const utc = (date, time) => new Date(`${date}T${time}:00+05:30`).toISOString();
 const ist = (iso) => new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 16);
@@ -27,7 +28,7 @@ const calStub = createServer(async (req, res) => {
     const data = {};
     for (let d = u.searchParams.get('start'); d <= u.searchParams.get('end'); d = addDays(d, 1)) {
       const day = new Date(`${d}T00:00:00Z`).getUTCDay();
-      const times = day === 1 || day === 3 ? ['08:00', '18:30'] : day === 2 || day === 5 ? ['07:00'] : [];
+      const times = [...(day === 2 || day === 5 ? ['07:00'] : []), ...(day >= 1 && day <= 5 ? ['08:00', '18:30'] : [])];
       const list = times.filter((t) => `${d}T${t}` !== FULL).map((t) => ({ start: utc(d, t) }));
       if (list.length) data[d] = list;
     }
@@ -67,7 +68,7 @@ async function family(name) {
 }
 const CLOCK = { date: '2026-12-15', time: '10:00' };
 const act = (f, action, args) => call('/api/app/act', { method: 'POST', token: f.token, body: { customer: f.customerId, action, args, clock: CLOCK } });
-const yoga = (x = {}) => ({ kind: 'consult', serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-16', time: '18:30', sessions: [], ...x });
+const yoga = (x = {}) => ({ kind: 'consult', serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-17', time: '18:30', sessions: [], ...x });
 const stateOf = (f) => call(`/api/app/state?customer=${f.customerId}`, { token: f.token }).then((r) => r.data.customer);
 // The sessions as stored on the server: the app itself gets no Cal.com IDs (calUid is just 'cal' there, no calSeatUid).
 const classesOf = async (f, bookingId) => (await call(`/api/app/test/sessions?customer=${f.customerId}`)).data.filter((s) => s.bookingId === bookingId);
@@ -93,13 +94,13 @@ try {
   await sleep(1500); // the server picks up the new class times
   const A = await family('Asha Yoga'); const B = await family('Bina Yoga');
 
-  // 8 evening prenatal classes from Wed 16 Dec: Mondays and Wednesdays at 6:30 PM, skipping Mon 21 (full on Cal.com).
+  // 8 evening prenatal classes from Thu 17 Dec: Tuesdays and Thursdays at 6:30 PM, skipping Tue 22 (full on Cal.com).
   const a = await act(A, 'pay', { draft: yoga({ payKey: `K-a-${tag}` }), method: 'UPI' });
   const ca = a.status === 200 ? await classesOf(A, a.data.result.booking.id) : [];
-  const want = ['2026-12-16', '2026-12-23', '2026-12-28', '2026-12-30', '2027-01-04', '2027-01-06', '2027-01-11', '2027-01-13'];
+  const want = ['2026-12-17', '2026-12-24', '2026-12-29', '2026-12-31', '2027-01-05', '2027-01-07', '2027-01-12', '2027-01-14'];
   const seen = (await stateOf(A)).sessions.filter((s) => s.bookingId === a.data.result?.booking?.id);
   check('    The family\'s app sees the classes are on Cal.com, but not their Cal.com IDs', seen.length === 8 && seen.every((s) => s.calUid === 'cal' && !('calSeatUid' in s)), JSON.stringify(seen[0] ?? {}).slice(0, 160));
-  check('02 Booked: 8 classes at 6:30 PM on Mondays and Wednesdays, a full day skipped', a.status === 200 && ca.map((s) => s.date).join() === want.join() && ca.every((s) => s.start === '18:30' && s.end === '19:30'),
+  check('02 Booked: 8 classes at 6:30 PM on Tuesdays and Thursdays, a full day skipped', a.status === 200 && ca.map((s) => s.date).join() === want.join() && ca.every((s) => s.start === '18:30' && s.end === '19:30'),
     `${a.status} ${a.data.error ?? ''} ${ca.map((s) => `${s.date} ${s.start}`)}`);
   check('    Each class has the family\'s own Cal.com seat and the class\'s Meet link', ca.length === 8 && ca.every((s) => s.calUid === `class-${s.date}T18:30` && /^seat-\d+$/.test(s.calSeatUid) && s.meetUrl === 'https://meet.google.com/yog-acla-ss1'),
     JSON.stringify(ca[0]));
@@ -113,7 +114,7 @@ try {
   // Cal.com fails half way: nothing is saved, and only the seats already taken are cancelled (by their seat).
   const C = await family('Chitra Yoga');
   failOn = made + 4; const c0 = cancels.length;
-  const c = await act(C, 'pay', { draft: yoga({ payKey: `K-c-${tag}`, time: '08:00', date: '2026-12-21' }), method: 'UPI' });
+  const c = await act(C, 'pay', { draft: yoga({ payKey: `K-c-${tag}`, time: '08:00', date: '2026-12-22' }), method: 'UPI' });
   failOn = 0; await sleep(300);
   const undone = cancels.slice(c0);
   check('04 Cal.com fails on the 4th class: not booked, and the 3 seats taken are cancelled one by one (never the whole class)', c.status >= 400 && (await stateOf(C)).bookings.length === 0
@@ -121,7 +122,7 @@ try {
 
   // A Cal.com event without seats: the first family would take the whole class, so it is refused and undone.
   mode = 'noseats'; const d0 = cancels.length;
-  const d = await act(C, 'pay', { draft: yoga({ payKey: `K-d-${tag}`, time: '08:00', date: '2026-12-21' }), method: 'UPI' });
+  const d = await act(C, 'pay', { draft: yoga({ payKey: `K-d-${tag}`, time: '08:00', date: '2026-12-22' }), method: 'UPI' });
   mode = 'seats'; await sleep(300);
   check('05 A Cal.com event without seats is refused, and that booking is cancelled', d.status === 409 && /no seats/.test(d.data.error) && (await stateOf(C)).bookings.length === 0 && cancels.length - d0 === 1,
     `${d.status} ${d.data.error} cancels=${cancels.length - d0}`);
@@ -129,10 +130,10 @@ try {
   // A pregnancy package: the family picks the first prenatal yoga class and its time; seats on Cal.com too.
   const pk = await act(C, 'pay', { draft: { kind: 'package', packageId: 'preg-m5', stage: { type: 'pregnancy', month: 5 }, picks: { 'prenatal-yoga': 8 }, payKey: `K-p-${tag}` }, method: 'UPI' });
   const bid = pk.data.result?.booking?.id;
-  const sch = bid && await act(C, 'scheduleYoga', { bookingId: bid, serviceId: 'prenatal-yoga', date: '2026-12-21', start: '08:00' });
+  const sch = bid && await act(C, 'scheduleYoga', { bookingId: bid, serviceId: 'prenatal-yoga', date: '2026-12-22', start: '08:00' });
   const cp = bid ? (await classesOf(C, bid)).filter((s) => s.serviceId === 'prenatal-yoga') : [];
-  check('06 Package classes from Mon 21 at 8 AM: 8 classes, all 8 AM on Mondays and Wednesdays, each with a seat', pk.status === 200 && sch?.status === 200 && cp.length === 8
-    && cp.every((s) => s.start === '08:00' && [1, 3].includes(new Date(`${s.date}T00:00:00Z`).getUTCDay()) && /^seat-/.test(s.calSeatUid)), `${pk.status} ${pk.data.error ?? ''} ${sch?.status} ${sch?.data?.error ?? ''} ${cp.length}`);
+  check('06 Package classes from Tue 22 at 8 AM: 8 classes, all 8 AM on Tuesdays and Thursdays, each with a seat', pk.status === 200 && sch?.status === 200 && cp.length === 8
+    && cp.every((s) => s.start === '08:00' && [2, 4].includes(new Date(`${s.date}T00:00:00Z`).getUTCDay()) && /^seat-/.test(s.calSeatUid)), `${pk.status} ${pk.data.error ?? ''} ${sch?.status} ${sch?.data?.error ?? ''} ${cp.length}`);
 
   // The package's one-to-one nutrition session, with an expert on Cal.com: booked there, with its Meet link. A time that
   // clashes with her own 8 AM yoga class is refused before Cal.com is asked.
@@ -142,13 +143,13 @@ try {
   try {
     await putNut('https://cal.com/anjali-test/nutrition');
     const m0 = made;
-    const clash = await act(C, 'scheduleSession', { bookingId: bid, serviceId: 'nutrition', proId: 'CW-E-006', date: '2026-12-23', start: '08:00' });
-    const ok = await act(C, 'scheduleSession', { bookingId: bid, serviceId: 'nutrition', proId: 'CW-E-006', date: '2026-12-23', start: '18:30' });
+    const clash = await act(C, 'scheduleSession', { bookingId: bid, serviceId: 'nutrition', proId: 'CW-E-006', date: '2026-12-24', start: '08:00' });
+    const ok = await act(C, 'scheduleSession', { bookingId: bid, serviceId: 'nutrition', proId: 'CW-E-006', date: '2026-12-24', start: '18:30' });
     const ns = (await classesOf(C, bid)).find((s) => s.serviceId === 'nutrition');
     check('10 Package session with a Cal.com expert: a clash with her yoga class is refused (Cal.com not asked); a free time is booked on Cal.com with its Meet link',
-      clash.status === 409 && /another session/.test(clash.data.error) && ok.status === 200 && made === m0 + 1 && ns?.calUid === 'class-2026-12-23T18:30' && ns.meetUrl === 'https://meet.google.com/yog-acla-ss1',
+      clash.status === 409 && /another session/.test(clash.data.error) && ok.status === 200 && made === m0 + 1 && ns?.calUid === 'class-2026-12-24T18:30' && ns.meetUrl === 'https://meet.google.com/yog-acla-ss1',
       `${clash.status} ${clash.data.error} | ${ok.status} ${ok.data.error ?? ''} | cal=${made - m0} ${JSON.stringify(ns ?? {}).slice(0, 160)}`);
-    const sl = await admin(`/api/admin/packages/${bid}/slots?proId=CW-E-006&serviceId=nutrition&date=2026-12-28`);
+    const sl = await admin(`/api/admin/packages/${bid}/slots?proId=CW-E-006&serviceId=nutrition&date=2026-12-31`);
     check('    The dashboard shows that expert\'s Cal.com times; one clashing with the family\'s class is greyed out',
       sl.status === 200 && sl.data.slots.map((x) => `${x.time}:${x.available}`).join() === '08:00:false,18:30:true', JSON.stringify(sl.data).slice(0, 200));
   } finally { await putNut(nut.calUrl ?? ''); }
@@ -160,11 +161,11 @@ try {
   try {
     await putMh('https://cal.com/mh-test/session');
     const m1 = made; const k1 = cancels.length;
-    const bad = await admin(`/api/admin/packages/${bid}/sessions`, { method: 'POST', body: JSON.stringify({ serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-28', start: '08:00' }) });
-    const good = await admin(`/api/admin/packages/${bid}/sessions`, { method: 'POST', body: JSON.stringify({ serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-28', start: '18:30' }) });
+    const bad = await admin(`/api/admin/packages/${bid}/sessions`, { method: 'POST', body: JSON.stringify({ serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-29', start: '08:00' }) });
+    const good = await admin(`/api/admin/packages/${bid}/sessions`, { method: 'POST', body: JSON.stringify({ serviceId: 'mental-wellness', proId: 'CW-E-003', date: '2026-12-29', start: '18:30' }) });
     const ms = (await classesOf(C, bid)).find((s) => s.serviceId === 'mental-wellness');
     check('11 Dashboard: a package session with a Cal.com expert is booked there (a clashing time refused first, nothing left on Cal.com)',
-      bad.status >= 400 && good.status === 200 && made === m1 + 1 && cancels.length === k1 && ms?.calUid === 'class-2026-12-28T18:30',
+      bad.status >= 400 && good.status === 200 && made === m1 + 1 && cancels.length === k1 && ms?.calUid === 'class-2026-12-29T18:30',
       `${bad.status} ${bad.data.error} | ${good.status} ${good.data.error ?? ''} | cal=${made - m1} cancels=${cancels.length - k1} ${ms?.calUid}`);
   } finally { await putMh(mh.calUrl ?? ''); }
 
@@ -175,7 +176,7 @@ try {
   await call('/api/app/state', { method: 'PUT', token: E.token, body: { db: { ...(await stateOf(E)), addresses: [{ id: 'A-1', label: 'Home', line1: 'Flat 1', area: 'Whitefield', city: 'Bengaluru', pincode: '560066' }] }, baseVersion: (await stateOf(E)).version } });
   delay = 400;
   const tY = Date.now();
-  const slow = act(D, 'pay', { draft: yoga({ payKey: `K-slow-${tag}`, time: '08:00', date: '2026-12-21' }), method: 'UPI' }).then((r) => ({ r, ms: Date.now() - tY }));
+  const slow = act(D, 'pay', { draft: yoga({ payKey: `K-slow-${tag}`, time: '08:00', date: '2026-12-22' }), method: 'UPI' }).then((r) => ({ r, ms: Date.now() - tY }));
   await sleep(600); // the class booking is now waiting on Cal.com
   let quick = null;
   for (const nurseId of ['CW-N-008', 'CW-N-007', 'CW-N-005', 'CW-N-003', 'CW-N-002']) {
@@ -202,6 +203,33 @@ try {
   const sc = cancels.slice(s0);
   check('09 Yoga swapped: each of her 4 Cal.com seats is cancelled by its seat, the classes stay for the others', put.status === 200 && sw.status === 200
     && sc.length === 4 && seatSessions.every((s) => sc.some((x) => x.seatUid === s.calSeatUid && x.uid === s.calUid)), `${put.status} ${JSON.stringify(put.data).slice(0, 100)} ${sw.status} ${sw.data.error ?? ''} ${JSON.stringify(sc)}`);
+
+  // Missed classes (marked absent in the experts dashboard): 8 classes from Thu 17 Dec must all be done by 20 Jan (35
+  // days). Her classes: 17, 24, 29, 31 Dec, 5, 7, 12, 14 Jan (22 Dec is full). Missed 24 Dec: an extra class on Tue 19 Jan,
+  // with its own Cal.com seat. Missed 29 Dec too: no class day is left by 20 Jan, so none. 24 Dec changed to present:
+  // the extra class and its seat are cancelled.
+  const M = await family('Meera Missed');
+  const mb = await act(M, 'pay', { draft: { ...yoga(), payKey: `K-m-${tag}` }, method: 'UPI' });
+  const mid = mb.data.result?.booking?.id;
+  const mc = await classesOf(M, mid);
+  const absent = (s, status = 'absent') => call('/api/app/test/attendance', { method: 'POST', body: { sessionId: s.id, status } });
+  const b0 = made;
+  await absent(mc[1]);
+  const m1 = await classesOf(M, mid);
+  const extra = m1.find((s) => s.makeupFor === mc[1].id);
+  check('12 Missed class: one extra class on the next class day inside her 35 days, with a Cal.com seat', mb.status === 200 && mc.length === 8 && mc[1].date === '2026-12-24'
+    && extra?.date === '2027-01-19' && extra.start === '18:30' && extra.status === 'confirmed' && !!extra.calSeatUid && made === b0 + 1
+    && m1.find((s) => s.id === mc[1].id).makeup === extra.id, `${mb.status} ${mb.data.error ?? ''} ${mc.map((s) => s.date)} ${JSON.stringify(extra)}`);
+  await absent(mc[2]);
+  const m2 = await classesOf(M, mid);
+  check('13 Missed again with no class day left in her 35 days: no extra class', m2.filter((s) => s.status !== 'cancelled').length === 9
+    && m2.find((s) => s.id === mc[2].id).makeup === 'none' && made === b0 + 1, JSON.stringify(m2.map((s) => [s.date, s.status, s.makeup])));
+  const x0 = cancels.length;
+  await absent(mc[1], 'present');
+  await sleep(300);
+  const m3 = await classesOf(M, mid);
+  check('14 Marked present after all: the extra class and its Cal.com seat are cancelled', m3.find((s) => s.id === extra?.id)?.status === 'cancelled'
+    && cancels.slice(x0).some((x) => x.seatUid === extra?.calSeatUid), `${JSON.stringify(m3.find((s) => s.id === extra?.id))} ${JSON.stringify(cancels.slice(x0))}`);
 
   // Deleting a family frees only her seats.
   const e0 = cancels.length;

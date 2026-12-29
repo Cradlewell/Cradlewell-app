@@ -615,11 +615,12 @@ describe('pregnancy combination packages', () => {
     expect(classes.map((x) => x.date)).toEqual(['2026-12-17', '2026-12-24', '2026-12-31', '2027-01-07']);
     expect(classes.every((x) => x.start === GARBHA_CLASS.start && x.end === GARBHA_CLASS.end && x.group)).toBe(true);
     expect(classesToPlan(out.db, NOW).map((i) => i.serviceId).join()).toBe('prenatal-yoga');
-    // Prenatal yoga: its own class days (default Mondays and Wednesdays, 8–9 AM when no time is chosen) from its first class.
-    expect(groupClass('prenatal-yoga').days).toEqual([1, 3]);
-    const yoga = scheduleClasses(out.db, { bookingId: r.booking.id, serviceId: 'prenatal-yoga', date: '2026-12-09' }, NOW);
+    // Prenatal yoga runs Monday to Friday; 8 classes are on Tuesdays and Thursdays (8–9 AM when no time is chosen).
+    expect(groupClass('prenatal-yoga').days).toEqual([1, 2, 3, 4, 5]);
+    expect(scheduleClasses(out.db, { bookingId: r.booking.id, serviceId: 'prenatal-yoga', date: '2026-12-09' }, NOW).error).toContain('Tuesdays and Thursdays');
+    const yoga = scheduleClasses(out.db, { bookingId: r.booking.id, serviceId: 'prenatal-yoga', date: '2026-12-10' }, NOW);
     expect(yoga.error).toBe(undefined);
-    expect(yoga.sessions.slice(0, 3).map((x) => `${x.date} ${x.start}-${x.end}`).join(',')).toBe('2026-12-09 08:00-09:00,2026-12-14 08:00-09:00,2026-12-16 08:00-09:00');
+    expect(yoga.sessions.slice(0, 3).map((x) => `${x.date} ${x.start}-${x.end}`).join(',')).toBe('2026-12-10 08:00-09:00,2026-12-15 08:00-09:00,2026-12-17 08:00-09:00');
     expect(yoga.sessions.length).toBe(8);
     expect(classesToPlan(yoga.db, NOW).length).toBe(0);
     // The family cannot book another session over a class, and the teacher is closed to everyone at class time.
@@ -923,7 +924,7 @@ describe('pregnancy combination packages', () => {
     const base = buildSeed('new');
     const pkg = { id: 'CW-B-PY', type: 'package', customerId: base.customer.id, packageId: 'preg-m5', status: 'confirmed', validUntil: '2027-01-30', includes: [{ serviceId: 'prenatal-yoga', sessions: 3 }] };
     const db = { ...base, bookings: [...base.bookings, pkg] };
-    expect(groupClass('prenatal-yoga').label).toBe('Mondays and Wednesdays, 8:00 AM – 9:00 AM or 6:30 PM – 7:30 PM');
+    expect(groupClass('prenatal-yoga').label).toBe('Monday to Friday, 8:00 AM – 9:00 AM or 6:30 PM – 7:30 PM');
     expect(groupClass('postnatal-yoga').label).toBe('Tuesdays and Fridays, 7:00 AM – 8:00 AM');
     expect(groupClass('garbha-samskar').label).toBe('Thursdays, 11:00 AM – 12:00 PM or 7:00 PM – 8:00 PM'); // the default until the dashboard sets one
     expect(yogaToPlan(db, NOW).map((i) => `${i.serviceId}:${i.left}`).join(',')).toBe('prenatal-yoga:3');
@@ -933,13 +934,14 @@ describe('pregnancy combination packages', () => {
       expect(yogaToPlan(db, NOW).map((i) => `${i.serviceId}:${i.left}`).join(',')).toBe('prenatal-yoga:3');
       const out = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', date: '2026-12-09' }, NOW); // Wednesday
       expect(out.error).toBe(undefined);
-      expect(out.sessions.map((s) => `${s.date} ${s.start}-${s.end} ${s.serviceId}`).join(',')).toBe('2026-12-09 18:00-19:00 prenatal-yoga,2026-12-14 18:00-19:00 prenatal-yoga,2026-12-16 18:00-19:00 prenatal-yoga');
+      // 3 classes (no days of their own for that number): Monday to Friday, whatever days the dashboard set.
+      expect(out.sessions.map((s) => `${s.date} ${s.start}-${s.end} ${s.serviceId}`).join(',')).toBe('2026-12-09 18:00-19:00 prenatal-yoga,2026-12-10 18:00-19:00 prenatal-yoga,2026-12-11 18:00-19:00 prenatal-yoga');
       // Garbha Samskar single booking: 4 classes from the chosen Thursday, at the new time.
       const g = confirmConsultBooking(base, { serviceId: 'garbha-samskar', proId: 'CW-E-007', optionId: 'gs-4', date: '2026-12-17', time: '10:00', sessions: [] }, { now: NOW, method: 'UPI' });
       expect(g.error).toBe(undefined);
       expect(g.db.sessions.filter((s) => s.bookingId === g.booking.id).map((s) => `${s.date} ${s.start}`).join(',')).toBe('2026-12-17 10:00,2026-12-24 10:00,2026-12-31 10:00,2027-01-07 10:00');
     } finally { setCustomServices([]); }
-    expect(groupClass('prenatal-yoga').days).toEqual([1, 3]);
+    expect(groupClass('prenatal-yoga').days).toEqual([1, 2, 3, 4, 5]);
     expect(groupClass('garbha-samskar').start).toBe('11:00');
   });
   it('prenatal yoga runs at 8-9 AM and 6:30-7:30 PM, Garbha Samskar at 11 AM-12 PM and 7-8 PM: every class is at the time of the first; postnatal yoga has one time', async () => {
@@ -954,19 +956,64 @@ describe('pregnancy combination packages', () => {
     const db = { ...base, bookings: [...base.bookings, pkg] };
     const at = (r) => r.sessions.map((s) => `${s.date} ${s.start}-${s.end}`).join(',');
     const eve = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'prenatal-yoga', date: '2026-12-09', start: '18:30' }, NOW);
-    expect(at(eve)).toBe('2026-12-09 18:30-19:30,2026-12-14 18:30-19:30,2026-12-16 18:30-19:30');
+    expect(at(eve)).toBe('2026-12-09 18:30-19:30,2026-12-10 18:30-19:30,2026-12-11 18:30-19:30');
     const morning = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'prenatal-yoga', date: '2026-12-09', start: '08:00' }, NOW);
-    expect(at(morning)).toBe('2026-12-09 08:00-09:00,2026-12-14 08:00-09:00,2026-12-16 08:00-09:00');
+    expect(at(morning)).toBe('2026-12-09 08:00-09:00,2026-12-10 08:00-09:00,2026-12-11 08:00-09:00');
     expect(scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'prenatal-yoga', date: '2026-12-09', start: '07:00' }, NOW).error).toContain('choose the time again');
     // Garbha Samskar in the same package: its own two times, never the yoga times.
     const g = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'garbha-samskar', date: '2026-12-17', start: '19:00' }, NOW);
     expect(g.sessions.map((s) => `${s.date} ${s.start}-${s.end}`).join(',')).toBe('2026-12-17 19:00-20:00,2026-12-24 19:00-20:00');
     expect(scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'garbha-samskar', date: '2026-12-17', start: '18:30' }, NOW).error).toContain('choose the time again');
-    // A single booking (8 prenatal yoga classes) at the evening time; an unknown time is refused.
-    const one = confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-09', time: '18:30', sessions: [] }, { now: NOW, method: 'UPI' });
+    // A single booking (8 prenatal yoga classes) at the evening time, on Tuesdays and Thursdays; an unknown time is refused.
+    const one = confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-10', time: '18:30', sessions: [] }, { now: NOW, method: 'UPI' });
     expect(one.error).toBe(undefined);
-    expect(one.db.sessions.filter((s) => s.bookingId === one.booking.id).every((s) => s.start === '18:30' && s.end === '19:30')).toBe(true);
+    const oneSessions = one.db.sessions.filter((s) => s.bookingId === one.booking.id);
+    expect(oneSessions.every((s) => s.start === '18:30' && s.end === '19:30')).toBe(true);
+    expect(oneSessions.map((s) => s.date).join(',')).toBe('2026-12-10,2026-12-15,2026-12-17,2026-12-22,2026-12-24,2026-12-29,2026-12-31,2027-01-05');
+    // 12 classes: Mondays, Wednesdays and Fridays; 20 classes: Monday to Friday.
+    const days = (optionId, date) => {
+      const r = confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId, date, time: '08:00', sessions: [] }, { now: NOW, method: 'UPI' });
+      return r.db.sessions.filter((s) => s.bookingId === r.booking.id).map((s) => new Date(`${s.date}T00:00:00Z`).getUTCDay());
+    };
+    expect([...new Set(days('pyoga-12', '2026-12-14'))].sort().join()).toBe('1,3,5');
+    expect([...new Set(days('pyoga-20', '2026-12-14'))].sort().join()).toBe('1,2,3,4,5');
     expect(confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-09', time: '12:00', sessions: [] }, { now: NOW, method: 'UPI' }).error).toContain('class time');
+  });
+  it('prenatal yoga: all classes within 35, 40 or 45 days; a missed class gets one extra class only inside that time', async () => {
+    const { makeupClass, undoMakeupClass } = await import('../src/lib/bookings.js');
+    const base = buildSeed('new');
+    const book = (optionId, date) => confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId, date, time: '18:30', sessions: [] }, { now: NOW, method: 'UPI' });
+    // The first class is day 1: 8 classes from Thu 10 Dec are valid until 13 Jan (35 days); 12 and 20 from 14 Dec: 40 and 45 days.
+    const one = book('pyoga-8', '2026-12-10');
+    expect(one.booking.validUntil).toBe('2027-01-13');
+    expect(book('pyoga-12', '2026-12-14').booking.validUntil).toBe('2027-01-22');
+    expect(book('pyoga-20', '2026-12-14').booking.validUntil).toBe('2027-01-27');
+    // Classes: 10, 15, 17, 22, 24, 29, 31 Dec and 5 Jan. Missed on 15 Dec: an extra class on the next class day after
+    // the last one, Thu 7 Jan, at the same time.
+    const ses = one.db.sessions.filter((s) => s.bookingId === one.booking.id);
+    const later = { date: '2026-12-23', time: '09:00' };
+    const m = makeupClass(one.db, ses[1].id, later);
+    expect(`${m.session.date} ${m.session.start}-${m.session.end}`).toBe('2027-01-07 18:30-19:30');
+    expect(m.session.makeupFor).toBe(ses[1].id);
+    expect(m.db.sessions.find((s) => s.id === ses[1].id).makeup).toBe(m.session.id);
+    expect(m.db.notifications[0].title).toBe('Extra class booked');
+    expect(makeupClass(m.db, ses[1].id, later).skip).toBe(true); // once per missed class
+    // Missed on 17 Dec too: Tue 12 Jan, still inside. Missed on 22 Dec: no class day left by 13 Jan, so no extra class.
+    const m2 = makeupClass(m.db, ses[2].id, later);
+    expect(m2.session.date).toBe('2027-01-12');
+    const m3 = makeupClass(m2.db, ses[3].id, later);
+    expect(m3.none).toBe(true);
+    expect(m3.db.sessions.filter((s) => s.bookingId === one.booking.id && s.status !== 'cancelled').length).toBe(10);
+    expect(m3.db.sessions.find((s) => s.id === ses[3].id).makeup).toBe('none');
+    expect(m3.db.notifications[0].body).toContain('cannot add an extra class');
+    // The expert changed 15 Dec to present: that extra class is cancelled, as it has not started.
+    const u = undoMakeupClass(m3.db, ses[1].id, later);
+    expect(u.db.sessions.find((s) => s.id === m.session.id).status).toBe('cancelled');
+    expect(u.db.sessions.find((s) => s.id === ses[1].id).makeup).toBe(undefined);
+    expect(undoMakeupClass(u.db, ses[1].id, later).skip).toBe(true);
+    // Other services keep no such limit.
+    const gs = { ...ses[4], id: 'GS-1', serviceId: 'garbha-samskar', makeup: undefined };
+    expect(makeupClass({ ...one.db, sessions: [...one.db.sessions, gs] }, 'GS-1', later).skip).toBe(true);
   });
   it('experts on Cal.com: a family with a 10 AM session cannot book or move another expert to 10 AM', async () => {
     const { confirmConsultBooking, rescheduleSession } = await import('../src/lib/bookings.js');
@@ -991,10 +1038,10 @@ describe('pregnancy combination packages', () => {
     const { scheduleClasses: scheduleYogaClasses } = await import('../src/lib/bookings.js');
     const base = buildSeed('new');
     const pkg = { id: 'CW-B-PV', type: 'package', customerId: base.customer.id, packageId: 'preg-m4', status: 'confirmed', validUntil: '2026-12-31', includes: [{ serviceId: 'prenatal-yoga', sessions: 8 }] };
-    const out = scheduleYogaClasses({ ...base, bookings: [...base.bookings, pkg] }, { bookingId: 'CW-B-PV', serviceId: 'prenatal-yoga', date: '2026-12-21' }, NOW);
+    const out = scheduleYogaClasses({ ...base, bookings: [...base.bookings, pkg] }, { bookingId: 'CW-B-PV', serviceId: 'prenatal-yoga', date: '2026-12-22' }, NOW);
     expect(out.error).toBe(undefined);
-    expect(out.sessions.at(-1).date).toBe('2027-01-13'); // Mondays and Wednesdays from 21 Dec
-    expect(out.db.bookings.find((b) => b.id === 'CW-B-PV').validUntil).toBe('2027-01-13');
+    expect(out.sessions.at(-1).date).toBe('2027-01-14'); // 8 classes: Tuesdays and Thursdays from Tue 22 Dec
+    expect(out.db.bookings.find((b) => b.id === 'CW-B-PV').validUntil).toBe('2027-01-14');
   });
   it('a yoga teacher on Cal.com: only class days Cal.com offers at the class time, and each class keeps its own Cal.com seat', async () => {
     const { scheduleClasses: scheduleYogaClasses, confirmConsultBooking } = await import('../src/lib/bookings.js');

@@ -10,9 +10,9 @@ export default {
       { "id": "lacp-single", "label": "Individual session", "sessions": 1, "duration": 45, "price": 1000 }
     ],
     "prenatal-yoga": [
-      { "id": "pyoga-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 70 },
-      { "id": "pyoga-12", "label": "Twelve classes", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 100 },
-      { "id": "pyoga-20", "label": "Twenty classes", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 160 }
+      { "id": "pyoga-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 35 },
+      { "id": "pyoga-12", "label": "Twelve classes", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 40 },
+      { "id": "pyoga-20", "label": "Twenty classes", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 45 }
     ],
     "postnatal-yoga": [
       { "id": "nyoga-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 300 },

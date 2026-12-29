@@ -470,6 +470,7 @@ export function AppointmentDetail({ id }) {
   if (!s) return html`<div><${TopBar} title="Appointment" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
   const pro = getPerson(s.proId);
   const booking = db.bookings.find((b) => b.id === s.bookingId);
+  const missed = s.makeupFor && db.sessions.find((x) => x.id === s.makeupFor);
   const payment = db.payments.find((p) => p.bookingId === booking?.id);
   const status = displayStatus(s, now);
   const service = getService(s.serviceId);
@@ -497,7 +498,7 @@ export function AppointmentDetail({ id }) {
           <dt>Time</dt><dd>${fmtTimeRange(s.start, s.end)}</dd>
           <dt>Type</dt><dd>${s.mode === 'home' ? 'Home nursing visit' : 'Google Meet'}</dd>
           ${s.rescheduledFrom && html`<dt>Originally</dt><dd>${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}</dd>`}
-          ${s.of > 1 && html`<dt>Session</dt><dd>${s.seq} of ${s.of}</dd>`}
+          ${s.of > 1 && html`<dt>Session</dt><dd>${s.makeupFor ? `Extra class for the one you missed${missed ? ` on ${fmtDate(missed.date, 'short')}` : ''}` : `${s.seq} of ${s.of}`}</dd>`}
           ${booking && html`<dt>Booking ID</dt><dd>${booking.id}</dd>`}
           ${booking && booking.type !== 'consult' && html`<dt>Package</dt><dd>${booking.optionLabel}</dd>`}
         </dl>

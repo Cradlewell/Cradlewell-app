@@ -1,6 +1,6 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES, shiftOptionsFor } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, classForCount, classValidDays, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES, shiftOptionsFor } from './catalog.js';
 import { slotState, onLeave, clashesWithMine } from './slots.js';
 import { withOffer, nursingTarget } from './offers.js';
 import { checkNurse, validateRange, earliestStart, MAX_RANGE_DAYS } from './nursing.js';
@@ -182,7 +182,8 @@ export function confirmConsultBooking(db, draft, pay) {
   // A group class: the sessions are the next class days at the class time, worked out here, not chosen.
   // draft.time: the class time the family chose. A class with one time is at that time, whatever the app sends.
   const g = cal ? null : groupClass(service.id);
-  const cls = g && (classAt(g, draft.time || undefined) ?? (classTimes(g).length === 1 ? classAt(g) : null));
+  // On the days for the number of classes bought (prenatal yoga: 8 on Tuesdays and Thursdays, ...).
+  const cls = g && classForCount(classAt(g, draft.time || undefined) ?? (classTimes(g).length === 1 ? classAt(g) : null), service.id, option.sessions);
   if (!cal && groupClass(service.id) && !cls) return { db, error: 'Please choose the class time again.' };
   // The family picks the first class (draft.date, a class day); the others follow on the next class days.
   const firstClass = cls && validDateTime(draft.date, cls.start) && draft.date >= now.date && cls.days.includes(dow(draft.date)) ? draft.date : now.date;
@@ -194,6 +195,10 @@ export function confirmConsultBooking(db, draft, pay) {
   const asked = cls ? classes.dates.map((d) => ({ date: d, start: cls.start })) : cal ? [{ date: cal.date, start: cal.start }]
     : [{ date: draft.date, start: draft.time }];
   if (cls && asked.length !== option.sessions) return { db, error: 'Not every session could be scheduled. Please choose the date and time again.' };
+  // Prenatal yoga: every class (and any extra class for a missed one) within its valid days from the first class.
+  const validDays = cls && classValidDays(service.id, option.sessions);
+  const classUntil = validDays && addDays(classes.dates[0], validDays - 1);
+  if (classUntil && classes.dates.at(-1) > classUntil) return { db, error: `The ${option.sessions} classes do not fit in ${validDays} days from ${fmtDate(classes.dates[0], 'short')}. Please choose another first class or call us.` };
   if (!asked.every((s) => validDateTime(s?.date, s?.start))) return { db, error: 'Please choose the date and time again.' };
   if (cal) {
     // Cal.com decides if the expert is free; these are the app's own rules, checked before Cal.com is asked.
@@ -237,7 +242,7 @@ export function confirmConsultBooking(db, draft, pay) {
     ...(deal.offer && { offer: { id: deal.offer.id, title: deal.offer.title, discount: deal.discount, fullPrice: option.price } }),
     status: 'confirmed', paymentStatus: deal.price > 0 ? 'paid' : 'not_required', assignmentStatus: 'assigned',
     createdAt: now.date, paymentId,
-    validUntil: cls ? planned.at(-1).date : option.validityDays ? addDays(planned[0].date, option.validityDays) : undefined,
+    validUntil: classUntil || (cls ? planned.at(-1).date : option.validityDays ? addDays(planned[0].date, option.validityDays) : undefined),
   };
   next = { ...next, bookings: [...next.bookings, booking], sessions: [...next.sessions, ...sessions] };
   next = addToTeam(next, pro.id);
@@ -365,14 +370,15 @@ export function classDates(db, now, cls, pro, count, until, name, from = now.dat
 // --- Group classes in packages: postnatal yoga (nurse + expert packages), Garbha Samskar and prenatal yoga (pregnancy
 // packages). Fixed times set in the admin dashboard (groupClass). The family picks the first class's date; the other
 // classes follow on the next class days at the same time. Everyone booked joins the same classes.
-export const yogaClass = (serviceId = 'postnatal-yoga') => groupClass(serviceId);
+// total: how many classes the package has, which decides the days for prenatal yoga (classForCount).
+export const yogaClass = (serviceId = 'postnatal-yoga', total = undefined) => classForCount(groupClass(serviceId), serviceId, total);
 export const yogaTeacher = (serviceId = 'postnatal-yoga') => expertsForService(serviceId)[0];
-export const isYogaDay = (date, serviceId = 'postnatal-yoga') => !!yogaClass(serviceId)?.days.includes(dow(date));
+export const isYogaDay = (date, serviceId = 'postnatal-yoga', total = undefined) => !!yogaClass(serviceId, total)?.days.includes(dow(date));
 
 // The class dates of a package's class from a first date the family can join (the same rule as classDates), all at
 // the same time (start) as the first class. open: the teacher's Cal.com free times (see classDates).
-export function yogaDates(db, first, count, now, serviceId = 'postnatal-yoga', start = undefined, open = null) {
-  const r = first ? classDates(db, now, classAt(yogaClass(serviceId), start), yogaTeacher(serviceId), count, addDays(first, 180), '', first, open) : { dates: [] };
+export function yogaDates(db, first, count, now, serviceId = 'postnatal-yoga', start = undefined, open = null, total = count) {
+  const r = first ? classDates(db, now, classAt(yogaClass(serviceId, total), start), yogaTeacher(serviceId), count, addDays(first, 180), '', first, open) : { dates: [] };
   if (r.dates[0] !== first) return { dates: [], error: 'There is no class you can join on that date.' };
   return { dates: r.dates, error: r.error ? 'There are not enough classes for every session.' : null };
 }
@@ -400,14 +406,17 @@ export function scheduleClasses(db, { bookingId, serviceId, date, start, calOpen
   const item = classesToPlan(db, now).find((i) => i.booking.id === bookingId && (!serviceId || i.serviceId === serviceId));
   if (!item) return { db, error: 'There are no classes left to schedule.' };
   if (!date) return { db, error: 'Choose the date of your first class.' };
-  const sid = item.serviceId, all = yogaClass(sid), cls = classAt(all, start), name = getService(sid)?.name ?? 'Yoga';
+  const sid = item.serviceId, all = yogaClass(sid, item.sessions), cls = classAt(all, start), name = getService(sid)?.name ?? 'Yoga';
   if (!all) return { db, error: `${name} classes are not available right now.` };
   if (!cls) return { db, error: `${name} classes are held at ${all.label}. Please choose the time again.` };
-  if (!isYogaDay(date, sid)) return { db, error: `${name} classes are held on ${cls.label}.` };
+  if (!isYogaDay(date, sid, item.sessions)) return { db, error: `${name} classes are held on ${cls.label}.` };
   const pro = yogaTeacher(sid);
-  const r = yogaDates(db, date, item.left, now, sid, cls.start, calOpen);
+  const r = yogaDates(db, date, item.left, now, sid, cls.start, calOpen, item.sessions);
   if (r.error) return { db, error: r.error };
   const done = item.sessions - item.left;
+  // Prenatal yoga: within its valid days from the first class (classWindow), the same rule as a class booked on its own.
+  const until = classWindow(db.sessions.filter((s) => s.bookingId === bookingId && s.serviceId === sid && s.status !== 'cancelled'), sid, item.sessions, r.dates[0]);
+  if (until && r.dates.at(-1) > until) return { db, error: `The ${item.sessions} classes must all be done by ${fmtDate(until, 'short')}. Please choose an earlier first class or call us.` };
   let [next, n] = bump(db);
   const sessions = r.dates.map((d, i) => ({
     id: `CW-S-${n}-${i + 1}`, bookingId, customerId: item.booking.customerId, proId: pro.id, serviceId: sid, title: `${name} Class`, group: true,
@@ -420,6 +429,62 @@ export function scheduleClasses(db, { bookingId, serviceId, date, start, calOpen
   if (item.booking.type === 'package' && last > (item.booking.validUntil ?? '')) next = { ...next, bookings: next.bookings.map((b) => (b.id === bookingId ? { ...b, validUntil: last } : b)) };
   next = note(next, n, 'booking', `${name} classes scheduled`, `${sessions.length} classes from ${fmtDate(r.dates[0], 'short')}, ${fmtTime(cls.start)}.`, item.booking.type === 'nursing' ? `/care/plan/${bookingId}/experts` : '/bookings', now);
   return { db: next, sessions };
+}
+
+// Last day for a class booking's classes (classValidDays, counted from its first class: day 1), or null when the
+// class has no such limit. sessions: the booking's classes of that service; first: a first class not booked yet.
+function classWindow(sessions, serviceId, total, first = null) {
+  const days = classValidDays(serviceId, total);
+  const start = [...sessions.filter((s) => !s.makeupFor).map((s) => s.date), ...(first ? [first] : [])].sort()[0];
+  return days && start ? addDays(start, days - 1) : null;
+}
+
+// --- An extra class for a missed one (prenatal yoga) ------------------------------------------
+// The expert marked the mother absent (experts dashboard): one extra class on the next class day after her last class,
+// at the same time, if that day is inside her valid days (classWindow). If not, no extra class: she is told why.
+// The missed class keeps the answer in makeup (the extra class's id, or 'none'), so it is given once.
+// open: the teacher's Cal.com free times; classCal: her seat on Cal.com for the extra class (set by the server).
+export function makeupClass(db, sessionId, now, open = null, classCal = null) {
+  const s = db.sessions.find((x) => x.id === sessionId);
+  const booking = s && db.bookings.find((b) => b.id === s.bookingId);
+  if (!s?.group || s.status === 'cancelled' || s.makeup || !booking || !classValidDays(s.serviceId, s.of)) return { db, skip: true };
+  const mine = db.sessions.filter((x) => x.bookingId === s.bookingId && x.serviceId === s.serviceId && x.status !== 'cancelled');
+  const until = classWindow(mine, s.serviceId, s.of);
+  const all = yogaClass(s.serviceId, s.of), cls = classAt(all, s.start) ?? classAt(all);
+  const last = mine.map((x) => x.date).sort().at(-1);
+  const date = classCal ? classCal.date
+    : cls && classDates(db, now, cls, getPerson(s.proId), 1, until, s.title, addDays(last, 1), open).dates[0];
+  const at = classCal ? { start: classCal.start, end: classCal.end } : cls && { start: cls.start, end: cls.end };
+  let [next, n] = bump(db);
+  const mark = (makeup) => ({ ...next, sessions: next.sessions.map((x) => (x.id === s.id ? { ...x, makeup } : x)) });
+  if (!date || date > until) {
+    next = note(mark('none'), n, 'booking', 'No extra class',
+      `You missed ${s.title} on ${fmtDate(s.date, 'short')}. All your classes must be done by ${fmtDate(until, 'short')}, and there is no class left before then, so we cannot add an extra class.`, '/bookings', now);
+    return { db: next, none: true };
+  }
+  const extra = { id: `CW-S-${n}-1`, bookingId: s.bookingId, customerId: s.customerId, proId: s.proId, serviceId: s.serviceId, title: s.title, group: true,
+    ...(s.packageId && { packageId: s.packageId }), date, ...at, mode: 'online', status: 'confirmed', seq: s.seq, of: s.of, makeupFor: s.id,
+    meetUrl: classCal ? calMeetUrl(classCal) : s.calUid ? DEMO_MEET_URL : s.meetUrl ?? DEMO_MEET_URL,
+    ...(classCal && { calUid: classCal.uid, calSeatUid: classCal.seatUid }) };
+  const marked = mark(extra.id);
+  next = { ...marked, sessions: [...marked.sessions, extra],
+    bookings: marked.bookings.map((b) => (b.id === booking.id && date > (b.validUntil ?? '') ? { ...b, validUntil: date } : b)) };
+  next = note(next, n, 'booking', 'Extra class booked',
+    `You missed ${s.title} on ${fmtDate(s.date, 'short')}. Your extra class is on ${fmtDate(date, 'short')}, ${fmtTime(at.start)}. All classes must be done by ${fmtDate(until, 'short')}.`, `/appointment/${extra.id}`, now);
+  return { db: next, session: extra };
+}
+
+// The expert changed the mark to present: the extra class is not needed, so it is cancelled if it has not started.
+export function undoMakeupClass(db, sessionId, now) {
+  const s = db.sessions.find((x) => x.id === sessionId);
+  const extra = s?.makeup && db.sessions.find((x) => x.id === s.makeup);
+  if (!extra || extra.status === 'cancelled' || absMin(extra.date, extra.start) <= absMin(now.date, now.time)) return { db, skip: true };
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((x) => (x.id === extra.id ? { ...x, status: 'cancelled', cancelReason: 'Not needed: you attended the class', cancelledAt: now.date }
+    : x.id === s.id ? { ...x, makeup: undefined } : x)) };
+  next = note(next, n, 'cancelled', 'Extra class removed',
+    `You attended ${s.title} on ${fmtDate(s.date, 'short')}, so the extra class on ${fmtDate(extra.date, 'short')} is not needed.`, '/bookings', now);
+  return { db: next, session: extra };
 }
 
 const isYoga = (serviceId) => /yoga/.test(serviceId ?? '');
