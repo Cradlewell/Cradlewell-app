@@ -303,7 +303,7 @@ export function Home() {
   const { db, draft, setDraft, now } = useStore();
   const unread = currentNotifications(db.notifications, now).filter((n) => !n.read).length;
   const first = db.customer.name.split(' ')[0];
-  const newFamily = !db.bookings.some((b) => b.status !== 'cancelled'); // no bookings yet: show the care options
+  const newFamily = !db.bookings.some((b) => b.status !== 'cancelled'); // no bookings yet: also meet the experts, how it works
   const careStage = db.customer.careStage;
 
   const exploreCare = (type) => {
@@ -357,7 +357,7 @@ export function Home() {
       }} />
 
       <${ScheduleCards} items=${toPlan(db, now)} />
-      ${newFamily && html`<section class="stack-sm">
+      <section class="stack-sm">
         <h2 class="section-title">How can we care for you?</h2>
         <div class="care-circles">
           ${[['Pregnancy Care', 'assets/home/illustrations/pregnancy.jpg', 'heart', () => exploreCare('pregnancy')],
@@ -368,7 +368,7 @@ export function Home() {
               <span>${label}</span>
             </button>`)}
         </div>
-      </section>`}
+      </section>
 
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
