@@ -12,7 +12,7 @@ export const FIXED_CLOCK_KEY = 'cradlewell:clock';
 export const DEMO_CLOCK = { date: '2026-12-03', time: '15:52' };
 
 // Join button becomes active this many minutes before an online session.
-export const JOIN_WINDOW_MIN = 10;
+export const JOIN_WINDOW_MIN = 5;
 // Nurse visits: the check-in PIN opens 1 hour before the shift starts, the check-out PIN 1 hour before it ends.
 export const PIN_OPENS_BEFORE_MIN = 60;
 // The family's app shows the check-in PIN until the shift ends and the check-out PIN (after check-in) until it is entered.

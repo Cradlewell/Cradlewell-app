@@ -251,7 +251,7 @@ function Help() {
     <p class="tiny muted center">${SUPPORT.hours}</p>
     <div class="card stack-sm small">
       <div class="strong">Common questions</div>
-      <p><strong>How do I join an online session?</strong> Open Home and tap Join session. It becomes active 10 minutes before the start time.</p>
+      <p><strong>How do I join an online session?</strong> Open Home and tap Join session. It becomes active 5 minutes before the start time.</p>
       <p><strong>Can I change my nurse's dates?</strong> Contact your care coordinator; changes depend on the nurse's availability.</p>
       <p><strong>Is this an emergency service?</strong> No. In an emergency, call 112 or go to the nearest hospital.</p>
     </div>
@@ -338,7 +338,7 @@ function Terms() {
         ['Your app shows PINs for each visit: give the Check-in PIN to your nurse when she arrives and the Check-out PIN when she leaves. Giving a PIN confirms that the visit started or ended, so share it only with the nurse who is at your home.',
          'While your nurse is on her way, the app can show where she is and when she should arrive. This is an estimate and depends on her phone and network.']],
       ['6. Chat with your nurse', 'You can message your nurse and send photos or files about your care. Messages are deleted 48 hours after they are sent. Your nurse may not reply straight away, especially outside her shift. Chat is not for emergencies: in an emergency, call 112.'],
-      ['7. Expert sessions', 'Join from the app; the Join button opens 10 minutes before the session. You can reschedule up to 1 hour before it starts. If you miss a session without telling us, it counts as used.'],
+      ['7. Expert sessions', 'Join from the app; the Join button opens 5 minutes before the session. You can reschedule up to 1 hour before it starts. If you miss a session without telling us, it counts as used.'],
       ['8. Extending care', 'You can extend your care from My Bookings before your current care ends. Extensions start after your current care ends and depend on nurse availability.'],
       ['9. Conduct', 'We expect respectful behaviour towards our nurses and experts, in person and in chat, and they will treat your family with respect. We may stop a service if anyone is unsafe, abusive or asked to do something outside these terms.'],
       ['10. Our responsibility', 'We take care in choosing and training our nurses and experts. To the extent the law allows, our responsibility for any claim about a booking is limited to the amount you paid for that booking.'],
