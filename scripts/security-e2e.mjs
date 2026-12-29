@@ -86,7 +86,6 @@ async function addShifts(f, id, nurseId, shifts) {
   return call(`/api/admin/customers/${f.customerId}/state`, { method: 'PUT', cookie: ADMIN_COOKIE, body: { db: d } });
 }
 const pinsOf = async (f) => (await call(`/api/app/state?customer=${f.customerId}`, { token: f.token })).data.shared.visitPins;
-const pinOf = async (f, bookingId, date) => (await call(`/api/app/state?customer=${f.customerId}`, { token: f.token })).data.shared.visitPins.find((v) => v.bookingId === bookingId && v.date === date)?.pin;
 
 // ---------------------------------------------------------------------------------------------
 await step('server stays up on broken addresses (#3)', async () => {

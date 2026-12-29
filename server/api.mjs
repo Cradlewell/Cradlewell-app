@@ -208,9 +208,6 @@ const sharedOut = async (id) => ({ ...await sharedFor(id, addDays(now().date, -1
 // Nurses use only the nurse app, which talks to its own server (nurse.cradlewell.com, repo Cradlewell-Nurse): her
 // sign-in, visits, PIN check-in / check-out, live location and chat. Both servers share this database.
 const mobile10 = (v) => String(v ?? '').replace(/\D/g, '').slice(-10);
-const lowEmail = (v) => String(v ?? '').trim().toLowerCase();
-// The nurse app's sign-in server (never changed by us): her documents for Nurse requests are on it.
-const NURSE_BACKEND = (process.env.NURSE_BACKEND_URL || 'https://prod.cradlewell.com').replace(/\/$/, '');
 
 // Push alerts through Expo's push service (EXPO_PUSH_URL: a stand-in for tests). Android needs the app's Firebase (FCM V1)
 // key uploaded to EAS once; until then Expo answers an error and the alert is skipped (the message is still saved).
