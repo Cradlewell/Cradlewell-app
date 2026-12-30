@@ -427,13 +427,16 @@ async function writeOwnPrices(p) {
 // after a backup in ~/cradlewell-backups/. A booking paid with real money (Razorpay) is kept and logged.
 //   Malli: the nurse (asked again on 23 Dec 2026: the bookings made since).  Raghav (also spelt Raagav, Raghava): as
 //   the nurse, and as a family that booked.
+// Asked again on 30 Dec 2026 for both: the bookings made since (the -3 and -2 rounds).
 async function removeAskedBookings(p) {
   const malli = "kind = 'nurse' AND (LOWER(TRIM(name)) = 'malli' OR LOWER(TRIM(name)) LIKE 'malli %')";
   await removeBookingsOnce(p, 'removed-malli-bookings', 'Malli', 'malli', malli, null);
   await removeBookingsOnce(p, 'removed-malli-bookings-2', 'Malli', 'malli', malli, null);
+  await removeBookingsOnce(p, 'removed-malli-bookings-3', 'Malli', 'malli', malli, null);
   const raghav = "LOWER(TRIM(name)) REGEXP '^r+a+gh?a+va?( |$)'";
   await removeBookingsOnce(p, 'removed-raghav-bookings', 'Raghav', 'raghav',
     raghav, raghav);
+  await removeBookingsOnce(p, 'removed-raghav-bookings-2', 'Raghav', 'raghav', raghav, raghav);
 }
 async function removeBookingsOnce(p, flag, who, label, proWhere, customerWhere) {
   const [[done]] = await p.query('SELECT COUNT(*) AS n FROM meta WHERE k = ?', [flag]);
