@@ -997,6 +997,14 @@ describe('pregnancy combination packages', () => {
     expect(m.session.makeupFor).toBe(ses[1].id);
     expect(m.db.sessions.find((s) => s.id === ses[1].id).makeup).toBe(m.session.id);
     expect(m.db.notifications[0].title).toBe('Extra class booked');
+    // Her link: the one the others in that class have (from the server); else a link the expert gave the class for good;
+    // a link made for the missed day's meeting (xdLink) is the placeholder, so the experts dashboard adds that day's.
+    const linked = (patch, link) => makeupClass({ ...one.db, sessions: one.db.sessions.map((s) => (s.id === ses[1].id ? { ...s, ...patch } : s)) }, ses[1].id, later, null, null, link).session;
+    expect(linked({ meetUrl: 'https://zoom.us/j/111', xdLink: true }).meetUrl).toBe('https://meet.google.com/');
+    expect(linked({ meetUrl: 'https://zoom.us/j/111', xdLink: true }).xdLink).toBe(undefined);
+    expect(linked({ meetUrl: 'https://zoom.us/j/222' }).meetUrl).toBe('https://zoom.us/j/222');
+    const shared = linked({ meetUrl: 'https://zoom.us/j/111', xdLink: true }, { meetUrl: 'https://zoom.us/j/333', xdLink: true });
+    expect(`${shared.meetUrl} ${shared.xdLink}`).toBe('https://zoom.us/j/333 true');
     expect(makeupClass(m.db, ses[1].id, later).skip).toBe(true); // once per missed class
     // Missed on 17 Dec too: Tue 12 Jan, still inside. Missed on 22 Dec: no class day left by 13 Jan, so no extra class.
     const m2 = makeupClass(m.db, ses[2].id, later);

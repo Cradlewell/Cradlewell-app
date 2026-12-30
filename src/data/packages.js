@@ -3,44 +3,44 @@ export default {
   "_note": "All prices are demonstration values. Change them here; no screen hard-codes a price.",
   "consultation": {
     "lactation": [
-      { "id": "lac-single", "label": "Individual consultation", "sessions": 1, "duration": 45, "price": 1000 },
-      { "id": "lac-3", "label": "Three-session package", "sessions": 3, "duration": 45, "price": 3000, "frequencyDays": 7, "validityDays": 45 }
+      { "id": "lac-single", "label": "1-to-1 session", "sessions": 1, "duration": 45, "price": 1000 },
+      { "id": "lac-3", "label": "3 sessions (1-to-1)", "sessions": 3, "duration": 45, "price": 3000, "frequencyDays": 7, "validityDays": 45 }
     ],
     "lactation-prep": [
-      { "id": "lacp-single", "label": "Individual session", "sessions": 1, "duration": 45, "price": 1000 }
+      { "id": "lacp-single", "label": "1-to-1 session", "sessions": 1, "duration": 45, "price": 1000 }
     ],
     "prenatal-yoga": [
-      { "id": "pyoga-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 35 },
-      { "id": "pyoga-12", "label": "Twelve classes", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 40 },
-      { "id": "pyoga-20", "label": "Twenty classes", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 45 }
+      { "id": "pyoga-8", "label": "8 sessions", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 35 },
+      { "id": "pyoga-12", "label": "12 sessions", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 40 },
+      { "id": "pyoga-20", "label": "20 sessions", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 45 }
     ],
     "postnatal-yoga": [
-      { "id": "nyoga-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 300 },
-      { "id": "nyoga-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 1200, "frequencyDays": 7, "validityDays": 45 },
-      { "id": "nyoga-12", "label": "Twelve-session package", "sessions": 12, "duration": 45, "price": 3600, "frequencyDays": 7, "validityDays": 120 }
+      { "id": "nyoga-single", "label": "1 session", "sessions": 1, "duration": 45, "price": 300 },
+      { "id": "nyoga-4", "label": "4 sessions", "sessions": 4, "duration": 45, "price": 1200, "frequencyDays": 7, "validityDays": 45 },
+      { "id": "nyoga-12", "label": "12 sessions", "sessions": 12, "duration": 45, "price": 3600, "frequencyDays": 7, "validityDays": 120 }
     ],
     "mental-wellness": [
-      { "id": "mw-single", "label": "Single session", "sessions": 1, "duration": 45, "price": 4500 },
-      { "id": "mw-2", "label": "Two-session package", "sessions": 2, "duration": 45, "price": 9000, "frequencyDays": 7, "validityDays": 30 },
-      { "id": "mw-4", "label": "Four-session package", "sessions": 4, "duration": 45, "price": 18000, "frequencyDays": 7, "validityDays": 60 }
+      { "id": "mw-single", "label": "1-to-1 session", "sessions": 1, "duration": 45, "price": 4500 },
+      { "id": "mw-2", "label": "2 sessions (1-to-1)", "sessions": 2, "duration": 45, "price": 9000, "frequencyDays": 7, "validityDays": 30 },
+      { "id": "mw-4", "label": "4 sessions (1-to-1)", "sessions": 4, "duration": 45, "price": 18000, "frequencyDays": 7, "validityDays": 60 }
     ],
     "nutrition": [
-      { "id": "nut-single", "label": "Single consultation", "sessions": 1, "duration": 30, "price": 5000 },
-      { "id": "nut-2", "label": "Two-session package", "sessions": 2, "duration": 30, "price": 10000, "frequencyDays": 14, "validityDays": 45 },
-      { "id": "nut-4", "label": "Four-session package", "sessions": 4, "duration": 30, "price": 20000, "frequencyDays": 14, "validityDays": 90 }
+      { "id": "nut-single", "label": "1-to-1 session", "sessions": 1, "duration": 30, "price": 5000 },
+      { "id": "nut-2", "label": "2 sessions (1-to-1)", "sessions": 2, "duration": 30, "price": 10000, "frequencyDays": 14, "validityDays": 45 },
+      { "id": "nut-4", "label": "4 sessions (1-to-1)", "sessions": 4, "duration": 30, "price": 20000, "frequencyDays": 14, "validityDays": 90 }
     ],
     "garbha-samskar": [
-      { "id": "gs-4", "label": "Four classes", "sessions": 4, "duration": 45, "price": 1700, "frequencyDays": 7, "validityDays": 35 },
-      { "id": "gs-8", "label": "Eight classes", "sessions": 8, "duration": 45, "price": 3500, "frequencyDays": 7, "validityDays": 63 }
+      { "id": "gs-4", "label": "4 sessions", "sessions": 4, "duration": 45, "price": 1700, "frequencyDays": 7, "validityDays": 35 },
+      { "id": "gs-8", "label": "8 sessions", "sessions": 8, "duration": 45, "price": 3500, "frequencyDays": 7, "validityDays": 63 }
     ],
     "birth-prep": [
-      { "id": "bp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 1000 },
-      { "id": "bp-2", "label": "Two-session course", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 },
-      { "id": "bp-4", "label": "Four-session course", "sessions": 4, "duration": 60, "price": 4000, "frequencyDays": 7, "validityDays": 60 }
+      { "id": "bp-single", "label": "1-to-1 session", "sessions": 1, "duration": 60, "price": 1000 },
+      { "id": "bp-2", "label": "2 sessions (1-to-1)", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 },
+      { "id": "bp-4", "label": "4 sessions (1-to-1)", "sessions": 4, "duration": 60, "price": 4000, "frequencyDays": 7, "validityDays": 60 }
     ],
     "labour-prep": [
-      { "id": "lp-single", "label": "Single session", "sessions": 1, "duration": 60, "price": 1000 },
-      { "id": "lp-2", "label": "Two-session course", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 }
+      { "id": "lp-single", "label": "1-to-1 session", "sessions": 1, "duration": 60, "price": 1000 },
+      { "id": "lp-2", "label": "2 sessions (1-to-1)", "sessions": 2, "duration": 60, "price": 2000, "frequencyDays": 7, "validityDays": 30 }
     ],
     "starting-solids": [
       { "id": "ss-single", "label": "Guidance session", "sessions": 1, "duration": 30, "price": 700 }

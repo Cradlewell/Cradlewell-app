@@ -2,7 +2,7 @@ import { html, useState, useEffect, Icon, navigate, replace, rupees } from '../c
 import { useStore } from '../../store.js';
 import { Avatar, TopBar, DateStrip, MonthCalendar, Empty, ProLine, OfferPrice } from '../components.js';
 import {
-  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes, classForCount, classDaysFor, classDaysLabel, classValidDays,
+  eligibleServices, getService, rules, pregnancyPackages, pregnancyChoices, pregnancyPrice, pregnancySelection, defaultPick, expertsForService, consultOptions, getConsultOption, getPerson, isEnquiryOnly, groupClass, classAt, classTimes, classForCount, classDaysLabel, classValidDays,
   professionals,
 } from '../../lib/catalog.js';
 import { dayStatus, daySlots, nextAvailableSlot, slotState } from '../../lib/slots.js';
@@ -262,6 +262,8 @@ export function ConsultOptions() {
   const options = consultOptions(draft.serviceId, pro);
   const oneByOne = !groupClass(draft.serviceId); // private sessions: the first now, the others one at a time
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
+  // A group class: each option shows its class length and days (prenatal yoga: the days follow the number of classes).
+  const cls = (o) => classForCount(groupClass(draft.serviceId), draft.serviceId, o.sessions);
   return html`<div>
     <${TopBar} title="Choose an option" />
     <div class="page">
@@ -273,8 +275,8 @@ export function ConsultOptions() {
           <span class="radio"></span>
           <span class="grow">
             <span class="strong">${o.label}</span><br/>
-            <span class="small muted">${o.sessions > 1 ? `${o.sessions} sessions × ${o.duration} min · ${rupees(Math.round(o.price / o.sessions))}/session` : `${o.duration} minutes · Online`}</span>
-            ${classDaysFor(draft.serviceId, o.sessions) && html`<br/><span class="small muted">${classDaysLabel(classDaysFor(draft.serviceId, o.sessions))}</span>`}
+            <span class="small muted">${cls(o) ? toMin(cls(o).end) - toMin(cls(o).start) : o.duration} minutes${o.sessions > 1 ? ' per session' : ''}</span>
+            ${cls(o) && html`<br/><span class="small muted">${classDaysLabel(cls(o).days)}</span>`}
             ${classValidDays(draft.serviceId, o.sessions) && html`<br/><span class="tiny muted">All classes within ${classValidDays(draft.serviceId, o.sessions)} days of the first. A missed class gets one extra class if a class day is left in that time.</span>`}
             ${o.sessions > 1 && oneByOne && html`<br/><span class="tiny muted">Book the first session now, then each next one after it${o.validityDays ? `, within ${o.validityDays} days` : ''}.</span>`}
           </span>

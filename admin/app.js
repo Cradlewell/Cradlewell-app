@@ -1183,7 +1183,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
     <fieldset><legend>Booking options</legend>
       <div class="opt-h small muted"><span>Option name</span><span>Sessions</span><span>Minutes</span><span>Price (₹)</span><span></span></div>
       ${f.options.map((o, i) => html`<div class="opt-row">
-        <input class="input" aria-label="Option name" value=${o.label} maxlength="40" onInput=${(e) => setOpt(i, 'label', e.target.value)} placeholder="e.g. Single session" />
+        <input class="input" aria-label="Option name" value=${o.label} maxlength="40" onInput=${(e) => setOpt(i, 'label', e.target.value)} placeholder="e.g. 1-to-1 session" />
         <input class="input" aria-label="Sessions" type="number" min="1" max="30" value=${o.sessions} onInput=${(e) => setOpt(i, 'sessions', e.target.value)} />
         <input class="input" aria-label="Minutes per session" type="number" min="15" max="180" step="5" value=${f.isGroup ? f.minutes : o.duration} disabled=${f.isGroup} title=${f.isGroup ? 'Same as the class length' : ''} onInput=${(e) => setOpt(i, 'duration', e.target.value)} />
         <input class="input" aria-label="Price in rupees" type="number" min="1" value=${o.price} onInput=${(e) => setOpt(i, 'price', e.target.value)} />

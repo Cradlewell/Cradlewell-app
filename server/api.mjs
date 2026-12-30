@@ -16,7 +16,7 @@ import {
 } from './accounts.mjs';
 import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, shiftRow, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, googleBusy, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, moveToExtraDays, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
-import { DEMO_CLOCK, PIN_OPENS_BEFORE_MIN, COMPANY, SHIFT_OPTIONS } from '../src/config.js';
+import { DEMO_CLOCK, DEMO_MEET_URL, PIN_OPENS_BEFORE_MIN, COMPANY, SHIFT_OPTIONS } from '../src/config.js';
 import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
@@ -1683,8 +1683,19 @@ async function giveMakeup(r) {
       if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats'); throw new Error(`${pro.name}'s Cal.com event has no seats.`); }
     }
   }
+  // The meeting link the others in that class already have (made by the experts dashboard, or given by the expert).
+  let link = null;
+  if (!seat) {
+    const trial = makeupClass(await loadCustomer(r.customer_id), r.id, now(), open);
+    const [[o]] = trial.session ? await db().query(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS meetUrl, JSON_EXTRACT(data, '$.xdLink') = CAST('true' AS JSON) AS xdLink FROM sessions
+       WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' AND customer_id <> ?
+         AND JSON_EXTRACT(data, '$.meetUrl') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) <> ? LIMIT 1`,
+      [r.pro_id, trial.session.serviceId, trial.session.date, trial.session.start, r.customer_id, DEMO_MEET_URL]) : [[]];
+    if (o) link = { meetUrl: o.meetUrl, xdLink: !!Number(o.xdLink) };
+  }
   try {
-    const out = await changeCustomer(r.customer_id, (data) => makeupClass(data, r.id, now(), open, seat));
+    const out = await changeCustomer(r.customer_id, (data) => makeupClass(data, r.id, now(), open, seat, link));
     if (out.session) console.log(`Extra class ${out.session.id} on ${out.session.date} for missed class ${r.id}.`);
   } catch (e) {
     if (seat) calCancel(seat.uid, 'Extra class not saved in the Cradlewell app', seat.seatUid);
@@ -2359,7 +2370,7 @@ function cleanService(b, existing) {
   const options = rows.map((o, i) => {
     const label = String(o.label ?? '').trim();
     const sessions = int(o.sessions, 1, 30), duration = int(o.duration, 15, 180), price = int(o.price, 1, 200000);
-    if (!label || label.length > 40) throw fail(400, `Option ${i + 1}: enter a name (up to 40 letters), e.g. Single session.`);
+    if (!label || label.length > 40) throw fail(400, `Option ${i + 1}: enter a name (up to 40 letters), e.g. 1-to-1 session.`);
     if (!sessions) throw fail(400, `${label}: sessions must be a whole number from 1 to 30.`);
     if (!duration) throw fail(400, `${label}: minutes must be from 15 to 180.`);
     if (!price) throw fail(400, `${label}: enter the price in whole rupees (at least ₹1).`);

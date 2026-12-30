@@ -443,8 +443,9 @@ function classWindow(sessions, serviceId, total, first = null) {
 // The expert marked the mother absent (experts dashboard): one extra class on the next class day after her last class,
 // at the same time, if that day is inside her valid days (classWindow). If not, no extra class: she is told why.
 // The missed class keeps the answer in makeup (the extra class's id, or 'none'), so it is given once.
-// open: the teacher's Cal.com free times; classCal: her seat on Cal.com for the extra class (set by the server).
-export function makeupClass(db, sessionId, now, open = null, classCal = null) {
+// open: the teacher's Cal.com free times; classCal: her seat on Cal.com for the extra class; classLink: the meeting
+// link ({ meetUrl, xdLink }) the others in that class already have, so everyone in a class shares one (set by the server).
+export function makeupClass(db, sessionId, now, open = null, classCal = null, classLink = null) {
   const s = db.sessions.find((x) => x.id === sessionId);
   const booking = s && db.bookings.find((b) => b.id === s.bookingId);
   if (!s?.group || s.status === 'cancelled' || s.makeup || !booking || !classValidDays(s.serviceId, s.of)) return { db, skip: true };
@@ -464,7 +465,10 @@ export function makeupClass(db, sessionId, now, open = null, classCal = null) {
   }
   const extra = { id: `CW-S-${n}-1`, bookingId: s.bookingId, customerId: s.customerId, proId: s.proId, serviceId: s.serviceId, title: s.title, group: true,
     ...(s.packageId && { packageId: s.packageId }), date, ...at, mode: 'online', status: 'confirmed', seq: s.seq, of: s.of, makeupFor: s.id,
-    meetUrl: classCal ? calMeetUrl(classCal) : s.calUid ? DEMO_MEET_URL : s.meetUrl ?? DEMO_MEET_URL,
+    // Else a link the expert gave this class for good (kept); a link made for the missed day's meeting (xdLink, or Cal.com's)
+    // is not hers: the placeholder, so the experts dashboard gives her that day's class meeting.
+    ...(classCal ? { meetUrl: calMeetUrl(classCal) } : classLink?.meetUrl ? { meetUrl: classLink.meetUrl, ...(classLink.xdLink && { xdLink: true }) }
+      : { meetUrl: s.calUid || s.xdLink ? DEMO_MEET_URL : s.meetUrl ?? DEMO_MEET_URL }),
     ...(classCal && { calUid: classCal.uid, calSeatUid: classCal.seatUid }) };
   const marked = mark(extra.id);
   next = { ...marked, sessions: [...marked.sessions, extra],

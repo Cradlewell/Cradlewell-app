@@ -394,8 +394,8 @@ await step('consult booking', async () => {
   await p.hash('/book/experts/lactation');
   await shot('11b-experts');
   await p.click('Book Session');
-  check('    Options page lists packages', (await t()).includes('Three-session package'));
-  await p.click('Individual consultation'); await p.click('Continue');
+  check('    Options page lists packages', (await t()).includes('3 sessions (1-to-1)'));
+  await p.click('1-to-1 session'); await p.click('Continue');
   check('18 Expert opens date & time screen', (await t()).includes('Select date & time') || (await p.evaluate('location.hash')) === '#/book/slot');
   await p.click('Friday, 4 December', 'button.datechip');
   const dis = await p.evaluate('[...document.querySelectorAll(".slot")].map(s => s.innerText + (s.disabled ? "(x)" : "")).join(", ")');
@@ -412,7 +412,7 @@ await step('consult booking', async () => {
 
 await step('package booking', async () => {
   await p.hash('/book/experts/mental-wellness'); await p.click('Book Session');
-  await p.click('Four-session package'); await p.click('Continue');
+  await p.click('4 sessions (1-to-1)'); await p.click('Continue');
   await p.click('Monday, 7 December', 'button.datechip');
   check('    Kavya 3:00 PM on 7 Dec blocked (already booked by you)', await p.evaluate('[...document.querySelectorAll(".slot")].find(s => s.innerText === "3:00 PM").disabled'));
   await p.click('5:00 PM', 'button.slot');
@@ -533,10 +533,10 @@ await step('persistence', async () => {
 });
 
 await step('back navigation', async () => {
-  await p.hash('/book/experts/lactation'); await p.click('Book Session'); await p.click('Individual consultation'); await p.click('Continue');
+  await p.hash('/book/experts/lactation'); await p.click('Book Session'); await p.click('1-to-1 session'); await p.click('Continue');
   await p.click('Friday, 4 December', 'button.datechip'); await p.click('9:00 AM', 'button.slot');
   await p.click('Back', 'button.icon-btn'); await sleep(300);
-  check('24 Back keeps option selection', await p.evaluate('document.querySelector(".opt.selected")?.innerText.includes("Individual consultation") === true'));
+  check('24 Back keeps option selection', await p.evaluate('document.querySelector(".opt.selected")?.innerText.includes("1-to-1 session") === true'));
   await p.click('Continue');
   check('    ...and slot selection', (await p.evaluate('document.querySelector(".slot.selected")?.innerText')) === '9:00 AM');
 });

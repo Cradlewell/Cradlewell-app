@@ -50,14 +50,14 @@ const P = (bookingId, amount, date, method = 'UPI', status = 'paid') => ({
 
 function existingCustomer() {
   const bookings = [
-    B('CW-B-1000', 'lactation', 'CW-E-002', 'lac-single', 'Individual consultation', 1, 1000, '2026-11-24', { status: 'completed' }),
-    B('CW-B-1001', 'lactation', 'CW-E-002', 'lac-single', 'Individual consultation', 1, 1000, '2026-11-30'),
-    B('CW-B-1002', 'postnatal-yoga', 'CW-E-004', 'nyoga-single', 'Single session', 1, 300, '2026-11-30',
+    B('CW-B-1000', 'lactation', 'CW-E-002', 'lac-single', '1-to-1 session', 1, 1000, '2026-11-24', { status: 'completed' }),
+    B('CW-B-1001', 'lactation', 'CW-E-002', 'lac-single', '1-to-1 session', 1, 1000, '2026-11-30'),
+    B('CW-B-1002', 'postnatal-yoga', 'CW-E-004', 'nyoga-single', '1 session', 1, 300, '2026-11-30',
       { note: 'Subject to suitability (demo).' }),
-    B('CW-B-1003', 'mental-wellness', 'CW-E-003', 'mw-4', 'Four-session package', 4, 3600, '2026-11-25', { validUntil: '2027-01-24' }),
-    B('CW-B-1004', 'nutrition', 'CW-E-006', 'nut-single', 'Single consultation', 1, 700, '2026-11-29'),
-    B('CW-B-1005', 'mental-wellness', 'CW-E-003', 'mw-single', 'Single session', 1, 1000, '2026-12-01'),
-    B('CW-B-1006', 'mental-wellness', 'CW-E-003', 'mw-single', 'Single session', 1, 1000, '2026-11-28',
+    B('CW-B-1003', 'mental-wellness', 'CW-E-003', 'mw-4', '4 sessions (1-to-1)', 4, 3600, '2026-11-25', { validUntil: '2027-01-24' }),
+    B('CW-B-1004', 'nutrition', 'CW-E-006', 'nut-single', '1-to-1 session', 1, 700, '2026-11-29'),
+    B('CW-B-1005', 'mental-wellness', 'CW-E-003', 'mw-single', '1-to-1 session', 1, 1000, '2026-12-01'),
+    B('CW-B-1006', 'mental-wellness', 'CW-E-003', 'mw-single', '1-to-1 session', 1, 1000, '2026-11-28',
       { status: 'cancelled', paymentStatus: 'refunded', assignmentStatus: 'released' }),
   ];
   const sessions = [
