@@ -298,7 +298,7 @@ function Privacy() {
         ['Your nurse (and a backup nurse, if one covers a shift): your name, phone number, care address, shift details and your chat with her, only for the visits she is assigned to.',
          'Your expert: your name and session details for the sessions you book with them.',
          'The Cradlewell care team: what they need to arrange and support your care. Your visit ratings and comments are seen only by the care team, not by the nurse.',
-         'Service providers who help us run the app: sign-in codes are sent by SMS through MSG91; payments go through Razorpay; a map position you choose (or your current location, when you ask for it) is sent to Google Maps to find the address; online sessions take place on Google Meet; some expert bookings are made on Cal.com, which receives your name, email and phone number to confirm the booking.',
+         'Service providers who help us run the app: sign-in codes are sent by SMS through MSG91; payments go through Razorpay; a map position you choose (or your current location, when you ask for it) is sent to Google Maps to find the address; online sessions take place on Google Meet; some expert bookings are made on Cal.com or Hashboard, which receive your name, email and phone number to confirm the booking.',
          'Authorities, only when the law requires it.'],
         'Other families never see your name, address or bookings. When a nurse or expert is booked by someone else, the app only shows that time as unavailable.'],
       ['4. Your baby\'s information', 'Details about your baby (such as age) are given by you, as the parent or guardian, and are used only to plan care.'],

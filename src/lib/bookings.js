@@ -1,8 +1,9 @@
 // Pure booking operations on the demo database. Each returns a new db object.
 // In production these run server-side (Supabase) with verified payment webhooks.
-import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, classForCount, classValidDays, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES, shiftOptionsFor } from './catalog.js';
+import { getConsultOption, getNursingPackage, getPerson, getService, packagePrice, pregnancyPackages, pregnancySelection, PACKAGE_SERVICE_ID, groupClass, classAt, calTimedClass, calClass, classForCount, classValidDays, classTimes, sessionMinutes, expertIncludes, yogaSwapOptions, swapFrom, swapWhat, expertsForService, nurses, CLASS_SERVICES, shiftOptionsFor } from './catalog.js';
 import { slotState, onLeave, clashesWithMine } from './slots.js';
 import { withOffer, nursingTarget } from './offers.js';
+import { isHashboardUid } from './callink.js';
 import { checkNurse, validateRange, earliestStart, MAX_RANGE_DAYS } from './nursing.js';
 import { addDays, dow, fmtDate, fmtTime, fmtRange, fmtDateRuns, toMin, fromMin, absMin, shiftEndAbs } from './dates.js';
 import { DEMO_MEET_URL, RESERVATION_MINUTES, SHIFT_OPTIONS, RESCHEDULE_CUTOFF_MIN, MAX_NURSES_AT_ONCE, MAX_RESCHEDULES } from '../config.js';
@@ -182,14 +183,18 @@ export function confirmConsultBooking(db, draft, pay) {
   // A group class: the sessions are the next class days at the class time, worked out here, not chosen.
   // draft.time: the class time the family chose. A class with one time is at that time, whatever the app sends.
   const g = cal ? null : groupClass(service.id);
+  // Garbha Samskar with a teacher on Cal.com: weekly from the first class the family chose from her Cal.com times.
+  const timed = !!g && calTimedClass(service.id, pro);
   // On the days for the number of classes bought (prenatal yoga: 8 on Tuesdays and Thursdays, ...).
-  const cls = g && classForCount(classAt(g, draft.time || undefined) ?? (classTimes(g).length === 1 ? classAt(g) : null), service.id, option.sessions);
-  if (!cal && groupClass(service.id) && !cls) return { db, error: 'Please choose the class time again.' };
+  const cls = timed ? calClass(validDateTime(draft.date, draft.time) ? draft.date : null, draft.time, option.duration)
+    : g && classForCount(classAt(g, draft.time || undefined) ?? (classTimes(g).length === 1 ? classAt(g) : null), service.id, option.sessions);
+  if (g && !cls) return { db, error: 'Please choose the class time again.' };
   // The family picks the first class (draft.date, a class day); the others follow on the next class days.
   const firstClass = cls && validDateTime(draft.date, cls.start) && draft.date >= now.date && cls.days.includes(dow(draft.date)) ? draft.date : now.date;
   // draft.calOpen: the teacher's Cal.com free times (set by the server); draft.classCals: each class's seat on Cal.com.
   const classes = cls && classDates(db, now, cls, pro, option.sessions, addDays(firstClass, 365), service.name, firstClass, draft.calOpen ?? null);
   if (classes?.error) return { db, error: classes.error };
+  if (timed && classes.dates[0] !== draft.date) return { db, error: 'That class time is no longer free. Please choose another.' };
   // Times come from the app; the number of sessions and their length come from the option that is paid for.
   // A pack of private sessions: only the first is booked now (see oneByOne below).
   const asked = cls ? classes.dates.map((d) => ({ date: d, start: cls.start })) : cal ? [{ date: cal.date, start: cal.start }]
@@ -374,11 +379,29 @@ export function classDates(db, now, cls, pro, count, until, name, from = now.dat
 export const yogaClass = (serviceId = 'postnatal-yoga', total = undefined) => classForCount(groupClass(serviceId), serviceId, total);
 export const yogaTeacher = (serviceId = 'postnatal-yoga') => expertsForService(serviceId)[0];
 export const isYogaDay = (date, serviceId = 'postnatal-yoga', total = undefined) => !!yogaClass(serviceId, total)?.days.includes(dow(date));
+// The class a package's classes follow: the fixed class, or for Garbha Samskar with a teacher on Cal.com, the weekly
+// class on the first class's day and time (calClass).
+const planClass = (serviceId, total, first, start) => (calTimedClass(serviceId, yogaTeacher(serviceId))
+  ? calClass(first, start, sessionMinutes(serviceId)) : yogaClass(serviceId, total));
+
+// Garbha Samskar with a teacher on Cal.com: the first classes the family can choose, [{ date, start, dates }], from her
+// free times (open) in the next `days` days: those with `count` weekly classes still free at that time.
+export function calClassStarts(db, now, pro, count, minutes, open, days = 60) {
+  const out = [];
+  for (const date of Object.keys(open ?? {}).sort()) {
+    if (date < now.date || date > addDays(now.date, days)) continue;
+    for (const start of [...open[date]].sort()) {
+      const r = classDates(db, now, calClass(date, start, minutes), pro, count, addDays(date, 365), '', date, open);
+      if (!r.error && r.dates[0] === date) out.push({ date, start, dates: r.dates });
+    }
+  }
+  return out;
+}
 
 // The class dates of a package's class from a first date the family can join (the same rule as classDates), all at
 // the same time (start) as the first class. open: the teacher's Cal.com free times (see classDates).
 export function yogaDates(db, first, count, now, serviceId = 'postnatal-yoga', start = undefined, open = null, total = count) {
-  const r = first ? classDates(db, now, classAt(yogaClass(serviceId, total), start), yogaTeacher(serviceId), count, addDays(first, 180), '', first, open) : { dates: [] };
+  const r = first ? classDates(db, now, classAt(planClass(serviceId, total, first, start), start), yogaTeacher(serviceId), count, addDays(first, 180), '', first, open) : { dates: [] };
   if (r.dates[0] !== first) return { dates: [], error: 'There is no class you can join on that date.' };
   return { dates: r.dates, error: r.error ? 'There are not enough classes for every session.' : null };
 }
@@ -406,10 +429,10 @@ export function scheduleClasses(db, { bookingId, serviceId, date, start, calOpen
   const item = classesToPlan(db, now).find((i) => i.booking.id === bookingId && (!serviceId || i.serviceId === serviceId));
   if (!item) return { db, error: 'There are no classes left to schedule.' };
   if (!date) return { db, error: 'Choose the date of your first class.' };
-  const sid = item.serviceId, all = yogaClass(sid, item.sessions), cls = classAt(all, start), name = getService(sid)?.name ?? 'Yoga';
+  const sid = item.serviceId, all = planClass(sid, item.sessions, date, start), cls = classAt(all, start), name = getService(sid)?.name ?? 'Yoga';
   if (!all) return { db, error: `${name} classes are not available right now.` };
   if (!cls) return { db, error: `${name} classes are held at ${all.label}. Please choose the time again.` };
-  if (!isYogaDay(date, sid, item.sessions)) return { db, error: `${name} classes are held on ${cls.label}.` };
+  if (!cls.days.includes(dow(date))) return { db, error: `${name} classes are held on ${cls.label}.` };
   const pro = yogaTeacher(sid);
   const r = yogaDates(db, date, item.left, now, sid, cls.start, calOpen, item.sessions);
   if (r.error) return { db, error: r.error };
@@ -850,14 +873,16 @@ export const rescheduleClosedText = (session) => (reschedulesLeft(session) === 0
 // Meeting link of a Cal.com booking: its video link, else its Cal.com booking page (which shows the details).
 // A group class booked on Cal.com: the family's own seat in that class (cancelling it frees only her seat).
 const calSeat = (cals, date) => { const c = cals?.find((x) => x.date === date); return c ? { calUid: c.uid, calSeatUid: c.seatUid, meetUrl: calMeetUrl(c) } : {}; };
-const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : `https://app.cal.com/booking/${cal.uid}`);
+// Hashboard without a link: none here (Hashboard emails it to the family).
+const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : isHashboardUid(cal.uid) ? null : `https://app.cal.com/booking/${cal.uid}`);
+const calName = (uid) => (isHashboardUid(uid) ? 'Hashboard' : 'Cal.com');
 
 // The care team moves an online session (the families' limits do not apply: any time before it ends, as often as needed).
 // external: other families' sessions with this expert and the times the care team blocked.
 export function adminMoveSession(db, sessionId, date, time, now, external = []) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s || s.mode !== 'online' || s.status === 'cancelled') return { db, error: 'Session not found.' };
-  if (s.calUid) return { db, error: 'This session is booked on Cal.com. Move it in Cal.com.' };
+  if (s.calUid) return { db, error: `This session is booked on ${calName(s.calUid)}. Move it in ${calName(s.calUid)}.` };
   if (s.group) return { db, error: 'A group class cannot be moved for one family.' };
   if (absMin(s.date, s.end) <= absMin(now.date, now.time)) return { db, error: 'This session is already over.' };
   if (!validDateTime(date, time)) return { db, error: 'Choose a date and time.' };
@@ -879,7 +904,7 @@ export function adminMoveSession(db, sessionId, date, time, now, external = []) 
 export function adminCancelSession(db, sessionId, now) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s || s.mode !== 'online' || s.status === 'cancelled') return { db, error: 'Session not found.' };
-  if (s.calUid) return { db, error: 'This session is booked on Cal.com. Cancel it in Cal.com.' };
+  if (s.calUid) return { db, error: `This session is booked on ${calName(s.calUid)}. Cancel it in ${calName(s.calUid)}.` };
   if (absMin(s.date, s.end) <= absMin(now.date, now.time)) return { db, error: 'This session is already over.' };
   const pro = getPerson(s.proId);
   let [next, n] = bump(db);

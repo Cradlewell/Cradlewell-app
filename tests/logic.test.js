@@ -392,6 +392,30 @@ describe('cases the app must refuse', () => {
     expect(mine.every((x) => x.start === '11:00' && x.end === '12:00' && x.group)).toBe(true);
     expect(out.booking.validUntil).toBe('2026-12-31');
   });
+  it('Garbha Samskar with a teacher on Cal.com: classes at her Cal.com times, weekly from the first class, not the fixed time', async () => {
+    const { calClassStarts, confirmPackageBooking, scheduleClasses } = await import('../src/lib/bookings.js');
+    const pooja = getPerson('CW-E-007');
+    pooja.calUrl = 'https://cal.com/pooja/garbha';
+    try {
+      // Her Cal.com: Thursdays at 3 PM (full on 17 Dec), 3:45 PM some weeks, and a one-off Wednesday at 8 PM.
+      const calOpen = { '2026-12-09': ['20:00'], '2026-12-10': ['15:00', '15:45'], '2026-12-24': ['15:00'], '2026-12-31': ['15:00', '15:45'], '2027-01-07': ['15:00'] };
+      const book = (date, time) => confirmConsultBooking(base, { serviceId: 'garbha-samskar', proId: 'CW-E-007', optionId: 'gs-4', date, time, calOpen }, { now: NOW, method: 'UPI' });
+      const out = book('2026-12-10', '15:00');
+      expect(out.error).toBe(undefined);
+      const mine = out.db.sessions.filter((x) => x.bookingId === out.booking.id);
+      expect(mine.map((x) => x.date)).toEqual(['2026-12-10', '2026-12-24', '2026-12-31', '2027-01-07']); // 17 Dec full: skipped
+      expect(mine.every((x) => x.start === '15:00' && x.end === '15:45' && x.group)).toBe(true);
+      expect(book('2026-12-10', '11:00').error).toContain('not enough'); // the fixed time is not on her Cal.com
+      expect(book('2026-12-09', '20:00').error).toContain('not enough'); // a one-off time: no weekly classes after it
+      // The first classes the family can choose: only those with 4 weekly classes free at that time.
+      expect(calClassStarts(base, NOW, pooja, 4, 45, calOpen).map((x) => `${x.date} ${x.start}`)).toEqual(['2026-12-10 15:00']);
+      // In a pregnancy package: the same rule when the family picks the first class.
+      const r = confirmPackageBooking(buildSeed('new'), { packageId: 'preg-m4', stage: { type: 'pregnancy', month: 4 }, picks: { 'prenatal-yoga': 8 } }, { now: NOW, method: 'UPI' });
+      const planned = scheduleClasses(r.db, { bookingId: r.booking.id, serviceId: 'garbha-samskar', date: '2026-12-10', start: '15:00', calOpen }, NOW);
+      expect(planned.error).toBe(undefined);
+      expect(planned.sessions.map((x) => `${x.date} ${x.start}-${x.end}`)).toEqual(['2026-12-10 15:00-15:45', '2026-12-24 15:00-15:45', '2026-12-31 15:00-15:45', '2027-01-07 15:00-15:45']);
+    } finally { pooja.calUrl = ''; }
+  });
   it('a service added in the dashboard can be booked like a built-in one, and not once it is switched off', async () => {
     const { setCustomServices, getService, isEligible } = await import('../src/lib/catalog.js');
     const sleep = { id: 'sleep-coaching', name: 'Baby Sleep Coaching', short: 'Sleep Coaching', pregnancy: null, postpartum: ['1-3m', '3-6m'], active: true,
@@ -899,20 +923,20 @@ describe('pregnancy combination packages', () => {
     }
   });
 
-  it('yoga: fixed classes on Tuesdays and Fridays, 7:00-8:00 AM, from the first class, skipping days that clash', async () => {
+  it('yoga: 4 classes on Tuesdays and Thursdays, 7:00-8:00 AM, from the first class, skipping days that clash', async () => {
     const { scheduleClasses: scheduleYogaClasses, classesToPlan: yogaToPlan, yogaDates } = await import('../src/lib/bookings.js');
     const base = buildSeed('new');
     const plan = { id: 'CW-B-NG', type: 'nursing', customerId: base.customer.id, proId: 'CW-N-001', packageId: 'care-15-expert', status: 'confirmed', start: '2026-12-07', end: '2026-12-23', dates: [] };
-    // The family already has another online session at 7:30 AM on Fri 11 Dec.
-    const other = { id: 'X1', bookingId: 'CW-B-X', customerId: base.customer.id, proId: 'CW-E-003', serviceId: 'mental-wellness', date: '2026-12-11', start: '07:30', end: '08:15', mode: 'online', status: 'confirmed' };
+    // The family already has another online session at 7:30 AM on Thu 10 Dec.
+    const other = { id: 'X1', bookingId: 'CW-B-X', customerId: base.customer.id, proId: 'CW-E-003', serviceId: 'mental-wellness', date: '2026-12-10', start: '07:30', end: '08:15', mode: 'online', status: 'confirmed' };
     const db = { ...base, bookings: [...base.bookings, plan], sessions: [...base.sessions, other] };
     expect(yogaToPlan(db, NOW).map((i) => `${i.booking.id}:${i.left}`).join(',')).toBe('CW-B-NG:4');
     expect(!!yogaDates(db, '2026-12-05', 4, NOW).error).toBe(true); // Saturday: no class
-    expect(scheduleYogaClasses(db, { bookingId: 'CW-B-NG', date: '2026-12-12' }, NOW).error).toContain('Tuesdays and Fridays, 7:00 AM');
+    expect(scheduleYogaClasses(db, { bookingId: 'CW-B-NG', date: '2026-12-12' }, NOW).error).toContain('Tuesdays and Thursdays, 7:00 AM');
     const out = scheduleYogaClasses(db, { bookingId: 'CW-B-NG', date: '2026-12-08' }, NOW);
     expect(out.error).toBe(undefined);
-    // Tue 8, (Fri 11 clashes), Tue 15, Fri 18, Tue 22, all 7:00-8:00 AM. Postnatal yoga has one time only.
-    expect(out.sessions.map((s) => `${s.date} ${s.start}-${s.end}`).join(',')).toBe('2026-12-08 07:00-08:00,2026-12-15 07:00-08:00,2026-12-18 07:00-08:00,2026-12-22 07:00-08:00');
+    // Tue 8, (Thu 10 clashes), Tue 15, Thu 17, Tue 22, all 7:00-8:00 AM. Postnatal yoga has one time only.
+    expect(out.sessions.map((s) => `${s.date} ${s.start}-${s.end}`).join(',')).toBe('2026-12-08 07:00-08:00,2026-12-15 07:00-08:00,2026-12-17 07:00-08:00,2026-12-22 07:00-08:00');
     expect(scheduleYogaClasses(db, { bookingId: 'CW-B-NG', date: '2026-12-08', start: '08:00' }, NOW).error).toContain('choose the time again');
     expect(out.sessions.map((s) => `${s.seq}/${s.of}`).join(',')).toBe('1/4,2/4,3/4,4/4');
     expect(yogaToPlan(out.db, NOW).length).toBe(0);
@@ -925,7 +949,7 @@ describe('pregnancy combination packages', () => {
     const pkg = { id: 'CW-B-PY', type: 'package', customerId: base.customer.id, packageId: 'preg-m5', status: 'confirmed', validUntil: '2027-01-30', includes: [{ serviceId: 'prenatal-yoga', sessions: 3 }] };
     const db = { ...base, bookings: [...base.bookings, pkg] };
     expect(groupClass('prenatal-yoga').label).toBe('Monday to Friday, 8:00 AM – 9:00 AM or 6:30 PM – 7:30 PM');
-    expect(groupClass('postnatal-yoga').label).toBe('Tuesdays and Fridays, 7:00 AM – 8:00 AM');
+    expect(groupClass('postnatal-yoga').label).toBe('Monday to Friday, 7:00 AM – 8:00 AM'); // the days follow the number of classes
     expect(groupClass('garbha-samskar').label).toBe('Thursdays, 11:00 AM – 12:00 PM or 7:00 PM – 8:00 PM'); // the default until the dashboard sets one
     expect(yogaToPlan(db, NOW).map((i) => `${i.serviceId}:${i.left}`).join(',')).toBe('prenatal-yoga:3');
     const name = (id) => ({ id, name: getService(id).name, short: getService(id).short, options: [], postpartum: [] });
@@ -1066,11 +1090,11 @@ describe('pregnancy combination packages', () => {
     const out = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'prenatal-yoga', date: '2026-12-09', start: '18:30', calOpen, classCals }, NOW);
     expect(out.sessions.map((s) => `${s.calUid}/${s.calSeatUid}`).join(',')).toBe('class-2026-12-09/seat-0,class-2026-12-16/seat-1,class-2026-12-21/seat-2');
     expect(out.sessions.every((s) => s.meetUrl === 'https://meet.google.com/abc-defg-hij')).toBe(true);
-    // A single booking of postnatal yoga classes: Tuesdays and Fridays, skipping a day Cal.com does not offer.
-    const open2 = { '2026-12-08': ['07:00'], '2026-12-15': ['07:00'], '2026-12-18': ['07:00'], '2026-12-22': ['07:00'] };
+    // A single booking of 4 postnatal yoga classes: Tuesdays and Thursdays, skipping a day Cal.com does not offer (Thu 10).
+    const open2 = { '2026-12-08': ['07:00'], '2026-12-15': ['07:00'], '2026-12-17': ['07:00'], '2026-12-22': ['07:00'] };
     const one = confirmConsultBooking(base, { serviceId: 'postnatal-yoga', proId: 'CW-E-004', optionId: 'nyoga-4', date: '2026-12-08', time: '07:00', sessions: [], calOpen: open2 }, { now: NOW, method: 'UPI' });
     expect(one.error).toBe(undefined);
-    expect(one.db.sessions.filter((s) => s.bookingId === one.booking.id).map((s) => s.date).join(',')).toBe('2026-12-08,2026-12-15,2026-12-18,2026-12-22');
+    expect(one.db.sessions.filter((s) => s.bookingId === one.booking.id).map((s) => s.date).join(',')).toBe('2026-12-08,2026-12-15,2026-12-17,2026-12-22');
   });
 });
 

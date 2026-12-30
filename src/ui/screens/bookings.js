@@ -1,12 +1,13 @@
 // My Bookings tab: Upcoming / Completed / Rescheduled, All / Nursing / Experts. Ongoing care (nursing plans,
 // pregnancy packages) first, then the online appointments as a list. New customers see a welcome instead.
-import { html, useState, Icon, navigate, replace } from '../core.js';
+import { html, useState, useEffect, Icon, navigate, replace } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
+import { chatContact } from '../../lib/sync.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
 import { useCalSlots, calDayStatus, calTimes } from '../cal.js';
 
@@ -119,27 +120,53 @@ function BookingsEmpty({ title, text, explore }) {
   </div>`;
 }
 
+// Unread messages from each expert on the cards ({ [expertId]: count }), asked once per expert when the list shows and
+// every 30 seconds after. An expert missing here cannot be messaged (no server, or no session together): no icon.
+function useExpertUnread(ids) {
+  const { db, apiBase } = useStore();
+  const [unread, setUnread] = useState({});
+  const key = [...new Set(ids)].sort().join(',');
+  useEffect(() => {
+    if (apiBase == null || !key) return undefined;
+    let alive = true;
+    const ask = () => Promise.all(key.split(',').map((pro) => chatContact(apiBase, { customer: db.customer.id, nurse: pro })
+      .then((c) => [pro, c.unread ?? 0], () => null)))
+      .then((rows) => alive && setUnread(Object.fromEntries(rows.filter(Boolean))));
+    ask();
+    const t = setInterval(ask, 30e3);
+    return () => { alive = false; clearInterval(t); };
+  }, [apiBase, key, db.customer.id]);
+  return unread;
+}
+
 // Appointments as cards: the first few (3 here, 5 in Care details), then View all for the rest.
 export function AppointmentList({ title, items, tab, first = 3 }) {
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, first);
+  const unread = useExpertUnread(shown.filter((s) => s.status !== 'cancelled' && s.proId).map((s) => s.proId));
+  // One message button per expert: on the first of their sessions in the list (two lactation, three nutrition: two buttons).
+  const live = shown.filter((s) => s.status !== 'cancelled' && s.proId);
+  const chatOn = new Set(live.filter((s, i) => live.findIndex((x) => x.proId === s.proId) === i).map((s) => s.id));
   return html`<section class="stack-sm appt-section">
     <h2 class="section-title">${title}</h2>
-    <div class="card-grid appt-cards">${shown.map((s) => html`<${AppointmentCard} session=${s}
+    <div class="card-grid appt-cards">${shown.map((s) => html`<${AppointmentCard} session=${s} chat=${chatOn.has(s.id) ? unread[s.proId] : undefined}
       note=${tab === 'rescheduled' && s.rescheduledFrom ? `Moved from ${fmtDate(s.rescheduledFrom.date)} · ${fmtTime(s.rescheduledFrom.start)}` : null} />`)}</div>
     ${items.length > first && html`<button class="link-btn view-all" onClick=${() => setAll(!all)}>${all ? 'Show less' : `View all (${items.length})`}</button>`}
   </section>`;
 }
 
 // One online appointment: day and time, service, expert. Tapping anywhere (photo included) opens the appointment details.
-function AppointmentCard({ session, note }) {
+// chat: unread messages from the expert (a number) puts a small message button in the top corner, over the card (a
+// button cannot hold another button), which opens the chat with them.
+function AppointmentCard({ session, note, chat }) {
   const { now } = useStore();
   const pro = getPerson(session.proId);
   const status = displayStatus(session, now);
   const tomorrow = addDays(now.date, 1);
   const day = session.date === now.date ? 'Today' : session.date === tomorrow ? 'Tomorrow' : `${fmtDate(session.date, 'weekdayShort')}, ${fmtDate(session.date, 'short')}`;
   const joinOpen = status === 'confirmed' && joinState(session, now).state === 'open';
-  return html`<button class="card visit appt-card" onClick=${() => navigate(`/appointment/${session.id}`)}
+  const name = pro?.name ?? 'your expert';
+  return html`<div class="visit-wrap"><button class=${`card visit appt-card${chat != null ? ' has-chat' : ''}`} onClick=${() => navigate(`/appointment/${session.id}`)}
     aria-label=${`${day} ${fmtTimeRange(session.start, session.end)}: ${session.title} with ${pro?.name ?? 'your expert'}`}>
     <${Avatar} person=${pro} size=${56} />
     <span class="grow stack-sm" style="gap:2px">
@@ -151,7 +178,11 @@ function AppointmentCard({ session, note }) {
         : status !== 'confirmed' && html`<span style="align-self:flex-start;margin-top:4px"><${StatusChip} status=${status} /></span>`}
     </span>
     <${Icon} name="chevron-right" size=${18} />
-  </button>`;
+  </button>
+  ${chat != null && html`<button class="visit-chat appt-chat" onClick=${() => navigate(`/chat/${encodeURIComponent(session.proId)}`)}
+    aria-label=${`Message ${name}${chat ? `, ${chat} unread` : ''}`}>
+    <${Icon} name="message-circle" size=${16} />${chat > 0 && html`<span class="vd-badge">${chat > 99 ? '99+' : chat}</span>`}</button>`}
+  </div>`;
 }
 
 // A pregnancy combination package: what is included and how much is scheduled. The customer schedules
@@ -275,7 +306,7 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
         </div>`}
       ${experts.length === 1 && html`<div class="card"><${ProLine} person=${pro} sub=${pro.designation} /></div>`}
       <div class="section-title">Choose a date</div>
-      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} />
+      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} onlyOpen=${!!cal} />
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
       ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
@@ -333,7 +364,7 @@ export function Reschedule({ id }) {
         : html`
           <div class="section-title">Choose a new date</div>
           <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }}
-            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, ctx.sessions) : dayStatus(pro, d, duration, ctx))} />
+            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, ctx.sessions) : dayStatus(pro, d, duration, ctx))} onlyOpen=${!!cal} />
           ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
           ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
           ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>

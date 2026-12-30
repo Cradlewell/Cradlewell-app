@@ -3,7 +3,7 @@
 // Each walkthrough gets its own new, empty test database (<MYSQL_DATABASE>_1, _2, ...), deleted again afterwards, so
 // no walkthrough sees another's bookings. The name must contain "test", so the live database is never touched:
 //   MYSQL_DATABASE=cradlewell_test npm run test:all
-// Razorpay, Cal.com and the nurse app's sign-in server are stand-ins the tests run themselves; nothing real is called.
+// Razorpay, Cal.com, Hashboard and the nurse app's sign-in server are stand-ins the tests run themselves; nothing real is called.
 import { spawn } from 'node:child_process';
 import mysql from 'mysql2/promise';
 import { config } from '../server/db.mjs';
@@ -13,12 +13,12 @@ if (!/test/.test(DB)) { console.error('Set MYSQL_DATABASE to a test database (it
 const PORT = 5198;
 const BASE = `http://localhost:${PORT}`;
 const TEST_ENV = { PORT: String(PORT), CRADLEWELL_DEMO: '1', EXPO_PUSH_URL: 'http://localhost:5194/push', PINS_REQUIRED_FROM: '2026-12-01', CRADLEWELL_FIXED_CLOCK: '1', CRADLEWELL_MAIL_TEST: '1',
-  CRADLEWELL_CAL_TEST_URL: 'http://localhost:5197/v2', NURSE_BACKEND_URL: 'http://localhost:5196' };
+  CRADLEWELL_CAL_TEST_URL: 'http://localhost:5197/v2', CRADLEWELL_HASHBOARD_TEST_URL: 'http://localhost:5193/api/v1', NURSE_BACKEND_URL: 'http://localhost:5196' };
 // The payment test needs Razorpay switched on (its stand-in); the others need it off (they pay without Razorpay).
 const PAY_ENV = { RAZORPAY_KEY_ID: 'rzp_test_stub', RAZORPAY_KEY_SECRET: 'stub_secret', CRADLEWELL_RAZORPAY_TEST_URL: 'http://localhost:5195/v1' };
 // Names after the command run only those walkthroughs, e.g. npm run test:all -- security-e2e
 const only = process.argv.slice(2);
-const RUNS = [['admin-e2e', {}], ['security-e2e', {}], ['auth-e2e', {}], ['class-cal-e2e', {}], ['pay-e2e', PAY_ENV]].filter(([t]) => !only.length || only.includes(t));
+const RUNS = [['admin-e2e', {}], ['security-e2e', {}], ['auth-e2e', {}], ['class-cal-e2e', {}], ['hashboard-e2e', {}], ['pay-e2e', PAY_ENV]].filter(([t]) => !only.length || only.includes(t));
 const dropDb = async (name) => {
   const c = await mysql.createConnection({ host: config.host, port: config.port, user: config.user, password: config.password });
   try { await c.query(`DROP DATABASE IF EXISTS \`${name}\``); } finally { await c.end(); }

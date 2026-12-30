@@ -1,7 +1,7 @@
 import { html, navigate, replace, Icon, Verified } from '../core.js';
 import { useStore } from '../../store.js';
 import { TopBar, Empty, StatusChip, ProLine, Avatar, DateStrip } from '../components.js';
-import { getPerson, getService, getNursingPackage, bookingTitle, expertIncludes, expertsForService, classAt, classTimes } from '../../lib/catalog.js';
+import { getPerson, getService, getNursingPackage, bookingTitle, expertIncludes, expertsForService, classAt, classTimes, calTimedClass, sessionMinutes } from '../../lib/catalog.js';
 import { useState } from '../core.js';
 import { fmtDate, fmtTime, fmtTimeRange, fmtRange, fmtDateRuns, dow } from '../../lib/dates.js';
 import { SUPPORT } from '../../config.js';
@@ -9,7 +9,7 @@ import { useCalSlots } from '../cal.js';
 import { AppointmentList } from './bookings.js';
 import { visitPhase } from './visit.js';
 import { backupFor } from '../../lib/cover.js';
-import { displayStatus, careSummary, pendingReplacement, includedItems, bookedBySelf, itemName, nextSwapSession, waitingOn, yogaSwapState, classesToPlan, yogaDates, yogaTeacher, isYogaDay, yogaClass, selfBookState, freeNurses } from '../../lib/bookings.js';
+import { displayStatus, careSummary, pendingReplacement, includedItems, bookedBySelf, itemName, nextSwapSession, waitingOn, yogaSwapState, classesToPlan, yogaDates, yogaTeacher, isYogaDay, yogaClass, calClassStarts, selfBookState, freeNurses } from '../../lib/bookings.js';
 
 // Care plan page (opened from My Bookings, Home and notifications). The old My Care tab is gone:
 // nursing packages and appointments are in My Bookings.
@@ -272,7 +272,7 @@ function YogaCard({ root, yoga }) {
         <${Avatar} person=${teacher} name="Yoga instructor" size=${48} />
         <span class="grow stack-sm" style="gap:2px">
           <span class="strong">${yoga.swapped ? `Swapped for ${yoga.swapped.label}` : `${yoga.classes} postnatal yoga classes`}</span>
-          <span class="small muted">${yoga.swapped ? swapNext(yoga.swapped, db.bookings.find((b) => b.id === (root.yogaSwap?.extraBookingId ?? root.yogaSwap?.rescueBookingId)), !!nextSwapSession(db, root, now)) : plan ? `Group classes with ${teacher?.name ?? 'our yoga instructor'}, ${yogaClass()?.label}. ${plan.left < plan.sessions ? `${plan.left} of ${plan.sessions} left to schedule.` : 'Choose your first class; the next classes follow.'}`
+          <span class="small muted">${yoga.swapped ? swapNext(yoga.swapped, db.bookings.find((b) => b.id === (root.yogaSwap?.extraBookingId ?? root.yogaSwap?.rescueBookingId)), !!nextSwapSession(db, root, now)) : plan ? `Group classes with ${teacher?.name ?? 'our yoga instructor'}, ${yogaClass('postnatal-yoga', plan.sessions)?.label}. ${plan.left < plan.sessions ? `${plan.left} of ${plan.sessions} left to schedule.` : 'Choose your first class; the next classes follow.'}`
             : `All ${yoga.classes} classes are scheduled with ${teacher?.name ?? 'our yoga instructor'}. See them above.`}</span>
         </span>
       </div>
@@ -328,7 +328,7 @@ export function YogaChoice({ id }) {
     <div class="page">
       <div class="card"><${ProLine} person=${teacher} sub=${`${plan.sessions} group yoga classes · ${bookingTitle(booking)}`} /></div>
       <p class="sub">Would you like to keep your yoga classes, or swap them for something else?</p>
-      ${card('flower-2', 'Keep my yoga classes', `Classes are on ${yogaClass()?.label}. Choose your first class; the next ${plan.left - 1} follow on the next class days.`, `/yoga/${id}/schedule`, 'Keep my yoga classes')}
+      ${card('flower-2', 'Keep my yoga classes', `Classes are on ${yogaClass('postnatal-yoga', plan.sessions)?.label}. Choose your first class; the next ${plan.left - 1} follow on the next class days.`, `/yoga/${id}/schedule`, 'Keep my yoga classes')}
       ${yoga.canSwap && yoga.isClass && card('repeat', 'Swap yoga classes', `Instead of all ${yoga.classes} classes: ${yoga.options.map((o) => o.label).join(', or ')}.`, `/care/plan/${id}/yoga-swap`, 'Swap yoga classes')}
     </div>
   </div>`;
@@ -338,6 +338,59 @@ export function YogaChoice({ id }) {
 // the next class days at the fixed time, skipping any day that clashes with the family's other sessions.
 // serviceId: which class (from /class/:id/:serviceId); /yoga/:id/schedule is postnatal yoga.
 export function YogaSchedule({ id, serviceId }) {
+  const sid = serviceId ?? 'postnatal-yoga';
+  return calTimedClass(sid, yogaTeacher(sid)) ? html`<${CalClassSchedule} id=${id} serviceId=${sid} />` : html`<${FixedClassSchedule} id=${id} serviceId=${serviceId} />`;
+}
+
+// Garbha Samskar with a teacher on Cal.com: the first class is one of her Cal.com free times; the others follow weekly
+// on the same day at the same time (the server checks the same and takes a seat on Cal.com for each).
+function CalClassSchedule({ id, serviceId }) {
+  const { db, now, scheduleYoga } = useStore();
+  const plan = classesToPlan(db, now).find((i) => i.booking.id === id && i.serviceId === serviceId);
+  const teacher = yogaTeacher(serviceId);
+  const cal = useCalSlots(teacher, now.date, 200);
+  const [date, setDate] = useState(null);
+  const [start, setStart] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const top = html`<${TopBar} title="Choose first class" />`;
+  if (!plan || !teacher) return html`<div>${top}<div class="page"><${Empty} title="These classes are all planned." /></div></div>`;
+  const starts = cal?.status === 'ready' ? calClassStarts(db, now, teacher, plan.left, sessionMinutes(serviceId), cal.slots) : [];
+  const days = new Set(starts.map((x) => x.date));
+  const statusOf = (d) => (d < now.date ? 'past' : cal?.status === 'loading' ? 'loading' : cal?.status !== 'ready' ? 'unknown' : days.has(d) ? 'available' : 'full');
+  const times = starts.filter((x) => x.date === date);
+  const picked = times.find((x) => x.start === start) ?? times[0];
+  const confirm = async () => {
+    setBusy(true);
+    const out = await scheduleYoga({ bookingId: id, serviceId, date: picked.date, start: picked.start });
+    setBusy(false);
+    if (out.error) { setError(out.error); return; }
+    replace(`/scheduled/${out.sessions[0].id}`);
+  };
+  return html`<div>
+    ${top}
+    <div class="page">
+      <div class="card"><${ProLine} person=${teacher} sub=${`${plan.left} ${getService(serviceId)?.name ?? ''} group class${plan.left === 1 ? '' : 'es'} · online`} /></div>
+      ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${teacher.name.split(' ')[0]}'s live calendar…</div>`}
+      ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
+      <div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>One class a week. Choose your first class; the next ones are on the same day and time each week. Everyone booked joins the same class.</span></div>
+      <div class="section-title">Choose your first class</div>
+      <${DateStrip} start=${now.date} days=${60} selected=${date} onSelect=${(d) => { setDate(d); setStart(null); setError(null); }} statusOf=${statusOf} onlyOpen />
+      ${times.length > 0 && html`<div class="section-title">Class time</div>
+        <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t === picked} class=${`chip-btn ${t === picked ? 'on' : ''}`} onClick=${() => { setStart(t.start); setError(null); }}>${fmtTime(t.start)}</button>`)}</div>`}
+      ${!date && html`<p class="muted small">Pick a day for your first class.</p>`}
+      ${picked && html`<div class="card stack-sm yoga-plan">
+        <div class="strong">Your ${picked.dates.length} classes · ${fmtTime(picked.start)}</div>
+        <ul class="yoga-dates">${picked.dates.map((d, i) => html`<li><span class="muted small">Class ${i + 1}</span><span>${fmtDate(d, 'short')} · ${fmtDate(d, 'long').split(',')[0]}</span></li>`)}</ul>
+        <p class="tiny muted" style="margin:0">Weeks the class is full, or that clash with your other sessions, are skipped.</p>
+      </div>`}
+      ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
+      <div class="sticky-cta"><button class="btn primary block" disabled=${!picked || busy} onClick=${confirm}>${picked ? `Confirm ${picked.dates.length} classes` : 'Confirm classes'}</button></div>
+    </div>
+  </div>`;
+}
+
+function FixedClassSchedule({ id, serviceId }) {
   const { db, now, scheduleYoga } = useStore();
   const plan = classesToPlan(db, now).find((i) => i.booking.id === id && (serviceId ? i.serviceId === serviceId : i.serviceId === 'postnatal-yoga'));
   const sid = plan?.serviceId ?? 'postnatal-yoga', all = yogaClass(sid, plan?.sessions); // prenatal yoga: days by number of classes
@@ -354,7 +407,8 @@ export function YogaSchedule({ id, serviceId }) {
   const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
   const top = html`<${TopBar} title="Choose first class" />`;
   if (!plan || !teacher || !cls) return html`<div>${top}<div class="page"><${Empty} title="These classes are all planned." /></div></div>`;
-  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid, plan.sessions) ? 'off' : yogaDates(db, d, plan.left, now, sid, start, open, plan.sessions).error ? 'full' : 'available');
+  const statusOf = (d) => (d < now.date ? 'past' : !isYogaDay(d, sid, plan.sessions) ? 'off'
+    : cal && cal.status !== 'ready' ? (cal.status === 'loading' ? 'loading' : 'unknown') : yogaDates(db, d, plan.left, now, sid, start, open, plan.sessions).error ? 'full' : 'available');
   const picked = date ? yogaDates(db, date, plan.left, now, sid, start, open, plan.sessions) : null;
   const confirm = async () => {
     setBusy(true);
@@ -374,7 +428,7 @@ export function YogaSchedule({ id, serviceId }) {
         <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === start} class=${`chip-btn ${t.start === start ? 'on' : ''}`} onClick=${() => { setStart(t.start); setError(null); }}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>
         <p class="tiny muted" style="margin:0">All your classes are at the time you choose.</p>`}
       <div class="section-title">Choose your first class</div>
-      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setError(null); }} statusOf=${statusOf} />
+      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setError(null); }} statusOf=${statusOf} onlyOpen=${!!cal} />
       ${!date && html`<p class="muted small">Pick a class day. The next classes follow on the next class days.</p>`}
       ${picked && !picked.error && html`<div class="card stack-sm yoga-plan">
         <div class="strong">Your ${picked.dates.length} classes · ${fmtTimeRange(cls.start, cls.end)}</div>

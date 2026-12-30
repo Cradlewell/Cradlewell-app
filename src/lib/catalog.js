@@ -5,7 +5,7 @@ import professionals from '../data/professionals.js';
 import nurses from '../data/nurses.js';
 import packages from '../data/packages.js';
 import { DEMO_MODE, SHIFT_OPTIONS } from '../config.js';
-import { fmtTimeRange } from './dates.js';
+import { fmtTimeRange, dow, toMin, fromMin } from './dates.js';
 
 export { services, rules, professionals, nurses };
 
@@ -198,9 +198,21 @@ export function classAt(cls, start) {
   const t = cls && (start ? classTimes(cls).find((x) => x.start === start) : classTimes(cls)[0]);
   return t ? { ...cls, start: t.start, end: t.end, times: [t], label: classLabel({ days: cls.days, ...t }) } : null;
 }
-// Prenatal yoga: the days depend on how many classes are bought (each about a month): 8 classes on Tuesdays and
-// Thursdays, 12 on Mondays, Wednesdays and Fridays, 20 Monday to Friday. The class times stay the class's own.
-const DAYS_BY_COUNT = { 'prenatal-yoga': { 8: [2, 4], 12: [1, 3, 5], 20: [1, 2, 3, 4, 5] } };
+// Garbha Samskar with a teacher on Cal.com: the class times come from her Cal.com, not from the fixed class time. The
+// family picks the first class from her free times; the others follow weekly, on the same day at the same time.
+const CAL_TIMED_CLASSES = ['garbha-samskar'];
+export const calTimedClass = (serviceId, pro) => CAL_TIMED_CLASSES.includes(serviceId) && !!pro?.calUrl;
+// That weekly class, from a first class on `date` at `start` (one of her Cal.com free times); null without both.
+export function calClass(date, start, minutes) {
+  if (!date || !start) return null;
+  const days = [dow(date)], end = fromMin(toMin(start) + minutes);
+  return { days, start, end, times: [{ start, end }], label: classLabel({ days, start, end }) };
+}
+// Prenatal and postnatal yoga: the days depend on how many classes are bought: 8 classes on Tuesdays and Thursdays,
+// 12 on Mondays, Wednesdays and Fridays, 20 Monday to Friday (postnatal: 1 and 4 classes also on Tuesdays and
+// Thursdays). The class times stay the class's own.
+const YOGA_DAYS = { 8: [2, 4], 12: [1, 3, 5], 20: [1, 2, 3, 4, 5] };
+const DAYS_BY_COUNT = { 'prenatal-yoga': YOGA_DAYS, 'postnatal-yoga': { 1: [2, 4], 4: [2, 4], ...YOGA_DAYS } };
 export const classDaysFor = (serviceId, sessions) => DAYS_BY_COUNT[serviceId]?.[sessions] ?? null;
 export const classDaysLabel = (days) => dayLabel(days);
 // Days (counted from the first class, which is day 1) in which every class must be done, extra classes for missed

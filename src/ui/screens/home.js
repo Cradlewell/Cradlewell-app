@@ -197,9 +197,12 @@ function sessionChip(s, now) {
   return null;
 }
 
-// The 2 soonest sessions: today's first, then tomorrow's, then the next ones after that.
+// The 2 soonest sessions: today's first, then tomorrow's, then the next ones after that. One message button per expert:
+// on their soonest session only (two lactation sessions: the button on the first).
 function ExpertSessions({ db, now }) {
   const all = expertSessions(db, now);
+  const chatOn = new Set(all.slice(0, 2).filter((s, i, l) => s.proId && l.findIndex((x) => x.proId === s.proId) === i).map((s) => s.id));
+  const unread = useNurseUnread(all.slice(0, 2).map((s) => s.proId).filter(Boolean)); // the same chat, with an expert
   if (!all.length) return null; // nothing booked: nothing to show
   const tomorrow = addDays(now.date, 1);
   const day = (d) => (d === now.date ? 'Today' : d === tomorrow ? 'Tomorrow' : `${fmtDate(d, 'weekdayShort')}, ${fmtDate(d, 'short')}`);
@@ -212,7 +215,10 @@ function ExpertSessions({ db, now }) {
       ${all.slice(0, 2).map((s) => {
         const pro = getPerson(s.proId);
         const chip = sessionChip(s, now);
-        return html`<button class="card visit" onClick=${() => navigate(`/appointment/${s.id}`)} aria-label=${`${day(s.date)} ${fmtTimeRange(s.start, s.end)}: ${s.title} with ${pro?.name ?? 'your expert'}`}>
+        const chat = chatOn.has(s.id) ? unread[s.proId] : undefined; // undefined: no message button on this card
+        const name = pro?.name ?? 'your expert';
+        // The message button sits over the card's top corner (a button cannot hold another button), as on nurse visits.
+        return html`<div class="visit-wrap"><button class=${`card visit appt-card${chat != null ? ' has-chat' : ''}`} onClick=${() => navigate(`/appointment/${s.id}`)} aria-label=${`${day(s.date)} ${fmtTimeRange(s.start, s.end)}: ${s.title} with ${name}`}>
           <${Avatar} person=${pro} size=${56} />
           <span class="grow stack-sm" style="gap:2px">
             <span class="visit-when"><${Icon} name="video" size=${14} stroke=${2} /><span>${day(s.date)} · <span class="nowrap">${fmtTimeRange(s.start, s.end)}</span></span></span>
@@ -221,7 +227,11 @@ function ExpertSessions({ db, now }) {
             ${chip && html`<span class=${`chip ${chip[0]}`} style="align-self:flex-start;margin-top:4px">${chip[1]}</span>`}
           </span>
           <${Icon} name="chevron-right" size=${18} />
-        </button>`;
+        </button>
+        ${chat != null && html`<button class="visit-chat appt-chat" onClick=${() => navigate(`/chat/${encodeURIComponent(s.proId)}`)}
+          aria-label=${`Message ${name}${chat ? `, ${chat} unread` : ''}`}>
+          <${Icon} name="message-circle" size=${16} />${chat > 0 && html`<span class="vd-badge">${chat > 99 ? '99+' : chat}</span>`}</button>`}
+        </div>`;
       })}
     </div>
   </section>`;
@@ -447,7 +457,7 @@ export function MeetingView({ id }) {
   const { db } = useStore();
   const s = db.sessions.find((x) => x.id === id);
   const back = `/appointment/${id}`;
-  if (!s || !joinLink(s)) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." /></div></div>`;
+  if (!s || !joinLink(s)) return html`<div><${TopBar} title="Session" /><div class="page"><${Empty} title="Meeting link not found." body=${s?.calUid ? 'The meeting link is in the booking confirmation email.' : undefined} /></div></div>`;
   return html`<div>
     <${TopBar} title=${s.title} />
     <div class="page">
@@ -460,8 +470,16 @@ export function MeetingView({ id }) {
 }
 
 export function AppointmentDetail({ id }) {
-  const { db, now } = useStore();
+  const { db, now, apiBase } = useStore();
   const [showAll, setShowAll] = useState(false);
+  // Message the expert: their chat (/chat/:id), answered on the experts dashboard. Shown once the server says this
+  // family may chat with them (a session with them that is not cancelled), with the unread count.
+  const [chat, setChat] = useState(null);
+  const chatWith = db.sessions.find((x) => x.id === id)?.proId;
+  useEffect(() => {
+    setChat(null);
+    if (apiBase != null && chatWith) chatContact(apiBase, { customer: db.customer.id, nurse: chatWith }).then(setChat, () => {});
+  }, [chatWith]);
   const [allRows, setAllRows] = useState(false);
   const schedRef = useRef(null);
   // Opening the schedule scrolls the page up to it.
@@ -511,6 +529,9 @@ export function AppointmentDetail({ id }) {
           ? `You can reschedule until ${cutoff}${s.date === now.date ? ' today' : ` on ${fmtDate(s.date, 'short')}`} (1 hour before the session)${left === 1 ? ', one more time only' : ''}.`
           : 'Rescheduling closes 1 hour before the session starts.'} ${'The meeting link is only shown to you and your assigned professional.'}</p>`}
         ${status === 'cancelled' && html`<div class="alert bad small">This appointment was cancelled${payment?.status === 'refunded' ? ' and refunded (demo)' : ''}.</div>`}
+        ${chat && s.mode === 'online' && html`<button class="btn secondary block" onClick=${() => navigate(`/chat/${encodeURIComponent(s.proId)}`)}
+          aria-label=${`Message ${pro.name}${chat.unread ? `, ${chat.unread} unread` : ''}`}>
+          <${Icon} name="message-circle" /> Message ${pro.name}${chat.unread > 0 && html` <span class="vd-badge static">${chat.unread > 99 ? '99+' : chat.unread}</span>`}</button>`}
       </div>
       ${booking && booking.sessionsTotal > 1 && html`<button class="btn secondary block" aria-expanded=${showAll} onClick=${() => setShowAll(!showAll)}>${showAll ? 'Hide schedule' : 'View schedule'}</button>`}
       ${showAll && html`<section class="stack-sm pro-schedule" ref=${schedRef}>

@@ -74,6 +74,7 @@ export const joinLink = (session) => session.joinUrl || session.meetUrl;
 // Opens the meeting inside the app: the phone app shows it full screen (see mobile/App.js),
 // the web app on its own page with a Close button.
 function openMeeting(session) {
+  if (!joinLink(session)) { navigate(`/appointment/${session.id}/join`); return; } // no link here (Hashboard emails it): that page says so
   if (window.ReactNativeWebView) {
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'open', url: joinLink(session), back: `/appointment/${session.id}` }));
   } else {
@@ -112,16 +113,20 @@ export function Pills({ items }) {
   return html`<div class="pill-list">${items.map((x) => html`<span>${x}</span>`)}</div>`;
 }
 
-// Horizontal date selector. statusOf(date) -> 'available' | 'full' | 'leave' | 'off' | 'past'
-export function DateStrip({ start, days = 14, selected, onSelect, statusOf }) {
-  const dates = Array.from({ length: days }, (_, i) => addDays(start, i));
-  const label = { available: '', full: 'Full', leave: 'Leave', off: 'Off', past: '' };
+// Horizontal date selector. statusOf(date) -> 'available' | 'full' | 'leave' | 'off' | 'past' | 'loading' | 'unknown'
+// onlyOpen: show only the days with a free time (experts on Cal.com or Hashboard), plus the days still loading.
+export function DateStrip({ start, days = 14, selected, onSelect, statusOf, onlyOpen = false }) {
+  const all = Array.from({ length: days }, (_, i) => addDays(start, i)).map((d) => [d, statusOf(d)]);
+  const dates = onlyOpen ? all.filter(([, st]) => st === 'available' || st === 'loading') : all;
+  // loading: an expert's live calendar is still coming; unknown: it could not be loaded.
+  const label = { available: '', full: 'Full', leave: 'Leave', off: 'Off', past: '', loading: '…', unknown: '' };
+  const said = { ...label, loading: 'loading', unknown: 'times not loaded' };
+  if (!dates.length && all.some(([, st]) => st === 'full')) return html`<p class="muted small">No free times in the next ${Math.round(days / 7)} weeks.</p>`;
   return html`<div class="hscroll" role="listbox" aria-label="Choose a date">
-    ${dates.map((d) => {
-      const st = statusOf(d);
+    ${dates.map(([d, st]) => {
       const disabled = st !== 'available';
       return html`<button class=${`datechip ${selected === d ? 'selected' : ''}`} disabled=${disabled} role="option" aria-selected=${selected === d}
-        onClick=${() => onSelect(d)} aria-label=${`${fmtDate(d, 'long')}${disabled ? ` (${label[st] || 'unavailable'})` : ''}`}>
+        onClick=${() => onSelect(d)} aria-label=${`${fmtDate(d, 'long')}${disabled ? ` (${said[st] || 'unavailable'})` : ''}`}>
         <span class="wd">${fmtDate(d, 'weekdayShort')}</span>
         <span class="dd">${Number(d.slice(8))}</span>
         <span class="st">${label[st]}</span>

@@ -1,5 +1,6 @@
 // Chat between a family and a nurse who visits them, open any time (server/api.mjs, chat_messages).
-// Family: /chat/:nurseId (from Visit Details). Nurses chat from the nurse app (same tables).
+// Family: /chat/:nurseId (from Visit Details, or Appointment details for an expert). Nurses chat from the nurse app,
+// experts from the experts dashboard's Messages tab (same tables).
 // The family can send a photo, PDF or Word file (after choosing it: Delete or Send), and tap a message to edit or delete
 // it (their own) or pin it (any; one pinned message, shown at the top). A deleted message stays as "This message was deleted".
 // The latest messages are read again every 4 seconds while the chat is open, so the nurse's edits and deletes show too.
@@ -188,7 +189,7 @@ export function FamilyChat({ nurseId }) {
   const { db, apiBase } = useStore();
   const [phone, setPhone] = useState('');
   const nurse = getPerson(nurseId);
-  const name = nurse?.name ?? 'Your nurse';
+  const name = nurse?.name ?? (nurse?.kind === 'expert' ? 'Your expert' : 'Your nurse');
   const q = { customer: db.customer.id, nurse: nurseId };
   useEffect(() => { if (apiBase != null) chatContact(apiBase, q).then((c) => setPhone(c.phone), () => {}); }, [nurseId]);
   if (apiBase == null) return html`<div><${TopBar} title=${name} /><div class="page"><${Empty} title="Chat works when the app is connected to Cradlewell." /></div></div>`;

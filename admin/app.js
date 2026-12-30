@@ -7,6 +7,7 @@ import { esc } from '../src/lib/invoice.js';
 import { xlsxBlob } from './xlsx.js';
 import { NURSE_TOPICS } from '../src/lib/feedback.js';
 import { videoEmbed } from '../src/lib/video.js';
+import { calLink } from '../src/lib/callink.js';
 
 // ---------- small helpers ----------
 const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
@@ -1151,12 +1152,13 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
       ${!isNew && !builtIn && html`<div class="full"><label class=${`check ${f.active ? 'on' : ''}`}><input type="checkbox" checked=${f.active} onChange=${set('active')} />Active (families can book it)</label></div>`}
     </div></fieldset>
     ${builtIn && svc.classTimes && html`<fieldset><legend>${Object.keys(svc.daysByCount ?? {}).length ? 'Class times' : 'Class days and time'}</legend><div class="stack">
+      ${svc.id === 'garbha-samskar' && html`<p class="hint" style="margin:0">A teacher with a Cal.com link: families book at the times in her Cal.com (weekly from the first class), not at this time.</p>`}
       ${svc.classTimes === 'optional'
         ? html`<label class=${`check ${f.isGroup ? 'on' : ''}`} style="align-self:flex-start"><input type="checkbox" checked=${f.isGroup} onChange=${set('isGroup')} />Group class at a fixed time</label>`
         : ''}
       ${f.isGroup ? html`
         ${Object.keys(svc.daysByCount ?? {}).length
-          ? html`<p class="hint" style="margin:0">The days follow how many classes the family buys: ${Object.entries(svc.daysByCount).map(([n, d]) => `${n} classes on ${d.map((i) => DAYS[i]).join(', ')}`).join('; ')}.</p>`
+          ? html`<p class="hint" style="margin:0">The days follow how many classes the family buys: ${Object.entries(svc.daysByCount).map(([n, d]) => `${n} class${n === '1' ? '' : 'es'} on ${d.map((i) => DAYS[i]).join(', ')}`).join('; ')}.</p>`
           : html`<div class="checks">${DAYS.map((name, i) => html`<label class=${`check ${f.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${f.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>`}
         <div class="fgrid"><label class="f">Start time<input class="input" type="time" value=${f.start} onInput=${set('start')} /></label>
           <label class="f">Second start time (optional)<input class="input" type="time" value=${f.start2} onInput=${set('start2')} /></label>
@@ -1716,8 +1718,9 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   // Where families book the expert: the Cradlewell calendar (the expert sets days, times and leave on the experts
   // dashboard, which also makes the meeting links in the expert's own Google or Zoom) or Cal.com (their Cal.com link).
   const [calendar, setCalendar] = useState(() => (pro.calUrl ? 'cal' : 'own'));
-  // An expert with a Cal.com link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
-  const liveCal = !nurse && calendar === 'cal' && /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim());
+  // An expert with a Cal.com or Hashboard link is booked from that calendar (src/ui/cal.js): no demo calendar or leave here.
+  const link = calLink(f.calUrl);
+  const liveCal = !nurse && calendar === 'cal' && (link || /^https:\/\/(app\.)?cal\.com\/\S+$/i.test(f.calUrl.trim()));
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
@@ -1755,7 +1758,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     const noPrice = !nurse && picked.flatMap((s) => (catalog[s.id] ?? []).filter((o) => o.price > 0 && !(Number(f.prices[o.id]) > 0)).map((o) => `${s.short} · ${o.label}`));
     if (noPrice?.length) { setErr(`Enter the price for ${noPrice[0]}.`); return; }
     if (f.videoUrl.trim() && !videoEmbed(f.videoUrl)) { setErr('Paste a YouTube, Vimeo or Google Drive video link, or a link to an .mp4 file.'); return; }
-    if (needsCal && !liveCal) { setErr("Add the expert's Cal.com booking link: they set the days and times they take sessions there."); return; }
+    if (needsCal && !liveCal) { setErr("Add the expert's Cal.com or Hashboard booking link: they set the days and times they take sessions there."); return; }
     setBusy(true); setErr(null);
     try {
       // Every nurse works day and night shifts, every day but Sunday, from the app's own calendar (no Cal.com).
@@ -1821,13 +1824,15 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
       </fieldset>`}`}
 
     ${!nurse && html`<fieldset><legend>Calendar</legend>
-      <div class="seg" role="radiogroup" aria-label="Calendar">${[['own', 'Cradlewell calendar'], ['cal', 'Cal.com']].map(([k, l]) =>
+      <div class="seg" role="radiogroup" aria-label="Calendar">${[['own', 'Cradlewell calendar'], ['cal', 'Cal.com / Hashboard']].map(([k, l]) =>
         html`<button type="button" role="radio" aria-checked=${calendar === k} class=${calendar === k ? 'on' : ''} onClick=${() => { setCalendar(k); setErr(null); }}>${l}</button>`)}</div>
       ${calendar === 'own' ? html`<p class="hint" style="margin:8px 0 0">The expert sets the days and times they take sessions, and their leave, on the experts dashboard (My times). When a family books, the meeting link is made in the expert's own account (Google Meet; Zoom for yoga) and the family gets a calendar invite. The expert connects that account once, on their experts dashboard.</p>`
-        : html`<label class="f" style="margin-top:8px"><span>Cal.com booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session" /></label>
+        : html`<label class="f" style="margin-top:8px"><span>Cal.com or Hashboard booking link${needsCal && html` <span class="req">*</span>`}</span><input class="input" type="url" value=${f.calUrl} onInput=${set('calUrl')} placeholder="https://cal.com/name/session or https://cal.hashboard.in/name/session" /></label>
       <p class="hint" style="margin:6px 0 0">${liveCal
-        ? 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
-        : 'The expert sets the days and times they take sessions in their own Cal.com account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>`}
+        ? link?.kind === 'hb'
+          ? 'Families book from this Hashboard calendar: the days and times the expert takes sessions are set there. The Hashboard event must be free and ask no required questions. Hashboard emails the meeting link. Hashboard cannot cancel or move a booking for the app: do that in Hashboard.'
+          : 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
+        : 'The expert sets the days and times they take sessions in their own Cal.com or Hashboard account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

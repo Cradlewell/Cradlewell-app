@@ -292,6 +292,13 @@ const SCHEMA = [
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (booking_id, nurse_id, date)
   )`,
+  // Hashboard bookings the care team must cancel in Hashboard by hand (Hashboard has no way for the app to cancel one):
+  // the dashboard's "Hashboard to-do" list (server/api.mjs, hbCancel).
+  `CREATE TABLE IF NOT EXISTS hashboard_cancels (
+    uid VARCHAR(80) PRIMARY KEY COMMENT 'hb:<Hashboard booking ID>', pro_id VARCHAR(20) NULL, customer_id VARCHAR(20) NULL,
+    date DATE NULL, start CHAR(5) NULL, reason VARCHAR(200) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, done_at DATETIME NULL, INDEX (done_at)
+  )`,
   // The admin password set with "Forgot password?" (server/api.mjs, loadSavedPassword). One row.
   `CREATE TABLE IF NOT EXISTS admin_password (
     id TINYINT PRIMARY KEY COMMENT 'always 1',

@@ -1,5 +1,5 @@
 // REST API: /api/app/* for the phone app (sync), /api/admin/* for the dashboard (login required).
-import { randomBytes, timingSafeEqual, createHash, createHmac, scrypt } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual, createHash, createHmac, scrypt } from 'node:crypto';
 import { writeFile, mkdir, unlink } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -17,7 +17,7 @@ import {
 import { loadPros, loadServices, loadOffers, loadLeaves, allShifts, shiftRow, loadCustomer, saveCustomer, onNewNotifications, saveProfile, changeCustomer, sharedFor, googleBusy, currentVersion, appVersion, adminVersion, tx } from './repo.mjs';
 import { coverNeeds, coverCandidates, autoPlan, assignCover, moveToExtraDays, coveringFor, nurseCoverMessages, nurseAwayMessage, noCoverMessages } from '../src/lib/cover.js';
 import { DEMO_CLOCK, DEMO_MEET_URL, PIN_OPENS_BEFORE_MIN, COMPANY, SHIFT_OPTIONS } from '../src/config.js';
-import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange } from '../src/lib/dates.js';
+import { addDays, diffDays, dow, toMin, fromMin, absMin, datesBetween, realNowIST, fmtDateRuns, fmtTimeRange, fmtDate, fmtTime } from '../src/lib/dates.js';
 import services from '../src/data/services.js';
 import packageData from '../src/data/packages.js';
 import rules from '../src/data/eligibility.js';
@@ -34,6 +34,7 @@ import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src
 import { trackOpen, distanceKm, snapToRoute, tripStatus, TRACK_BEFORE_MIN } from '../src/lib/tracking.js';
 import { servedArea } from '../src/lib/areas.js';
 import { videoEmbed } from '../src/lib/video.js';
+import { calLink, isHashboardUid } from '../src/lib/callink.js';
 import { asksFeedback } from '../src/lib/feedback.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
@@ -511,9 +512,12 @@ route('POST', '/api/admin/travel/request', async ({ body }) => {
 // and their files are deleted 48 hours after they were sent (sweepChats, every hour).
 // Each side reads the latest 200 messages every few seconds (so edits and deletes show); reading marks the other side's
 // messages read. The phone button calls the nurse's own number (decided 2026-12-12), given only to her families.
+// An expert chats with families who have a session with them (not cancelled); they answer on the experts dashboard's
+// Messages tab, which writes to this same table (sender 'expert', nurse_id = the expert's id).
 const chatPair = async (customerId, nurseId) => (await db().query(
-  "SELECT 1 FROM nurse_shifts s JOIN bookings b ON b.id = s.booking_id WHERE s.customer_id = ? AND s.nurse_id = ? AND b.status <> 'cancelled' LIMIT 1",
-  [customerId, nurseId]))[0].length > 0;
+  `SELECT 1 FROM nurse_shifts s JOIN bookings b ON b.id = s.booking_id WHERE s.customer_id = ? AND s.nurse_id = ? AND b.status <> 'cancelled'
+   UNION ALL SELECT 1 FROM sessions WHERE customer_id = ? AND pro_id = ? AND status <> 'cancelled' LIMIT 1`,
+  [customerId, nurseId, customerId, nurseId]))[0].length > 0;
 const chatBody = (body) => {
   const text = String(body?.text ?? '').replace(/\r\n/g, '\n').trim();
   if (!text) throw fail(400, 'Type a message.');
@@ -572,8 +576,10 @@ route('GET', '/api/app/chat/contact', async ({ req, query }) => {
   await ownOnly(req, id);
   rateLimit(id, 'chat-read', 120, 60e3);
   if (!await chatPair(id, nurseId)) throw fail(404, 'This nurse has no visits with you.');
-  const [[pro]] = await db().query('SELECT name, phone FROM professionals WHERE id = ?', [nurseId]);
-  return { name: pro?.name ?? 'Your nurse', phone: pro?.phone ?? '', unread: await chatUnread(id, nurseId, 'family') };
+  const [[pro]] = await db().query('SELECT name, phone, kind FROM professionals WHERE id = ?', [nurseId]);
+  // An expert's own number is not given out: the family messages them here.
+  const expert = pro?.kind === 'expert';
+  return { name: pro?.name ?? (expert ? 'Your expert' : 'Your nurse'), phone: expert ? '' : pro?.phone ?? '', kind: expert ? 'expert' : 'nurse', unread: await chatUnread(id, nurseId, 'family') };
 }, { admin: false });
 route('GET', '/api/app/chat', async ({ req, query }) => {
   const id = query.get('customer'); const nurseId = query.get('nurse');
@@ -937,6 +943,17 @@ const ACTIONS = {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || !/^\d{2}:\d{2}$/.test(time ?? '')) return { error: 'Choose a date and time.' };
     const trial = rescheduleSession(d, sessionId, date, time, ctx.now, { uid: s.calUid, end: s.end, location: s.meetUrl });
     if (trial.error) return trial;
+    // On Hashboard, which cannot move a booking: the new time is booked there now (so nobody else takes it), and
+    // cancelling the old one goes on the care team's Hashboard to-do once the move is saved.
+    if (isHashboardUid(s.calUid)) {
+      const pro = await calEventOf(s.proId, ctx.conn);
+      if (pro?.kind !== 'hb') return { error: 'This session cannot be moved in the app. Please call us.' };
+      const moved = ctx.once.moved ??= await hbBook(pro, d.customer.id, date, time, ctx.conn);
+      ctx.undo.push(() => hbCancel(moved.uid, 'Reschedule not completed in the Cradlewell app'));
+      ctx.after.push(() => hbCancel(s.calUid, `Family moved it to ${fmtDate(moved.date, 'short')}, ${fmtTime(moved.start)} in the Cradlewell app (the new time is already booked on Hashboard)`,
+        { proId: s.proId, customerId: d.customer.id, date: s.date, start: s.start }));
+      return rescheduleSession(d, sessionId, moved.date, moved.start, ctx.now, moved);
+    }
     const moved = ctx.once.moved ??= await calMove(s.calUid, date, time);
     ctx.undo.push(() => calMove(moved.uid, s.date, s.start).catch((e) => console.log('Cal.com move back failed:', e.message)));
     return rescheduleSession(d, sessionId, moved.date, moved.start, ctx.now, moved);
@@ -1120,10 +1137,10 @@ if (process.env.CRADLEWELL_MAIL_TEST === '1') {
 // ===== Customer accounts (sign up and sign in by SMS code) ==================================
 // A customer's data can only be read or changed with their own sign-in token (or by the care team
 // signed in to the dashboard). Without a server the demo families still work in the app on their own.
-// The family's app reached this server (it checks in every 4 seconds while open), so they are online: the nurse's
-// messages waiting for them count as delivered (two ticks in the nurse app).
+// The family's app reached this server (it checks in every 4 seconds while open), so they are online: the nurse's and
+// experts' messages waiting for them count as delivered (two ticks in the nurse app and on the experts dashboard).
 function familySeenNow(id) {
-  db().query("UPDATE chat_messages SET delivered_ms = ? WHERE customer_id = ? AND sender = 'nurse' AND delivered_ms IS NULL", [Date.now(), id])
+  db().query("UPDATE chat_messages SET delivered_ms = ? WHERE customer_id = ? AND sender <> 'family' AND delivered_ms IS NULL", [Date.now(), id])
     .catch((e) => console.log('Chat delivered mark failed:', e.message));
 }
 // The family whose sign-in token this request carries, checked (signature, account, not signed out), or null.
@@ -1328,17 +1345,17 @@ route('GET', '/api/app/geocode', async ({ req, query }) => {
 const CAL_API = 'https://api.cal.com/v2';
 const IST = 'Asia/Kolkata';
 
-// The expert's Cal.com event, or null when they use the app's own calendar.
+// The expert's Cal.com or Hashboard event (kind 'cal' or 'hb'), or null when they use the app's own calendar.
 // conn: the caller's transaction, when there is one: a second pool connection taken while it holds its locks could wait
 // for ever when every connection is busy the same way.
 async function calEventOf(proId, conn = db()) {
   const [[r]] = await conn.query('SELECT id, name, cal_url FROM professionals WHERE id = ?', [String(proId ?? '')]);
-  const m = r?.cal_url && /^https:\/\/(?:app\.)?cal\.com\/([^/?#]+)\/([^/?#]+)/i.exec(r.cal_url);
-  return m ? { id: r.id, name: r.name, username: m[1], slug: m[2] } : null;
+  const link = calLink(r?.cal_url);
+  return link ? { id: r.id, name: r.name, kind: link.kind, username: link.username, slug: link.slug } : null;
 }
 async function calExpert(proId) {
   const pro = await calEventOf(proId);
-  if (!pro) throw fail(400, 'This expert has no Cal.com booking link.');
+  if (!pro) throw fail(400, 'This expert has no Cal.com or Hashboard booking link.');
   return pro;
 }
 
@@ -1384,6 +1401,7 @@ async function calAttendee(customerId, conn = db()) {
 
 // seatUid: a seat in a group class: only that family's seat is cancelled, never the class for everyone.
 function calCancel(uid, reason, seatUid) {
+  if (isHashboardUid(uid)) { hbCancel(uid, reason); return; }
   calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', body: seatUid ? { seatUid, cancellationReason: reason } : { cancellationReason: reason } })
     .catch((e) => console.log('Cal.com cancel failed:', e.message));
 }
@@ -1396,6 +1414,7 @@ const calBookingOut = (b) => {
 
 // The expert's free Cal.com times from `from` for `days` days, in India time: { 'YYYY-MM-DD': ['08:00', ...] }.
 async function calOpenTimes(pro, from, days) {
+  if (pro.kind === 'hb') return hbOpenTimes(pro, from, days);
   const qs = new URLSearchParams({ eventTypeSlug: pro.slug, username: pro.username, start: from, end: addDays(from, days), timeZone: IST });
   const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04' });
   const slots = {};
@@ -1406,6 +1425,7 @@ async function calOpenTimes(pro, from, days) {
 // The class teacher's free times for a family's class booking: at most 20 lookups a minute per family (each one asks
 // Cal.com for 200 days), the same kind of limit as GET /api/app/cal/slots.
 function calOpenTimesFor(customerId, pro, from) {
+  noHashboardClasses(pro);
   rateLimit(customerId, 'cal-open', 20, 60e3, 'Too many tries. Please wait a minute and try again.');
   return calOpenTimes(pro, from, 200);
 }
@@ -1414,6 +1434,7 @@ function calOpenTimesFor(customerId, pro, from) {
 // retry (ctx.once); if the booking is not saved, every seat is cancelled again (ctx.undo). The teacher's Cal.com event
 // must have seats on: without them the first family would take the whole class time.
 async function calSeats(pro, customerId, sessions, ctx) {
+  noHashboardClasses(pro);
   const done = ctx.once.seats ??= [];
   try {
     for (const s of sessions.slice(done.length)) {
@@ -1432,6 +1453,7 @@ async function calSeats(pro, customerId, sessions, ctx) {
 // Books the expert's Cal.com time for a family. Called only from the pay action, after every rule passed,
 // so nothing unpaid is ever on the expert's calendar. Cal.com emails the customer and the expert.
 async function calBook(pro, customerId, date, time, title, conn) {
+  if (pro.kind === 'hb') return hbBook(pro, customerId, date, time, conn);
   const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', body: {
     eventTypeSlug: pro.slug, username: pro.username, start: istToUtc(date, time),
     attendee: await calAttendee(customerId, conn),
@@ -1445,6 +1467,111 @@ async function calMove(uid, date, time) {
   return calBookingOut(await calFetch(`/bookings/${encodeURIComponent(uid)}/reschedule`, { method: 'POST', version: '2026-02-25',
     body: { start: istToUtc(date, time), reschedulingReason: 'Rescheduled in the Cradlewell app' } }));
 }
+
+// ===== Hashboard (cal.hashboard.in) ============================================================
+// Experts whose booking link is on Hashboard. Hashboard's booking page reads free times and books through public
+// addresses (no key). It has none to cancel or move a booking, so those wait in the dashboard's "Hashboard to-do" list
+// (hashboard_cancels) for the care team to do in Hashboard.
+const HB_API = 'https://calapi.hashboard.in/api/v1';
+// Test servers only (CRADLEWELL_MAIL_TEST=1): CRADLEWELL_HASHBOARD_TEST_URL points at a local stand-in.
+const hbApi = () => (process.env.CRADLEWELL_MAIL_TEST === '1' && process.env.CRADLEWELL_HASHBOARD_TEST_URL) || HB_API;
+async function hbFetch(path, { method = 'GET', body } = {}) {
+  let r;
+  try {
+    r = await fetch(`${hbApi()}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+  } catch { throw fail(502, 'Could not reach Hashboard. Check the internet connection and try again.'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw fail(r.status >= 500 ? 502 : 400, `Hashboard: ${String(data.error ?? data.message ?? `error ${r.status}`).trim()}`);
+  return data;
+}
+
+// The expert's Hashboard event (its ID, how far ahead it can be booked, price and questions), kept 5 minutes.
+const hbPages = new Map();
+async function hbPage(pro) {
+  const key = `${pro.username}/${pro.slug}`;
+  const hit = hbPages.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60e3) return hit.page;
+  const page = await hbFetch(`/public/${encodeURIComponent(pro.username)}/${encodeURIComponent(pro.slug)}`);
+  if (!page?.id) throw fail(502, `Hashboard did not find ${pro.name}'s booking page. Check the link in the dashboard.`);
+  hbPages.set(key, { at: Date.now(), page });
+  return page;
+}
+
+// Free times from `from` for `days` days, in India time: { 'YYYY-MM-DD': ['11:00', ...] }. Hashboard answers one day at
+// a time, so up to 6 days are asked at once, each day kept a minute, and never past the last day the event takes.
+const hbDays = new Map();
+async function hbOpenTimes(pro, from, days) {
+  const page = await hbPage(pro);
+  const last = addDays(now().date, Number(page.maxDays) || 60);
+  const dates = [];
+  for (let d = from; d <= addDays(from, Math.max(1, days)) && d <= last; d = addDays(d, 1)) dates.push(d);
+  if (hbDays.size > 2000) hbDays.clear();
+  const slots = {};
+  const one = async (date) => {
+    const key = `${page.id}/${date}`;
+    const hit = hbDays.get(key);
+    const list = hit && Date.now() - hit.at < 60e3 ? hit.list
+      : (await hbFetch(`/calendar/availability?bookingPageId=${encodeURIComponent(page.id)}&date=${date}&timezone=${encodeURIComponent(IST)}`)).slots ?? [];
+    hbDays.set(key, { at: Date.now(), list });
+    for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
+  };
+  const queue = [...dates];
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, async () => { while (queue.length) await one(queue.shift()); }));
+  for (const d of Object.keys(slots)) slots[d].sort();
+  return slots;
+}
+
+// Books the expert's Hashboard time for a family, as Hashboard's own booking page does. Hashboard emails the family
+// and the expert (with the meeting link). Only free events without questions: a paid one is paid on Hashboard.
+const hbMade = new Map(); // bookings made in the last 10 minutes: who and when, for the to-do if one is not saved
+async function hbBook(pro, customerId, date, time, conn) {
+  const page = await hbPage(pro);
+  if (page.pricingType && page.pricingType !== 'free') throw fail(409, `${pro.name}'s Hashboard event takes payment on Hashboard. Make it free in Hashboard, then try again.`);
+  if ((page.questions ?? []).some((q) => q.required)) throw fail(409, `${pro.name}'s Hashboard event asks required questions. Remove them in Hashboard, then try again.`);
+  const who = await calAttendee(customerId, conn);
+  if (!who.email) throw fail(400, 'Add your email in Profile before booking this expert.');
+  const data = await hbFetch('/bookings/public', { method: 'POST', body: {
+    bookingPageId: page.id, bookerName: who.name, bookerEmail: who.email, startTime: istToUtc(date, time), timezone: IST, answers: [], tracking: {},
+    ...(who.phoneNumber && { bookerPhone: who.phoneNumber }), idempotencyKey: randomUUID() } });
+  const b = data.booking;
+  if (data.requiresPayment || !b?.id) throw fail(409, `${pro.name}'s Hashboard event did not confirm the booking. Please call us.`);
+  const s = istParts(b.startTime ?? istToUtc(date, time));
+  const e = b.endTime ? istParts(b.endTime) : null;
+  const link = [b.metadata?.meetingUrl, b.locationValue].find((x) => /^https:\/\//.test(x ?? '')) ?? null;
+  const out = { uid: `hb:${b.id}`, date: s.date, start: s.time, end: e?.time ?? fromMin(toMin(s.time) + (Number(page.duration) || 30)), status: b.status ?? 'accepted', location: link };
+  for (const [k, v] of hbMade) if (Date.now() - v.at > 10 * 60e3) hbMade.delete(k);
+  hbMade.set(out.uid, { at: Date.now(), proId: pro.id, customerId, date: out.date, start: out.start });
+  return out;
+}
+
+// A Hashboard booking to cancel: added to the care team's "Hashboard to-do" list (Hashboard has no way for the app to
+// cancel it). who: the expert, family, date and time, when the caller knows them (else from the session or hbMade).
+async function hbCancel(uid, reason, who = null) {
+  try {
+    const [[s]] = who ? [[null]] : await db().query("SELECT pro_id AS proId, customer_id AS customerId, DATE_FORMAT(date, '%Y-%m-%d') AS date, start FROM sessions WHERE JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) = ? LIMIT 1", [uid]);
+    const w = who ?? s ?? hbMade.get(uid) ?? {};
+    await db().query(`INSERT INTO hashboard_cancels (uid, pro_id, customer_id, date, start, reason) VALUES (?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE reason = VALUES(reason), done_at = NULL`, [uid, w.proId ?? null, w.customerId ?? null, w.date ?? null, w.start ?? null, String(reason).slice(0, 200)]);
+  } catch (e) { console.log('Hashboard to-do not saved:', uid, e.message); }
+}
+
+// Group classes need seats (many families in one class); Hashboard has none.
+function noHashboardClasses(pro) {
+  if (pro?.kind === 'hb') throw fail(409, `${pro.name}'s calendar is on Hashboard, which cannot take a group class. Please call us.`);
+}
+
+route('GET', '/api/admin/hashboard-todo', async () => {
+  const [rows] = await db().query(`SELECT h.uid, h.pro_id AS proId, p.name AS expert, h.customer_id AS customerId,
+      JSON_UNQUOTE(JSON_EXTRACT(c.state, '$.customer.name')) AS family, DATE_FORMAT(h.date, '%Y-%m-%d') AS date, h.start, h.reason, h.created_at AS createdAt
+    FROM hashboard_cancels h LEFT JOIN professionals p ON p.id = h.pro_id LEFT JOIN customers c ON c.id = h.customer_id
+    WHERE h.done_at IS NULL ORDER BY h.date IS NULL, h.date, h.start`);
+  return { list: rows.map((r) => ({ ...r, bookingId: r.uid.slice(3) })) };
+});
+route('POST', '/api/admin/hashboard-todo/done', async ({ body }) => {
+  const [r] = await db().query('UPDATE hashboard_cancels SET done_at = NOW() WHERE uid = ? AND done_at IS NULL', [String(body.uid ?? '')]);
+  if (!r.affectedRows) throw fail(404, 'Already done.');
+  return { ok: true };
+});
 
 // Signed-in families only, and at most 60 a minute from one place, so nobody can get the server blocked by Cal.com.
 route('GET', '/api/app/cal/slots', async ({ req, query }) => {
@@ -1675,6 +1802,7 @@ async function giveMakeup(r) {
   // A teacher on Cal.com: only a class day Cal.com still offers, and a seat in it, as when the classes were booked.
   const pro = await calEventOf(r.pro_id);
   let open = null, seat = null;
+  noHashboardClasses(pro);
   if (pro) {
     open = await calOpenTimes(pro, now().date, 60);
     const trial = makeupClass(await loadCustomer(r.customer_id), r.id, now(), open);
@@ -2185,7 +2313,7 @@ function cleanPro(b, existing) {
   if (!/^(\+?91)?[6-9]\d{9}$/.test(p.phone.replace(/[\s-]/g, ''))) throw fail(400, 'Enter a valid 10-digit mobile number.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) throw fail(400, 'Enter a valid email address.');
   if (p.photo && !/^assets\/[\w./-]+\.(jpe?g|png|webp)$/i.test(p.photo)) throw fail(400, 'Upload the photo again.');
-  if (p.calUrl && !/^https:\/\/(app\.)?cal\.com\/\S+$/i.test(p.calUrl)) throw fail(400, 'Cal.com link must look like https://cal.com/name/30min');
+  if (p.calUrl && !/^https:\/\/(app\.)?cal\.com\/\S+$/i.test(p.calUrl) && calLink(p.calUrl)?.kind !== 'hb') throw fail(400, 'The booking link must look like https://cal.com/name/30min or https://cal.hashboard.in/name/30min');
   if (p.videoUrl && (p.videoUrl.length > 255 || !videoEmbed(p.videoUrl))) throw fail(400, 'Paste a YouTube, Vimeo or Google Drive video link, or a link to an .mp4 file.');
   // The ID the care team types (nurse ID or expert ID); the system ID (CW-N-…, CW-E-…) never changes.
   p.staffId = String(b.staffId ?? '').trim();
@@ -2203,6 +2331,7 @@ function cleanPro(b, existing) {
     if (!p.schedule.workDays.length) throw fail(400, 'Choose at least one working day.');
     if (!p.schedule.slots.length || !p.schedule.slots.every((s) => TIME.test(s))) throw fail(400, 'Add slot start times like 10:00, 14:30.');
     p.prices = cleanPrices(b.prices, p.services);
+    if (calLink(p.calUrl)?.kind === 'hb' && p.services.some(groupClass)) throw fail(400, 'Group classes need a Cal.com link: Hashboard cannot seat many families in one class.');
   }
   return p;
 }
@@ -3071,7 +3200,7 @@ route('POST', '/api/admin/experts/:id/book', async ({ params, body }) => {
   const pros = await loadPros();
   const pro = pros.find((p) => p.id === params.id && p.role !== 'nurse');
   if (!pro) throw fail(404, 'Expert not found.');
-  if (pro.calUrl) throw fail(400, `${pro.name}'s calendar is on Cal.com. Book this session in the app.`);
+  if (pro.calUrl) throw fail(400, `${pro.name}'s calendar is on ${calLink(pro.calUrl)?.name ?? 'Cal.com'}. Book this session in the app.`);
   const customerId = String(body.customerId ?? '');
   const method = DESK_METHODS[body.method] ?? null; // not needed for a free session
   const one = consultOptions(String(body.serviceId ?? ''), pro).find((o) => o.sessions === 1);

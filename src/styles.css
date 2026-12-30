@@ -396,6 +396,8 @@ h2.section-title { margin: 0; }
 .expert-pick button.active { border-color: var(--primary); background: var(--lavender); }
 .appt-section .view-all { align-self: center; margin-top: 4px; }
 .appt-card .moved-note { margin-top: 4px; }
+.appt-card.has-chat .visit-when { padding-right: 76px; } /* room for the message button near the top corner */
+.visit-chat.appt-chat { right: 44px; }
 .nurse-who { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; border: 0; background: none; padding: 0; text-align: left; color: var(--text); font: inherit; }
 /* Care details: nursing schedule and plan actions */
 .plan-head { gap: 14px; }
@@ -699,6 +701,7 @@ button.visit { cursor: pointer; }
 .visit-wrap { position: relative; display: grid; }
 .visit-chat { position: absolute; top: 14px; right: 16px; width: 32px; height: 32px; border-radius: 50%; border: 1px solid #E3E5ED; background: #fff; color: var(--primary); display: grid; place-items: center; cursor: pointer; box-shadow: 0 2px 6px -2px rgba(31, 41, 75, 0.12); }
 .visit-chat .vd-badge { top: -2px; right: -8px; }
+.vd-badge.static { position: static; display: inline-grid; margin-left: 6px; } /* in the Message button of Appointment details */
 
 /* Home (new customers): Meet our experts, How Cradlewell works */
 .meet-experts { display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 6px; margin: 0 -2px; scrollbar-width: none; }
