@@ -288,3 +288,8 @@ export const swapFrom = (pkg) => pkg?.swapFrom ?? 'postnatal-yoga';
 export const swapWhat = (pkg) => (swapFrom(pkg) === 'postnatal-yoga' ? 'yoga classes' : `${(getService(swapFrom(pkg))?.short ?? swapFrom(pkg)).toLowerCase()} sessions`);
 
 export const expertsForService = (serviceId) => professionals.filter((p) => p.active !== false && p.services.includes(serviceId));
+// Every active expert (the team from the admin dashboard; a live app never has the built-in sample ones), in the
+// dashboard's order, and what each one offers as set there: "Lactation, Nutrition".
+export const activeExperts = () => professionals.filter((p) => p.role === 'consultant' && p.active !== false && !p.removed);
+export const expertLabel = (p) => (p.services ?? []).filter((id) => id !== 'free-consult')
+  .map((id) => getService(id)?.name.replace(/ (Consultation|Guidance)$/, '')).filter(Boolean).join(', ');

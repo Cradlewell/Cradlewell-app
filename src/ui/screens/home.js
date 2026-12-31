@@ -2,7 +2,7 @@ import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, joinLink } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
-import { getPerson, getService } from '../../lib/catalog.js';
+import { getPerson, getService, activeExperts, expertLabel } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, shortNotification, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
@@ -22,18 +22,11 @@ function Photo({ src, alt, icon, cls = '' }) {
   return html`<img class=${`photo ${cls}`} src=${src} alt=${alt} onError=${() => setFailed(true)} />`;
 }
 
-// Experts on Home, in this order, with short labels. Swipe or use the arrows to see the rest.
-const FEATURED = [
-  ['CW-E-002', 'Lactation'], ['CW-E-004', 'Yoga expert'], ['CW-E-003', 'Mental wellness'],
-  ['CW-E-007', 'Garbha Samskar'], ['CW-E-006', 'Nutrition'],
-];
-
-// Experts this customer has booked (not cancelled), newest booking first; labels as on the experts list.
+// Experts this customer has booked (not cancelled), newest booking first.
 // The care coordinator is left out (she is reached from Profile > Help and the My Bookings headset button).
 const bookedExperts = (db) => {
   const ids = [...new Set(db.bookings.filter((b) => b.type === 'consult' && b.status !== 'cancelled').reverse().map((b) => b.proId))];
-  return ids.map(getPerson).filter((p) => p && p.role === 'consultant' && !p.removed)
-    .map((p) => [p, FEATURED.find(([id]) => id === p.id)?.[1] ?? p.designation]);
+  return ids.map(getPerson).filter((p) => p && p.role === 'consultant' && !p.removed);
 };
 
 // Home nursing visits for Home: today's and tomorrow's, plus a night shift from yesterday that is still going on.
@@ -154,9 +147,9 @@ function NurseVisits({ db, now }) {
 }
 
 // New customers (nothing booked yet): our experts, and how Cradlewell works.
-// Tapping an expert opens Book an Expert (profiles open from there).
+// Every expert added in the admin dashboard, labelled with the services set there. Tapping one opens Book an Expert.
 function MeetExperts() {
-  const people = FEATURED.map(([id, label]) => [getPerson(id), label]).filter(([p]) => p && !p.removed && p.active !== false);
+  const people = activeExperts().map((p) => [p, expertLabel(p)]);
   if (!people.length) return null;
   return html`<section class="stack-sm">
     <div class="section-head">
@@ -390,7 +383,7 @@ export function Home() {
 // Home's "View all": only the experts this customer has booked.
 export function AllExperts() {
   const { db } = useStore();
-  const experts = bookedExperts(db).map(([p]) => p);
+  const experts = bookedExperts(db);
   return html`<div>
     <${TopBar} title="Your care experts" />
     <div class="page">
@@ -398,7 +391,7 @@ export function AllExperts() {
       <div class="list">
         ${experts.map((p) => html`<div class="list-row">
           <${Avatar} person=${p} size=${48} />
-          <span class="grow"><span class="strong">${p.name}</span><br /><span class="small muted">${p.designation}</span></span>
+          <span class="grow"><span class="strong">${p.name}</span><br /><span class="small muted">${expertLabel(p)}</span></span>
         </div>`)}
       </div>
     </div>
