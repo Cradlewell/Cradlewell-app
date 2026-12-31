@@ -136,20 +136,38 @@ export default function App() {
   };
 
   // "Use my current location" on the address forms: asks for permission, then sends the position to the page.
+  // The phone's first answer is often a rough network position (100 m or more): it listens to the GPS for up to 15
+  // seconds and keeps the most exact reading, stopping as soon as one is within 20 m.
+  const bestFix = () => new Promise((done) => {
+    let best = null, sub = null, over = false;
+    const finish = () => { if (over) return; over = true; clearTimeout(timer); sub?.remove(); done(best); };
+    const timer = setTimeout(finish, 15000);
+    Location.watchPositionAsync({ accuracy: Location.Accuracy.BestForNavigation, timeInterval: 1000, distanceInterval: 0 }, (p) => {
+      if (!best || (p.coords.accuracy ?? 1e9) < (best.coords.accuracy ?? 1e9)) best = p;
+      if ((p.coords.accuracy ?? 1e9) <= 20) finish();
+    }).then((s) => { sub = s; if (over) s.remove(); }, finish);
+  });
   const locating = useRef(false);
   const locate = async () => {
     if (locating.current) return; // a second tap while the first is still running
     locating.current = true;
     let answer;
     try {
-      const { status, canAskAgain } = await Location.requestForegroundPermissionsAsync();
+      let perm = await Location.requestForegroundPermissionsAsync();
+      // Android 12+: "Approximate" only. Asking again shows the phone's own "Change to precise location?" box.
+      if (perm.status === 'granted' && Platform.OS === 'android' && perm.android?.accuracy === 'coarse') perm = await Location.requestForegroundPermissionsAsync();
+      const { status, canAskAgain } = perm;
       if (status !== 'granted') {
         answer = { error: 'Location permission is off. Allow location for this app in Settings, or type the address.' };
         if (!canAskAgain) Linking.openSettings().catch(() => {}); // the phone will not ask again: open the app's settings
       }
       else {
-        const { coords } = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        answer = { lat: coords.latitude, lng: coords.longitude };
+        // Android: location turned off asks the phone's own "Turn on location?" box first.
+        if (Platform.OS === 'android') await Location.enableNetworkProviderAsync().catch(() => {});
+        const fix = (await bestFix()) ?? await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+        const { coords } = fix;
+        answer = { lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy ?? null, // metres: large = approximate only
+          approximate: Platform.OS === 'android' && perm.android?.accuracy === 'coarse' };
       }
     } catch {
       answer = { error: 'Could not get your location. Turn on location (GPS) and try again.' };

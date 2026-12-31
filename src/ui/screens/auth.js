@@ -3,6 +3,8 @@
 import { html, useState, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Logo } from './home.js';
+import { LegalDoc } from './profile.js';
+import { TERMS, PRIVACY, REFUNDS } from '../../data/legal.js';
 import { otpStart, otpVerify, otpSignup } from '../../lib/sync.js';
 
 // Same checks as the server, so most mistakes show before anything is sent.
@@ -20,7 +22,24 @@ function Field({ label, icon, prefix, hint, error, children }) {
     ${error ? html`<${FieldErr} msg=${error} />` : hint}</label>`;
 }
 
-const Terms = () => html`<p class="auth-small">By continuing you agree to our <b>Terms</b> and <b>Privacy Policy</b>.</p>`;
+// The Terms, Privacy Policy and Refund Policy, readable before signing in: a tap on a name opens it full screen.
+const DOCS = { terms: ['Terms and Conditions', TERMS], privacy: ['Privacy Policy', PRIVACY], refunds: ['Cancellation & Refund Policy', REFUNDS] };
+function useLegal() {
+  const [open, setOpen] = useState(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const esc = (e) => { if (e.key === 'Escape') setOpen(null); };
+    addEventListener('keydown', esc);
+    return () => removeEventListener('keydown', esc);
+  }, [open]);
+  const link = (id, text) => html`<button type="button" class="auth-link" onClick=${(e) => { e.preventDefault(); setOpen(id); }}>${text}</button>`;
+  const sheet = open && html`<div class="legal-sheet" role="dialog" aria-modal="true" aria-label=${DOCS[open][0]}>
+    <div class="legal-sheet-top"><button type="button" class="auth-back" aria-label="Back" onClick=${() => setOpen(null)}><${Icon} name="chevron-left" size=${20} /></button><h2>${DOCS[open][0]}</h2></div>
+    <${LegalDoc} ...${DOCS[open][1]} />
+  </div>`;
+  return { link, sheet };
+}
+const Terms = ({ link }) => html`<p class="auth-small">By continuing you agree to our ${link('terms', 'Terms')} and ${link('privacy', 'Privacy Policy')}.</p>`;
 const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
 
 // Which field a server message is about (so it shows under that field).
@@ -59,6 +78,7 @@ function SignIn() {
   const [sentTo, setSentTo] = useState(null); // the number the code went to
   const [signupToken, setSignupToken] = useState(null); // set when the number has no account yet
   const done = (out) => { signedIn(out); navigate('/home'); };
+  const legal = useLegal();
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
     if (!mobileOk(mobile)) return ['mobile', mobile.trim() ? 'Enter a valid 10-digit mobile number.' : 'Mobile number is required.'];
     setSentTo((await otpStart(apiBase, { mobile: digits(mobile) })).mobile);
@@ -75,7 +95,8 @@ function SignIn() {
     <${Err} msg=${general} />
     <${Field} label="Mobile number" prefix="+91" error=${errFor('mobile')}><input value=${mobile} onInput=${(e) => { setMobile(e.target.value); clear('mobile'); }} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required aria-invalid=${!!errFor('mobile')} /><//>
     <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending the code…' : 'Send OTP'}</button>
-    <${Terms} />
+    <${Terms} link=${legal.link} />
+    ${legal.sheet}
   </form>`;
 }
 
@@ -83,6 +104,7 @@ function SignIn() {
 function NewAccount({ mobile, signupToken, onDone, onBack }) {
   const { apiBase } = useStore();
   const [f, setF] = useState({ name: '', email: '', agree: false });
+  const legal = useLegal();
   const { busy, general, errFor, clear, run } = useSubmit(async () => {
     if (f.name.trim().length < 2) return ['name', f.name.trim() ? 'Enter your full name.' : 'Full name is required.'];
     if (!emailOk(f.email)) return ['email', f.email.trim() ? 'Enter a valid email address.' : 'Email is required.'];
@@ -97,8 +119,9 @@ function NewAccount({ mobile, signupToken, onDone, onBack }) {
     <${Field} label="Full name" icon="user" error=${errFor('name')}><input value=${f.name} onInput=${(e) => put('name', e.target.value)} autocomplete="name" required aria-invalid=${inv('name')} /><//>
     <${Field} label="Email" icon="mail" error=${errFor('email')} hint=${html`<span class="auth-hint">Booking confirmations and meeting links are sent here.</span>`}><input value=${f.email} onInput=${(e) => put('email', e.target.value)} type="email" autocomplete="email" required aria-invalid=${inv('email')} /><//>
     <div class="auth-f"><label class="auth-check"><input type="checkbox" checked=${f.agree} onChange=${(e) => put('agree', e.target.checked)} required aria-invalid=${inv('agree')} />
-      <span>I agree to the <b>Terms</b>, <b>Privacy Policy</b> and <b>Refund Policy</b>.<b class="req" aria-hidden="true"> *</b></span></label>
+      <span>I agree to the ${legal.link('terms', 'Terms')}, ${legal.link('privacy', 'Privacy Policy')} and ${legal.link('refunds', 'Refund Policy')}.<b class="req" aria-hidden="true"> *</b></span></label>
       <${FieldErr} msg=${errFor('agree')} /></div>
+    ${legal.sheet}
     <${Err} msg=${general} />
     <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Please wait…' : 'Continue'}</button>
   </form>`;

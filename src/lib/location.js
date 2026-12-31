@@ -10,7 +10,7 @@ function fromPhoneApp() {
     const timer = setTimeout(() => reject(new Error('Your location took too long. Please try again.')), 30000);
     window.cradlewellLocated = (r) => {
       clearTimeout(timer);
-      if (r?.lat != null) resolve({ lat: r.lat, lng: r.lng });
+      if (r?.lat != null) resolve({ lat: r.lat, lng: r.lng, accuracy: r.accuracy ?? null, approximate: !!r.approximate });
       else reject(new Error(r?.error || 'Could not get your location.'));
     };
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'locate' }));
@@ -22,17 +22,20 @@ function fromBrowser() {
     // Browsers share the location only with https pages (or localhost), not with http://<PC IP>:5173.
     if (window.isSecureContext === false) return reject(new Error('Location works in the Cradlewell phone app or on the https website. Please type the address here.'));
     if (!navigator.geolocation) return reject(new Error('This device cannot share its location. Please type the address.'));
-    navigator.geolocation.getCurrentPosition(
-      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
-      (e) => reject(new Error(e.code === 1
-        ? 'Location permission is off. Allow location for Cradlewell, or type the address.'
-        : 'Could not get your location. Turn on location (GPS) and try again, or type the address.')),
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }, // a fresh GPS fix: the exact spot, not one from earlier
+    // Listens to the GPS for up to 15 seconds and keeps the most exact reading; stops as soon as one is within 20 m.
+    let best = null;
+    const stop = (fn) => { navigator.geolocation.clearWatch(id); clearTimeout(timer); fn(); };
+    const give = () => resolve({ lat: best.coords.latitude, lng: best.coords.longitude, accuracy: best.coords.accuracy ?? null });
+    const timer = setTimeout(() => stop(() => (best ? give() : reject(new Error('Could not get your location. Turn on location (GPS) and try again, or type the address.')))), 15000);
+    const id = navigator.geolocation.watchPosition(
+      (p) => { if (!best || p.coords.accuracy < best.coords.accuracy) best = p; if (p.coords.accuracy <= 20) stop(give); },
+      (e) => { if (e.code === 1) stop(() => reject(new Error('Location permission is off. Allow location for Cradlewell, or type the address.'))); },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }, // fresh GPS readings: the exact spot, not one from earlier
     );
   });
 }
 
-// The phone's position { lat, lng }. Throws an Error with a message to show.
+// The phone's position { lat, lng, accuracy } (accuracy: metres, or null). Throws an Error with a message to show.
 export const currentPosition = () => (window.ReactNativeWebView ? fromPhoneApp() : fromBrowser());
 
 // The address at a spot: { building, street, area, city, pincode, text } (see place.js); empty fields if not found.

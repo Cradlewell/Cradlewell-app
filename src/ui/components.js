@@ -188,12 +188,13 @@ export function LocateButton({ setForm }) {
   };
   const done = (a) => {
     setSpot(null);
-    setForm((f) => ({ ...f, lat: a.lat, lng: a.lng, line1: a.building || f.line1, line2: a.street || f.line2, area: a.area || f.area, pincode: a.pincode || f.pincode, ...(a.city && { city: a.city }) }));
+    // The flat / house number the family typed is kept: only an empty one gets the building Google knows there.
+    setForm((f) => ({ ...f, lat: a.lat, lng: a.lng, line1: f.line1?.trim() ? f.line1 : a.building || '', line2: a.street || f.line2, area: a.area || f.area, pincode: a.pincode || f.pincode, ...(a.city && { city: a.city }) }));
     setState({ ok: true, text: a.area ? 'Address filled from the map. Add your flat or house number and check the details.' : 'Location saved, but we could not read the address there. Please type it.' });
   };
   return html`<div class="stack-sm">
     <button type="button" class="btn secondary block" disabled=${state === 'busy'} onClick=${locate}>
-      ${state === 'busy' ? html`<span class="spin dark" aria-hidden="true"></span> Finding your location…` : html`<${Icon} name="locate-fixed" size=${18} /> Use my current location`}
+      ${state === 'busy' ? html`<span class="spin dark" aria-hidden="true"></span> Finding your exact location…` : html`<${Icon} name="locate-fixed" size=${18} /> Use my current location`}
     </button>
     ${state && state !== 'busy' && html`<div class=${`alert small ${state.ok ? 'info' : 'warn'}`} role="status"><${Icon} name=${state.ok ? 'map-pin' : 'triangle-alert'} size=${18} /><span>${state.text}</span></div>`}
     ${spot && html`<${OnTop}><${MapPicker} start=${spot} onDone=${done} onClose=${() => setSpot(null)} /><//>`}
@@ -439,17 +440,22 @@ function MapPicker({ start, onDone, onClose }) {
   const [place, setPlace] = useState(null); // null while looking up
   const [error, setError] = useState(null);
   const [refused, setRefused] = useState(false); // Google said no: opened again, which then shows "could not load"
-  const at = useRef(start);
+  const at = useRef({ lat: start.lat, lng: start.lng });
+  const [busy, setBusy] = useState(true); // looking up the address under the pin
   useEffect(() => {
-    let alive = true; let timer = null; let asked = 0;
+    let alive = true; let timer = null; let asked = 0; let last = null;
     const lookUp = () => {
       if (!map.current) return;
       const { lat, lng } = map.current.center();
-      at.current = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
-      setPlace(null);
+      const spot = { lat: +lat.toFixed(6), lng: +lng.toFixed(6) };
+      // The map also settles without being moved (the screen resizes when the keyboard closes): same spot, nothing to do.
+      if (last && Math.abs(spot.lat - last.lat) < 3e-5 && Math.abs(spot.lng - last.lng) < 3e-5) return;
+      last = spot;
+      at.current = spot;
+      setBusy(true); // the address shown stays until the new one comes, so the sheet does not flicker
       clearTimeout(timer);
       const n = ++asked;
-      timer = setTimeout(async () => { const a = await addressAt(at.current.lat, at.current.lng); if (alive && n === asked) setPlace(a); }, 500);
+      timer = setTimeout(async () => { const a = await addressAt(at.current.lat, at.current.lng); if (alive && n === asked) { setPlace(a); setBusy(false); } }, 500);
     };
     openMap(box.current, at.current, lookUp, () => alive && setRefused(true)).then((m) => {
       if (!alive) return m.remove();
@@ -460,6 +466,7 @@ function MapPicker({ start, onDone, onClose }) {
   }, [refused]);
   const recenter = () => map.current?.go(start);
   const text = place && [place.building, place.street, place.area, place.city, place.pincode].filter(Boolean).join(', ');
+  const rough = start.approximate || start.accuracy > 50; // not exact: "Approximate location" on Android, or a weak GPS signal
   return html`<div class="map-pick" role="dialog" aria-label="Choose your location on the map">
     <div class="map-pick-top">
       <button class="icon-btn" aria-label="Close" onClick=${onClose}><${Icon} name="x" /></button>
@@ -471,10 +478,13 @@ function MapPicker({ start, onDone, onClose }) {
       <button class="map-pick-me" aria-label="Back to my location" onClick=${recenter}><${Icon} name="locate-fixed" size=${20} /></button>
     </div>
     <div class="map-pick-sheet stack-sm">
+      ${rough && !error && html`<div class="alert warn small" role="status"><${Icon} name="triangle-alert" size=${18} /><span>${start.approximate
+        ? html`Your phone shares only an <b>approximate</b> location with Cradlewell. For the exact spot, turn on <b>Use precise location</b> (phone Settings > Apps > Cradlewell > Permissions > Location), or move the map so the pin is on your home.`
+        : `Your location is accurate to about ${start.accuracy >= 1000 ? `${Math.round(start.accuracy / 1000)} km` : `${Math.round(start.accuracy / 10) * 10} m`}. Move the map so the pin is exactly on your home${start.accuracy > 150 ? ', or go near a window or outdoors and try again' : ''}.`}</span></div>`}
       ${error ? html`<div class="alert warn small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`
         : html`<div class="row" style="gap:10px;align-items:flex-start"><${Icon} name="map-pin" size=${20} />
-          <span class="grow small" aria-live="polite">${place ? (text || 'No address found here. You can still use this spot and type the address.') : html`<span class="muted">Finding the address…</span>`}</span></div>`}
-      <button class="btn primary block" disabled=${!place && !error} onClick=${() => onDone({ ...at.current, ...(place ?? {}) })}>Confirm this location</button>
+          <span class="grow small" aria-live="polite">${place ? (text || 'No address found here. You can still use this spot and type the address.') : ''}${busy ? html`${place ? html`<br />` : ''}<span class="muted">Finding the address…</span>` : ''}</span></div>`}
+      <button class="btn primary block" disabled=${busy && !error} onClick=${() => onDone({ ...at.current, ...(place ?? {}) })}>Confirm this location</button>
     </div>
   </div>`;
 }

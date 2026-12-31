@@ -260,7 +260,7 @@ function Help() {
 }
 
 // Legal pages: the text is in src/data/legal.js (the server publishes the same text as web pages).
-const LegalDoc = ({ intro, sections }) => html`<article class="card legal">
+export const LegalDoc = ({ intro, sections }) => html`<article class="card legal">
   <${Logo} />
   <p class="tiny muted">Last updated: ${LEGAL_UPDATED}</p>
   ${intro && html`<p>${intro}</p>`}
