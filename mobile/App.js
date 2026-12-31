@@ -24,11 +24,14 @@ const API = __DEV__ ? DEV_API ?? RELEASE_API : RELEASE_API;
 // CRADLEWELL_DEV: only a development build may use a plain-http server address built into the page (scripts/build-mobile.mjs).
 // CRADLEWELL_RELEASE: a store build, which never opens the offline demo.
 const API_SCRIPT = `window.CRADLEWELL_DEV = ${__DEV__ ? 'true' : 'false'}; window.CRADLEWELL_RELEASE = ${__DEV__ ? 'false' : 'true'};${API ? ` window.CRADLEWELL_API = ${JSON.stringify(API)};` : ''} true;`;
-// Private origin for the embedded page, so its saved data (localStorage) persists between launches.
-// ".invalid" is a reserved domain: nothing is ever loaded from it. Only the development server is http,
-// and an https page may not call an http server ("mixed content"), so the page is http only then.
+// The address the embedded page runs at (its origin): its saved data (localStorage) persists between launches.
+// A store build runs it at the live website's address (app.json "extra.pageUrl", else the server's address):
+// Razorpay takes payments only from a website registered with it, and Google Maps keys are limited to the website.
+// Nothing is loaded from there: the page is built into the app. Development uses a private ".invalid" address
+// (a reserved domain); only the development server is http, and an https page may not call an http server.
 const SECURE = !DEV_API || !!RELEASE_API;
-const BASE_URL = SECURE ? 'https://cradlewell-app.invalid/' : 'http://cradlewell-demo.invalid/';
+const PAGE_URL = /^https:\/\/[\w.-]+\/$/.test(Constants.expoConfig?.extra?.pageUrl ?? '') ? Constants.expoConfig.extra.pageUrl : RELEASE_API && `${RELEASE_API}/`;
+const BASE_URL = !SECURE ? 'http://cradlewell-demo.invalid/' : (!__DEV__ && PAGE_URL) || 'https://cradlewell-app.invalid/';
 
 // The sign-in is also kept in the phone's own secure storage. Android writes the page's storage (localStorage) to
 // the phone a few seconds late, and an app that is swiped away loses what was not written yet, so families had to
@@ -107,7 +110,8 @@ export default function App() {
   // Email, phone and other outside links open in their own apps. (Join session uses the meeting view below.)
   const onShouldStart = (req) => {
     const url = req.url;
-    if (url.startsWith(BASE_URL) || url.startsWith('about:') || url.startsWith('data:')) return true;
+    // The page itself (and its own #/screens) only: any other page of the website opens in the phone's browser.
+    if (url === BASE_URL || url.startsWith(`${BASE_URL}#`) || url.startsWith('about:') || url.startsWith('data:')) return true;
     // Razorpay Checkout: its own pages and frames (and the bank's card check inside them) stay in the app.
     // UPI links (upi://, a payment app) are not web pages and open that app below.
     if (/^https:\/\/([\w-]+\.)*razorpay\.com\//.test(url) || (req.isTopFrame === false && url.startsWith('https://'))) return true;

@@ -16,7 +16,7 @@ export function apiBase() {
   const live = isLive();
   try { if (!live && localStorage.getItem('cradlewell:api') === 'off') return null; } catch { /* storage blocked */ }
   if (typeof window !== 'undefined' && window.CRADLEWELL_API) return String(window.CRADLEWELL_API).replace(/\/$/, '');
-  // The phone app loads the page from https://cradlewell-app.invalid/, which is not a server. A store build without a
+  // The phone app's page is built in (at the website's address in a store build, a private .invalid one in development). A store build without a
   // server address still asks for sign-in (and shows "Could not reach Cradlewell") instead of opening the demo.
   if (live) return '';
   return typeof location !== 'undefined' && /^https?:$/.test(location.protocol) && !location.hostname.endsWith('.invalid') ? '' : null;
