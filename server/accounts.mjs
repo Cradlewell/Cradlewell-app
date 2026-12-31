@@ -172,6 +172,15 @@ function smsBudget() {
   smsSent.hour.n++; smsSent.day.n++;
 }
 
+// The reviewer test account (Google Play and Razorpay check the app by signing in, and cannot receive an SMS):
+// REVIEW_MOBILE (10 digits) and REVIEW_CODE (6 digits) in .env.local. That one number gets no SMS: its code is
+// always REVIEW_CODE, with the same limits as any other (5 tries, 10 minutes, codes an hour). Use a number no
+// family uses. Without both set, there is no such account.
+const reviewCode = (mobile) => {
+  const n = process.env.REVIEW_MOBILE, c = process.env.REVIEW_CODE;
+  return n && c && /^[6-9]\d{9}$/.test(n) && /^\d{6}$/.test(c) && mobile === n ? c : null;
+};
+
 // Sends a new code to a 10-digit mobile number. ip: who asked. One visitor can ask for one number at most 3 times an
 // hour, and a number gets at most 10 codes an hour, so one stranger cannot use up a family's codes.
 export async function sendCode(mobile, ip = '') {
@@ -181,8 +190,9 @@ export async function sendCode(mobile, ip = '') {
   const count = row && now - row.sent_at < 3600e3 ? row.sent_count + 1 : 1;
   if (count > 10) throw tooMany('Too many codes sent to this number. Please try again in an hour.');
   rateLimit(`${ip}|${mobile}`, 'code-number', 3, 3600e3, 'Too many codes asked for this number from this device. Please try again in an hour.');
-  smsBudget();
-  const code = String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
+  const review = reviewCode(mobile);
+  if (!review) smsBudget();
+  const code = review ?? String(randomBytes(4).readUInt32BE() % 1e6).padStart(6, '0');
   // The send is claimed in one database step first, so two taps at the same moment send one SMS, not two.
   const fresh = [codeHash(mobile, code), count, now, now + CODE_MIN * 60e3];
   if (row) {
@@ -194,7 +204,7 @@ export async function sendCode(mobile, ip = '') {
       throw e;
     }
   }
-  try { await sms(mobile, code); } catch (e) {
+  try { if (review) console.log('Reviewer test number asked to sign in (no SMS sent).'); else await sms(mobile, code); } catch (e) {
     // Not sent: the number is as before (the earlier code still works, and the person can try again at once).
     if (row) await db().query('UPDATE sms_codes SET code_hash = ?, tries = ?, sent_count = ?, sent_at = ?, expires_at = ? WHERE mobile = ? AND sent_at = ?', [row.code_hash, row.tries, row.sent_count, row.sent_at, row.expires_at, mobile, now]);
     else await db().query('DELETE FROM sms_codes WHERE mobile = ? AND sent_at = ?', [mobile, now]);

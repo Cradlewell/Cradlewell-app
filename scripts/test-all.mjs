@@ -18,7 +18,7 @@ const TEST_ENV = { PORT: String(PORT), CRADLEWELL_DEMO: '1', EXPO_PUSH_URL: 'htt
 const PAY_ENV = { RAZORPAY_KEY_ID: 'rzp_test_stub', RAZORPAY_KEY_SECRET: 'stub_secret', CRADLEWELL_RAZORPAY_TEST_URL: 'http://localhost:5195/v1' };
 // Names after the command run only those walkthroughs, e.g. npm run test:all -- security-e2e
 const only = process.argv.slice(2);
-const RUNS = [['admin-e2e', {}], ['security-e2e', {}], ['auth-e2e', {}], ['class-cal-e2e', {}], ['hashboard-e2e', {}], ['pay-e2e', PAY_ENV]].filter(([t]) => !only.length || only.includes(t));
+const RUNS = [['admin-e2e', {}], ['security-e2e', {}], ['auth-e2e', { REVIEW_MOBILE: '9000099999', REVIEW_CODE: '246810' }], ['class-cal-e2e', {}], ['hashboard-e2e', {}], ['pay-e2e', PAY_ENV]].filter(([t]) => !only.length || only.includes(t));
 const dropDb = async (name) => {
   const c = await mysql.createConnection({ host: config.host, port: config.port, user: config.user, password: config.password });
   try { await c.query(`DROP DATABASE IF EXISTS \`${name}\``); } finally { await c.end(); }
@@ -51,7 +51,7 @@ for (const [i, [t, env]] of RUNS.entries()) {
   const server = await startServer({ ...env, MYSQL_DATABASE: name });
   try {
     console.log(`\n===== ${t} (database ${name}) =====`);
-    const r = await run([`scripts/${t}.mjs`], { BASE, MYSQL_DATABASE: name });
+    const r = await run([`scripts/${t}.mjs`], { ...env, BASE, MYSQL_DATABASE: name });
     // Each walkthrough ends with "<passed>/<all> passed"; a crash or a missing line counts as a failure.
     const m = /(\d+)\/(\d+) passed/.exec(r.out.split('\n').reverse().find((l) => /\d+\/\d+ passed/.test(l)) ?? '');
     const ok = r.code === 0 && m && m[1] === m[2];

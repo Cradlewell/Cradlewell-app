@@ -140,6 +140,17 @@ check('06 After 5 wrong codes even the right one is refused (ask for a new code)
 // --- offline demo is unchanged ---
 await p.evaluate('localStorage.clear(); localStorage.setItem("cradlewell:api", "off")');
 await p.goto(`${BASE}#/home`); await p.reload(); await sleep(500);
+// The reviewer test number (REVIEW_MOBILE / REVIEW_CODE, set for this run by scripts/test-all.mjs): no SMS, the fixed
+// code signs in.
+const { REVIEW_MOBILE: rm, REVIEW_CODE: rc } = process.env;
+if (rm && rc) {
+  await forgetCode(rm);
+  const start = await post('/app/otp/start', { mobile: rm });
+  const sent = await lastCode(rm);
+  const wrong = await post('/app/otp/verify', { mobile: rm, code: rc === '135790' ? '135791' : '135790' });
+  const right = await post('/app/otp/verify', { mobile: rm, code: rc });
+  check('11 Reviewer test number: no SMS, a wrong code is refused, the fixed code signs in', start.status === 200 && sent === null && wrong.status === 400 && right.status === 200 && !!(right.data.needsProfile || right.data.token), JSON.stringify({ start: start.status, sent, wrong: wrong.status, right: right.status }));
+}
 check('10 Without the server (offline demo) the app opens as before', (await body()).includes('A little care makes a big difference.'));
 
 // Refused sign-ins and wrong codes (400, 401, 404, 409) show as failed requests in the console: expected here.
