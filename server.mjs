@@ -7,6 +7,7 @@ import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleApi, startAutoCover } from './server/api.mjs';
 import { connect, config } from './server/db.mjs';
+import { legalPage } from './server/legal-pages.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url)); // the project folder, wherever the server is started from
 const port = Number(process.env.PORT) || 5173;
@@ -29,6 +30,9 @@ createServer(async (req, res) => {
     try { await handleApi(req, res, url); } catch (e) { console.error(e); if (!res.headersSent) res.writeHead(500).end(); }
     return;
   }
+  // Privacy Policy, Terms, Refund Policy and account deletion: public pages on every address (for the Play Store).
+  const legal = req.method === 'GET' || req.method === 'HEAD' ? legalPage(path) : null;
+  if (legal) { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).end(req.method === 'HEAD' ? undefined : legal); return; }
   if (path === '/') path = adminHosts.includes(hostOf(req)) ? '/admin/index.html' : '/index.html';
   if (path === '/admin' || path === '/admin/') path = '/admin/index.html';
   const file = normalize(join(root, path));

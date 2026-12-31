@@ -1,0 +1,95 @@
+// The Privacy Policy, Terms and Conditions and Cancellation & Refund Policy, written for this app. The app shows them in
+// Profile and the server publishes the same text as web pages (/privacy, /terms, /refund-policy), for the Play Store
+// and anyone without the app. Have them reviewed by a lawyer. Change LEGAL_UPDATED when the text changes.
+import { RESCHEDULE_CUTOFF_MIN, MAX_RESCHEDULES } from '../config.js';
+
+export const LEGAL_UPDATED = '31 December 2026';
+
+export const PRIVACY = {
+  intro: "Cradlewell helps families in Bengaluru with newborn nursing at home and online sessions with experts during pregnancy and after birth. This policy explains what information we collect in the Cradlewell app, why we collect it, who sees it and the choices you have.",
+  sections: [
+      ['1. Information we collect',
+        ['Account details: your name, mobile number and email address. You sign in with your mobile number and a one-time code we send by SMS; we do not use passwords.',
+         'Care details: your care stage (for example, month of pregnancy or your baby\'s age) and the care address where our nurse visits. If you pick your address on the map, or ask the app to use your current location, we use that position once to fill in the address. We do not track your location.',
+         'Bookings: the services, packages, dates, shift timings, nurses and experts you book, and any request you make (such as asking for a replacement nurse).',
+         'Visits: when your nurse checks in and checks out, confirmed with the Check-in and Check-out PINs shown in your app, and the ratings and comments you give after a visit.',
+         'Chat: the messages, photos and files you send to your nurse in the app, and hers to you.',
+         'Payments: the amount, date, payment method, invoice number and the payment provider\'s reference. Card and UPI details are handled by Razorpay, our payment provider; we do not store them.',
+         'Your device: a random ID for the app on your phone and whether it is Android or iPhone, so we know the app is installed and can keep it working.',
+         'Messages and notifications we send you about your care.']],
+      ['2. How we use it',
+        ['To book, schedule and deliver your care, including sending a backup nurse when your nurse is away.',
+         'To show you the right services for your stage.',
+         'To confirm that each visit took place, and to show you where your nurse is while she is on her way to you.',
+         'To learn from your ratings and improve our care.',
+         'To send reminders, session alerts and booking updates (you can turn these off in Notification Settings).',
+         'To issue receipts and invoices and to meet legal and tax duties.',
+         'To keep the service safe and to answer your questions.'],
+        'We do not sell your information and we do not use it for advertising by others.'],
+      ['3. Who can see it',
+        ['Your nurse (and a backup nurse, if one covers a shift): your name, phone number, care address, shift details and your chat with her, only for the visits she is assigned to.',
+         'Your expert: your name and session details for the sessions you book with them.',
+         'The Cradlewell care team: what they need to arrange and support your care. Your visit ratings and comments are seen only by the care team, not by the nurse.',
+         'Service providers who help us run the app: sign-in codes are sent by SMS through MSG91; payments go through Razorpay; a map position you choose (or your current location, when you ask for it) is sent to Google Maps to find the address; online sessions take place on Google Meet; some expert bookings are made on Cal.com or Hashboard, which receive your name, email and phone number to confirm the booking.',
+         'Authorities, only when the law requires it.'],
+        'Other families never see your name, address or bookings. When a nurse or expert is booked by someone else, the app only shows that time as unavailable.'],
+      ['4. Your baby\'s information', 'Details about your baby (such as age) are given by you, as the parent or guardian, and are used only to plan care.'],
+      ['5. How long we keep it',
+        ['Chat messages, photos and files are deleted automatically 48 hours after they are sent.',
+         'The rest we keep while your account is open. When you ask us to delete your account, we delete it, except invoices and payment records that the law requires us to keep for a set time.']],
+      ['6. Your choices and rights',
+        ['See and correct your details in Profile. To change your phone number or email, contact the care team.',
+         'Turn notifications on or off in Notification Settings.',
+         'Ask us for a copy of your information, or to correct or delete it.',
+         'Delete your account from Profile > Delete Account.',
+         'Withdraw your consent at any time; we may then be unable to provide some services.'],
+        'These rights follow India\'s Digital Personal Data Protection Act, 2023. If you are not happy with our answer, you can raise a complaint with the Data Protection Board of India.'],
+      ['7. Security', 'We protect your information and only people who need it for your care can see it. No system is perfectly secure; if a breach affects you, we will tell you and the authorities as the law requires.'],
+      ['8. Changes', 'If we change this policy, we will update the date above and tell you in the app when the change matters to you.'],
+    ],
+};
+
+export const TERMS = {
+  intro: "These terms apply when you use the Cradlewell app to book newborn nursing at home or online sessions with our experts. By booking, you agree to them.",
+  sections: [
+      ['1. Our services',
+        ['Newborn nursing at home: a trained nurse visits your care address for day shifts (8 hours) or night shifts (9 hours), in packages of 3, 15, 30 or 45 service days. Sundays are weekly offs and are not counted as service days.',
+         'Packages with expert care also include online sessions (for example lactation, yoga, mental health or nutrition), scheduled as described in the app.',
+         'Online expert sessions: video consultations on Google Meet. Group yoga classes run at the fixed times shown in the app.'],
+        'Cradlewell gives care and guidance. It is not a medical emergency service and does not replace your doctor. In an emergency, call 112 or go to the nearest hospital.'],
+      ['2. Your account', 'You must be 18 or older. You sign in with your mobile number and a one-time code sent by SMS; never share this code with anyone, including our staff. Keep your details correct and up to date, especially your phone number and care address, so we can reach you and your nurse can find you. You are responsible for bookings made from your account.'],
+      ['3. Booking and payment', 'Prices are shown in Indian rupees before you pay. Payments are made through Razorpay. A booking is confirmed once payment is complete. A nurse you choose is held for you for a short time while you pay; if payment is not completed, the hold is released. If a payment goes through but the booking cannot be made, the money is refunded automatically.'],
+      ['4. Your nurse',
+        ['We assign a nurse who is free for every day of your package. You can ask to continue with the same nurse when you extend care.',
+         'If your nurse is unwell or away, we send a backup nurse and let you know in the app.',
+         'You can ask for a replacement nurse from Care details; the care team will contact you.',
+         'Nurses look after the baby and the mother\'s recovery. They do not do household work, cooking for the family or care for other people in the home.',
+         'Please provide a safe home, an adult family member at home during the shift, and access to clean water and a place to rest during night shifts.']],
+      ['5. Visit PINs and tracking',
+        ['Your app shows PINs for each visit: give the Check-in PIN to your nurse when she arrives and the Check-out PIN when she leaves. Giving a PIN confirms that the visit started or ended, so share it only with the nurse who is at your home.',
+         'While your nurse is on her way, the app can show where she is and when she should arrive. This is an estimate and depends on her phone and network.']],
+      ['6. Chat with your nurse', 'You can message your nurse and send photos or files about your care. Messages are deleted 48 hours after they are sent. Your nurse may not reply straight away, especially outside her shift. Chat is not for emergencies: in an emergency, call 112.'],
+      ['7. Expert sessions', 'Join from the app; the Join button opens 5 minutes before the session. You can reschedule up to 1 hour before it starts. If you miss a session without telling us, it counts as used.'],
+      ['8. Extending care', 'You can extend your care from My Bookings before your current care ends. Extensions start after your current care ends and depend on nurse availability.'],
+      ['9. Conduct', 'We expect respectful behaviour towards our nurses and experts, in person and in chat, and they will treat your family with respect. We may stop a service if anyone is unsafe, abusive or asked to do something outside these terms.'],
+      ['10. Our responsibility', 'We take care in choosing and training our nurses and experts. To the extent the law allows, our responsibility for any claim about a booking is limited to the amount you paid for that booking.'],
+      ['11. Cancellations and refunds', 'See the Cancellation & Refund Policy in Profile.'],
+      ['12. Changes and law', 'We may update these terms; the date above shows the latest version. These terms are governed by the laws of India, and the courts in Bengaluru have jurisdiction.'],
+    ],
+};
+
+export const REFUNDS = {
+  intro: "How changes, cancellations and refunds work for bookings made in the Cradlewell app.",
+  sections: [
+      ['1. Online expert sessions',
+        [`Reschedule for free up to ${RESCHEDULE_CUTOFF_MIN / 60} hour before the session starts, from the appointment in My Bookings. Each session can be rescheduled at most ${MAX_RESCHEDULES} times.`,
+         'If the expert cannot attend, we offer you a new time or a full refund for that session.',
+         'Missed sessions (no-shows) are not refunded.']],
+      ['2. Home nursing',
+        ['To change dates or stop care, contact the care team. Days already served are not refunded.',
+         'If you stop care before it ends, we refund the unused service days after deducting any days already served.',
+         'If we cannot send a nurse or a backup nurse on a booked day, that day is refunded or added to the end of your care, as you prefer.']],
+      ['3. Packages', 'Sessions and service days in a package are used in order. Unused online sessions are valid for the period shown when you booked; after that they expire.'],
+      ['4. How refunds are paid', 'Approved refunds go back to the original payment method within 7 working days. Your bank may take a few more days to show it.'],
+    ],
+};
