@@ -2,7 +2,9 @@
 // Settings come from environment variables or .env.local (never committed):
 //   MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, ADMIN_PASSWORD
 // Defaults match the private dev server started by `npm run db` (127.0.0.1:3307, root, no password).
-import { readFileSync, existsSync, appendFileSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import mysql from 'mysql2/promise';
@@ -410,6 +412,7 @@ async function open() {
   await writeOwnPrices(p);
   await removeAskedBookings(p);
   await removeEveryBookingOnce(p);
+  await removeLeaveRequestOnce(p);
   pool = p;
   return pool;
 }
@@ -484,6 +487,27 @@ async function removeEveryBookingOnce(p) {
     console.log(backup ? `Removed all ${n} bookings and every payment (backup: ${backup}).` : 'No bookings or payments to remove.');
   } finally { c.release(); }
   await p.query('INSERT INTO meta (k, v) VALUES (?, 1)', [ALL_BOOKINGS_FLAG]);
+}
+
+// Once per database (31 Dec 2026, asked by the owner): the pending leave request of nurse CW-N-003 for 22 Dec 2026
+// (personal, "family") is removed from the nurse server's table (it shares this database), after a backup in
+// ~/cradlewell-backups/. Only that one request; nothing else of hers.
+async function removeLeaveRequestOnce(p) {
+  const flag = 'removed-leave-cw-n-003';
+  const [[done]] = await p.query('SELECT COUNT(*) AS n FROM meta WHERE k = ?', [flag]);
+  if (done.n) return;
+  const where = "nurse_id = 'CW-N-003' AND from_date = '2026-12-22' AND to_date = '2026-12-22' AND status = 'pending' AND LOWER(TRIM(reason)) = 'family'";
+  const rows = await p.query(`SELECT * FROM nurse_leave_requests WHERE ${where}`).then(([r]) => r, () => []); // no table: the nurse server never ran here
+  if (rows.length) {
+    const dir = join(homedir(), 'cradlewell-backups');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, `remove-leave-request-cw-n-003-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+    writeFileSync(file, JSON.stringify({ database: config.database, table: 'nurse_leave_requests', rows }));
+    await p.query(`DELETE FROM nurse_leave_requests WHERE ${where}`);
+    await p.query('DELETE FROM nurse_leave_links WHERE request_id IN (?)', [rows.map((r) => r.id)]).catch(() => {});
+    console.log(`Removed nurse CW-N-003's leave request for 22 Dec (backup: ${file}).`);
+  }
+  await p.query('INSERT INTO meta (k, v) VALUES (?, 1)', [flag]);
 }
 
 // Schema checks for older databases (this database only).
