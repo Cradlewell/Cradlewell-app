@@ -10,7 +10,7 @@ import professionals from '../src/data/professionals.js';
 import nurses from '../src/data/nurses.js';
 import { buildSeed } from '../src/lib/seed.js';
 import packageData from '../src/data/packages.js';
-import { removeBookings } from './remove-bookings.mjs';
+import { removeAllBookings, removeBookings } from './remove-bookings.mjs';
 import { DEMO_MEET_URL } from '../src/config.js';
 
 // --- settings ---------------------------------------------------------------------------
@@ -401,12 +401,15 @@ async function open() {
   // A new, empty database gets the sample team and families only for tests and local demos (CRADLEWELL_DEMO=1).
   // A live database starts empty: the care team adds the real nurses and experts in the dashboard.
   const [[{ n }]] = await p.query('SELECT COUNT(*) AS n FROM professionals');
+  // A new database has nothing to clear: the one-time removal of every booking is marked done (tests keep their samples).
+  if (n === 0) await p.query(`INSERT IGNORE INTO meta (k, v) VALUES (?, 1)`, [ALL_BOOKINGS_FLAG]);
   if (n === 0 && process.env.CRADLEWELL_DEMO === '1') {
     const c = await p.getConnection();
     try { await c.beginTransaction(); await seed(c); await c.commit(); } catch (e) { await c.rollback(); throw e; } finally { c.release(); }
   }
   await writeOwnPrices(p);
   await removeAskedBookings(p);
+  await removeEveryBookingOnce(p);
   pool = p;
   return pool;
 }
@@ -465,6 +468,22 @@ async function removeBookingsOnce(p, flag, who, label, proWhere, customerWhere) 
     }
   }
   await p.query('INSERT INTO meta (k, v) VALUES (?, 1)', [flag]);
+}
+
+// Once per database (31 Dec 2026, asked by the owner): every booking and every payment is removed, real Razorpay
+// payments included, with all their rows, after a backup in ~/cradlewell-backups/. Families, nurses and experts stay.
+// Invoice numbers carry on from the last one, so no number is given out twice.
+const ALL_BOOKINGS_FLAG = 'removed-all-bookings';
+async function removeEveryBookingOnce(p) {
+  const [[done]] = await p.query('SELECT COUNT(*) AS n FROM meta WHERE k = ?', [ALL_BOOKINGS_FLAG]);
+  if (done.n) return;
+  const c = await p.getConnection();
+  try {
+    const [[{ n }]] = await c.query('SELECT COUNT(*) AS n FROM bookings');
+    const backup = await removeAllBookings(c, 'all');
+    console.log(backup ? `Removed all ${n} bookings and every payment (backup: ${backup}).` : 'No bookings or payments to remove.');
+  } finally { c.release(); }
+  await p.query('INSERT INTO meta (k, v) VALUES (?, 1)', [ALL_BOOKINGS_FLAG]);
 }
 
 // Schema checks for older databases (this database only).

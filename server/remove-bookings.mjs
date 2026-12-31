@@ -37,3 +37,29 @@ export async function removeBookings(conn, ids, label = ids.join('-')) {
   }
   return file;
 }
+
+// Every booking, then every class, nurse shift, payment and payment order left without one, and the experts
+// dashboard's attendance marks (their classes are gone). Same backup first. Answers the backup files, or null.
+export async function removeAllBookings(conn, label = 'all') {
+  const ids = (await conn.query('SELECT id FROM bookings'))[0].map((r) => r.id);
+  const file = await removeBookings(conn, ids, label);
+  const have = new Set((await conn.query('SHOW TABLES'))[0].map((r) => Object.values(r)[0]));
+  const backup = {};
+  for (const t of ['sessions', 'nurse_shifts', 'payments', 'payment_orders', 'xd_attendance']) if (have.has(t)) backup[t] = (await conn.query(`SELECT * FROM ${t}`))[0];
+  if (!Object.values(backup).some((rows) => rows.length)) return file;
+  const at = new Date().toISOString();
+  const dir = join(homedir(), 'cradlewell-backups');
+  mkdirSync(dir, { recursive: true });
+  const more = join(dir, `remove-${label}-leftovers-${at.replace(/[:.]/g, '-')}.json`);
+  writeFileSync(more, JSON.stringify({ database: (await conn.query('SELECT DATABASE() AS d'))[0][0].d, at, tables: backup }));
+  await conn.beginTransaction();
+  try {
+    for (const t of Object.keys(backup)) await conn.query(`DELETE FROM ${t}`);
+    await conn.query("UPDATE meta SET v = v + 1 WHERE k = 'version'");
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  }
+  return file ? `${file} and ${more}` : more;
+}
