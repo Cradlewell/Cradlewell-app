@@ -738,7 +738,7 @@ button.visit { cursor: pointer; }
 
 /* ---------- Sign in / Create account ---------- */
 /* Same lavender and corner wave as the splash, fading to white behind the form. */
-.auth-app { background: #fff; }
+.app.auth-app { background: #fff; padding-bottom: 0; } /* no bottom menu here, so no space for it */
 .auth { position: relative; overflow: hidden; padding: 26px var(--gutter) 30px; display: flex; flex-direction: column; gap: 16px; min-height: 100dvh;
   background: linear-gradient(180deg, #ECE9FC 0%, #F6F5FE 200px, #FFFFFF 380px); }
 .auth::before { content: ""; position: absolute; width: 620px; height: 420px; left: -330px; top: -300px; border-radius: 50%; pointer-events: none;
