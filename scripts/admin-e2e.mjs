@@ -275,6 +275,32 @@ await step('restore a removed service', async () => {
   check('    Restore brings it back for families', back && !back.removed && !y.includes('Removed services'), JSON.stringify(back).slice(0, 120));
 });
 
+await step('sessions and prices of a built-in service', async () => {
+  await p.hash('/services'); await sleep(900);
+  await p.click('Lactation Consultation', 'tr'); await sleep(500);
+  const form = await p.evaluate(`document.querySelector('.modal')?.innerText ?? ''`);
+  check('15 A built-in service opens with its booking options to edit', form.includes('Booking options') && form.includes('+ Add option'), form.slice(0, 300));
+  await p.click('Cancel', '.modal button'); await sleep(300);
+  const before = (await api('/admin/services')).services.find((s) => s.id === 'lactation');
+  const meeraPrice = async () => (await api('/admin/pros')).pros.find((x) => x.id === 'CW-E-002').prices;
+  const own = await meeraPrice();
+  const put = await api('/admin/services/lactation', 'PUT', { name: before.name, short: before.short, about: before.about,
+    options: [{ ...before.options[0], price: 1200 }, before.options[1], { label: '5 sessions (1-to-1)', sessions: 5, duration: 45, price: 4500 }] });
+  const after = (await api('/admin/services')).services.find((s) => s.id === 'lactation');
+  check('    Saved: the price changes, an option keeps its ID and a new one is added', put.id === 'lactation' && after.options.map((o) => `${o.id}:${o.sessions}:${o.price}`).join()
+    === `${before.options[0].id}:1:1200,${before.options[1].id}:${before.options[1].sessions}:${before.options[1].price},lactation-o1:5:4500`, JSON.stringify(after.options));
+  const fam = (await api('/app/state?customer=CW-C-0101')).shared;
+  const shared = fam.services.find((s) => s.id === 'lactation');
+  const meera = await meeraPrice();
+  check('    The app gets the new options, and an expert on the standard price moves with it', shared?.options?.length === 3
+    && meera[before.options[0].id] === (own[before.options[0].id] === before.options[0].price ? 1200 : own[before.options[0].id]) && meera['lactation-o1'] === 4500, JSON.stringify({ shared: shared?.options, meera }));
+  const bad = await api('/admin/services/lactation', 'PUT', { name: before.name, short: before.short, options: [{ label: 'Free', sessions: 1, duration: 45, price: 0 }] });
+  check('    A price below ₹1 is refused', /price/.test(bad.error ?? ''), JSON.stringify(bad));
+  await api('/admin/services/lactation', 'PUT', { name: before.name, short: before.short, about: before.about, options: before.options });
+  const back = await meeraPrice();
+  check('    Putting the old options back drops the added one', !('lactation-o1' in back) && back[before.options[0].id] === own[before.options[0].id], JSON.stringify(back));
+});
+
 await step('shift timings in a package', async () => {
   await p.hash('/packages'); await sleep(900);
   await p.click('15-Day Care', 'tr'); await sleep(500);

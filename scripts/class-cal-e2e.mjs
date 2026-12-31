@@ -244,6 +244,16 @@ try {
       && moved.calSeatUid !== last.calSeatUid && made === r0 + 1 && cancels.slice(y0).some((x) => x.seatUid === last.calSeatUid),
     `${full.status} ${off.status} ${mv.status} ${mv.data.error ?? ''} ${JSON.stringify(moved)} made=${made - r0} ${JSON.stringify(cancels.slice(y0))}`);
 
+  // The expert form's "Get times from Cal.com": every start time her Cal.com event offers, with the weekdays it runs on.
+  // A Hashboard link is refused (it cannot seat a group class), and so is no link.
+  const ct = await admin(`/api/admin/cal-times?url=${encodeURIComponent('https://cal.com/yoga-teacher/class')}`);
+  const hbT = await admin(`/api/admin/cal-times?url=${encodeURIComponent('https://cal.hashboard.in/yoga-teacher/class')}`);
+  const noT = await admin('/api/admin/cal-times?url=');
+  const at = (t) => ct.data.times?.find((x) => x.start === t)?.days.join();
+  check('16 Expert form: class times read from the teacher\'s Cal.com (7 AM Tue and Fri; 8 AM and 6:30 PM Monday to Friday); Hashboard and no link refused',
+    ct.status === 200 && ct.data.times.map((x) => x.start).join() === '07:00,08:00,18:30' && at('07:00') === '2,5' && at('18:30') === '1,2,3,4,5'
+      && hbT.status === 409 && /Hashboard/.test(hbT.data.error) && noT.status === 400, `${ct.status} ${JSON.stringify(ct.data)} ${hbT.status} ${hbT.data.error} ${noT.status}`);
+
   // Deleting a family frees only her seats.
   const e0 = cancels.length;
   const gone = await admin(`/api/admin/customers/${A.customerId}`, { method: 'DELETE' });

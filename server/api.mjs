@@ -1423,6 +1423,20 @@ async function calOpenTimes(pro, from, days) {
   return slots;
 }
 
+// The class times on a teacher's Cal.com (the expert form's "Get times from Cal.com"): every start time her event offers
+// in the next 4 weeks, and on which weekdays. Group classes need Cal.com (Hashboard cannot seat many families).
+route('GET', '/api/admin/cal-times', async ({ query }) => {
+  const link = calLink(query.get('url'));
+  if (!link) throw fail(400, 'Paste the expert\'s Cal.com link first, like https://cal.com/name/yoga-class');
+  noHashboardClasses({ ...link, name: 'This expert' });
+  const open = await calOpenTimes(link, now().date, 28);
+  const byTime = {};
+  for (const [date, times] of Object.entries(open)) for (const t of times) (byTime[t] ??= new Set()).add(dow(date));
+  const times = Object.keys(byTime).sort().map((start) => ({ start, days: [...byTime[start]].sort() }));
+  if (!times.length) throw fail(404, 'Her Cal.com event has no free times in the next 4 weeks. Set her class times in Cal.com first.');
+  return { times };
+});
+
 // The class teacher's free times for a family's class booking: at most 20 lookups a minute per family (each one asks
 // Cal.com for 200 days), the same kind of limit as GET /api/app/cal/slots.
 function calOpenTimesFor(customerId, pro, from) {
@@ -2480,7 +2494,7 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   return { id: params.id };
 });
 
-// --- expert services: the built-in ones (only their names can change here) and the ones added in the dashboard ---
+// --- expert services: the built-in ones and the ones added in the dashboard ---
 route('GET', '/api/admin/services', async () => {
   const pros = await loadPros();
   const custom = await loadServices();
@@ -2523,23 +2537,49 @@ function cleanService(b, existing) {
   if (!pregnancy && !postpartum.length) throw fail(400, 'Choose who can book it: pregnancy months, baby ages or both.');
   // A group class: one class at fixed weekly days and time, and every option is that long.
   const group = cleanGroup(b.group);
-  const rows = (Array.isArray(b.options) ? b.options : []).map((o) => (group ? { ...o, duration: toMin(group.end) - toMin(group.start) } : o));
+  const options = cleanOptions(b.options, id, existing?.options, group && toMin(group.end) - toMin(group.start));
+  return { id, name, short, about, pregnancy, postpartum, options, group, active: b.active !== false };
+}
+// A service's booking options: 1 to 8 of { label, sessions, duration, price }. classMinutes: a group class, where every
+// option is that long. An option keeps its ID when edited (experts' own prices and open bookings point at it), and its
+// weekly spacing and days to finish while its number of sessions stays; a new one gets the next ID.
+function cleanOptions(given, id, before = [], classMinutes = null) {
+  const rows = (Array.isArray(given) ? given : []).map((o) => (classMinutes ? { ...o, duration: classMinutes } : o));
   if (!rows.length || rows.length > 8) throw fail(400, 'Add 1 to 8 booking options.');
-  // An option keeps its ID when edited (experts' own prices and open bookings point at it); a new one gets the next.
-  const old = new Set((existing?.options ?? []).map((o) => o.id));
-  let n = Math.max(0, ...[...old].map((x) => Number(x.split('-o').pop()) || 0));
+  const old = new Map(before.map((o) => [o.id, o]));
+  const own = new RegExp(`^${id.replace(/[^a-z0-9]/gi, '\\$&')}-o(\\d+)$`);
+  let n = Math.max(0, ...[...old.keys()].map((x) => Number(own.exec(x)?.[1]) || 0));
   const int = (v, lo, hi) => { const x = Number(v); return Number.isInteger(x) && x >= lo && x <= hi ? x : null; };
-  const options = rows.map((o, i) => {
+  const seen = new Set();
+  return rows.map((o, i) => {
     const label = String(o.label ?? '').trim();
     const sessions = int(o.sessions, 1, 30), duration = int(o.duration, 15, 180), price = int(o.price, 1, 200000);
     if (!label || label.length > 40) throw fail(400, `Option ${i + 1}: enter a name (up to 40 letters), e.g. 1-to-1 session.`);
     if (!sessions) throw fail(400, `${label}: sessions must be a whole number from 1 to 30.`);
     if (!duration) throw fail(400, `${label}: minutes must be from 15 to 180.`);
     if (!price) throw fail(400, `${label}: enter the price in whole rupees (at least ₹1).`);
-    const x = { id: old.has(o.id) ? o.id : `${id}-o${++n}`, label, sessions, duration, price };
-    return sessions > 1 ? { ...x, frequencyDays: 7, validityDays: sessions * 7 + 14 } : x; // weekly, with two spare weeks
+    const was = old.has(o.id) && !seen.has(o.id) ? old.get(o.id) : null;
+    if (was) seen.add(o.id);
+    const x = { id: was ? was.id : `${id}-o${++n}`, label, sessions, duration, price };
+    if (sessions === 1) return x;
+    return was?.sessions === sessions && was.frequencyDays ? { ...x, frequencyDays: was.frequencyDays, validityDays: was.validityDays }
+      : { ...x, frequencyDays: 7, validityDays: sessions * 7 + 14 }; // weekly, with two spare weeks
   });
-  return { id, name, short, about, pregnancy, postpartum, options, group, active: b.active !== false };
+}
+// Experts keep their own price for each option. When the dashboard changes a service's options, an expert on the
+// standard price moves with it, a new option starts at its standard price, and a removed one is dropped, so families
+// see the new prices at once. An expert with a price of her own keeps it.
+async function followPrices(conn, serviceId, before, after) {
+  const was = new Map(before.map((o) => [o.id, o.price]));
+  const ids = new Set(after.map((o) => o.id));
+  const [rows] = await conn.query("SELECT id, services, prices FROM professionals WHERE kind <> 'nurse'");
+  for (const r of rows) {
+    if (!(r.services ?? []).includes(serviceId)) continue;
+    const prices = { ...(r.prices ?? {}) };
+    for (const o of after) if (!(prices[o.id] > 0) || prices[o.id] === was.get(o.id)) prices[o.id] = o.price;
+    for (const id of was.keys()) if (!ids.has(id)) delete prices[id];
+    if (JSON.stringify(prices) !== JSON.stringify(r.prices ?? {})) await conn.query('UPDATE professionals SET prices = ? WHERE id = ?', [JSON.stringify(prices), r.id]);
+  }
 }
 // A group class at fixed weekly times: { days, start, minutes } in, { days, start, end } out; null for none.
 function cleanGroup(g) {
@@ -2580,25 +2620,34 @@ route('POST', '/api/admin/services', async ({ body }) => {
 
 route('PUT', '/api/admin/services/:id', async ({ params, body }) => {
   const custom = await loadServices();
-  // A built-in service: only its name, short name and about change (kept as a row with no options of its own), and
-  // for Garbha Samskar and the yoga classes, the fixed class days and time.
+  // A built-in service: its name, short name and about, its booking options (sessions, minutes, prices), and for
+  // Garbha Samskar and the yoga classes, the fixed class days and time. Kept as a row of its own; who can book it stays.
   if (isBuiltIn(params.id) && getService(params.id).kind === 'expert') {
     const n = cleanNames(body, params.id);
     const classes = CLASS_SERVICES.includes(params.id);
     const group = classes ? cleanGroup(body.group) : null;
     if (classes && !group && CLASS_REQUIRED.includes(params.id)) throw fail(400, `${n.name} classes need a day and time: packages book them.`);
-    await db().query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, group_class) VALUES (?, ?, ?, ?, '[]', '[]', ?)
-      ON DUPLICATE KEY UPDATE name = VALUES(name), short = VALUES(short), about = VALUES(about), group_class = VALUES(group_class)`,
-      [params.id, n.name, n.short, n.about, group ? JSON.stringify(group) : null]);
-    await bumpVersion();
+    const before = packageData.consultation[params.id] ?? [];
+    const options = body.options === undefined ? null : cleanOptions(body.options, params.id, before);
+    await tx(async (conn) => {
+      await conn.query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, group_class) VALUES (?, ?, ?, ?, '[]', ?, ?)
+        ON DUPLICATE KEY UPDATE name = VALUES(name), short = VALUES(short), about = VALUES(about), group_class = VALUES(group_class)${options ? ', options = VALUES(options)' : ''}`,
+        [params.id, n.name, n.short, n.about, JSON.stringify(options ?? []), group ? JSON.stringify(group) : null]);
+      if (options) await followPrices(conn, params.id, before, options);
+      await bumpVersion(conn);
+    });
     await loadPros();
     return { id: params.id };
   }
   const existing = custom.find((s) => s.id === params.id);
   if (!existing) throw fail(404, 'There is no such service.');
-  const row = serviceRow(cleanService(body, existing));
-  await db().query(`UPDATE custom_services SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
-  await bumpVersion();
+  const clean = cleanService(body, existing);
+  const row = serviceRow(clean);
+  await tx(async (conn) => {
+    await conn.query(`UPDATE custom_services SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
+    await followPrices(conn, params.id, existing.options ?? [], clean.options);
+    await bumpVersion(conn);
+  });
   await loadPros();
   return { id: params.id };
 });

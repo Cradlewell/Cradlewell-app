@@ -453,6 +453,21 @@ describe('cases the app must refuse', () => {
     } finally { setCustomServices([]); }
     expect(getService('lactation').name).toBe(original);
   });
+  it('a built-in service takes the sessions and prices set in the dashboard, and gets its own back without them', async () => {
+    const { setCustomServices, consultOptions, getService } = await import('../src/lib/catalog.js');
+    const standard = consultOptions('prenatal-yoga').map((o) => `${o.id}:${o.price}`).join();
+    const s = getService('prenatal-yoga');
+    try {
+      setCustomServices([{ id: 'prenatal-yoga', name: s.name, short: s.short, postpartum: [], options: [
+        { id: 'pyoga-8', label: '8 sessions', sessions: 8, duration: 45, price: 4500, frequencyDays: 7, validityDays: 35 },
+        { id: 'prenatal-yoga-o1', label: '16 sessions', sessions: 16, duration: 45, price: 8000, frequencyDays: 7, validityDays: 126 }] }]);
+      expect(consultOptions('prenatal-yoga').map((o) => `${o.id}:${o.price}`).join()).toBe('pyoga-8:4500,prenatal-yoga-o1:8000');
+      expect(consultOptions('prenatal-yoga', { prices: { 'pyoga-8': 4300 } })[0].price).toBe(4300); // an expert's own price still wins
+      setCustomServices([{ id: 'prenatal-yoga', name: s.name, short: s.short, postpartum: [], options: [] }]);
+      expect(consultOptions('prenatal-yoga').map((o) => `${o.id}:${o.price}`).join()).toBe(standard); // a rename only
+    } finally { setCustomServices([]); }
+    expect(consultOptions('prenatal-yoga').map((o) => `${o.id}:${o.price}`).join()).toBe(standard);
+  });
   it('a removed service can no longer be booked on its own, and restoring it brings back who can book it', async () => {
     const { setCustomServices, getService, isEligible } = await import('../src/lib/catalog.js');
     const { confirmConsultBooking } = await import('../src/lib/bookings.js');

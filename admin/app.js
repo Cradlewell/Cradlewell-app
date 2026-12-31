@@ -1079,8 +1079,7 @@ function ServicesPage() {
       <thead><tr><th>Service</th><th>Service prices</th><th>Experts</th><th>Delete</th></tr></thead>
       <tbody>${d.services.filter((s) => !s.removed && forStage(s)).map((s) => {
         const experts = d.experts.filter((p) => p.services.includes(s.id)).map((p) => p.name);
-        const open = s.custom || s.classTimes; // a built-in service without class times has only its names to edit: no form
-        return html`<tr class=${open ? 'click' : undefined} tabindex=${open ? 0 : undefined} onClick=${() => open && setEdit(s)} onKeyDown=${(e) => open && e.key === 'Enter' && setEdit(s)}>
+        return html`<tr class="click" tabindex="0" onClick=${() => setEdit(s)} onKeyDown=${(e) => e.key === 'Enter' && setEdit(s)}>
           <td><div class="strong">${s.name}</div></td>
           <td>${prices(s)}</td>
           <td class="small lines">${experts.length ? lines(experts) : html`<span class="chip warn">No expert yet</span>`}</td>
@@ -1116,7 +1115,7 @@ const takenBy = (all, name, id) => nameKey(name) && all.find((s) => s.id !== id 
 
 function ServiceForm({ svc, all, babyAges, onClose }) {
   const isNew = !svc.id;
-  const builtIn = !isNew && !svc.custom; // only its names can change
+  const builtIn = !isNew && !svc.custom; // its names, booking options and class times change; who can book it stays
   const [f, setF] = useState(() => ({
     name: svc.name ?? '', short: svc.short ?? '', about: svc.about ?? '', active: svc.active ?? true,
     preg: !!svc.pregnancy, from: svc.pregnancy?.[0] ?? 1, to: svc.pregnancy?.[1] ?? 9, postpartum: svc.postpartum ?? [],
@@ -1133,7 +1132,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
   const save = async () => {
     setBusy(true); setErr(null);
     const group = f.isGroup ? { days: f.days, start: f.start, start2: f.start2, minutes: Number(f.minutes) } : null;
-    const body = builtIn ? { name: f.name, short: f.short, about: f.about, ...(svc.classTimes && { group }) } : { name: f.name, short: f.short, about: f.about, active: f.active, postpartum: f.postpartum,
+    const body = builtIn ? { name: f.name, short: f.short, about: f.about, options: f.options, ...(svc.classTimes && { group }) } : { name: f.name, short: f.short, about: f.about, active: f.active, postpartum: f.postpartum,
       pregnancy: f.preg ? [Number(f.from), Number(f.to)] : null, options: f.options,
       group };
     try {
@@ -1143,6 +1142,7 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const months = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const fixedLen = f.isGroup && !builtIn; // an added group class: every option is the class's length
   const dupName = takenBy(all, f.name, svc.id);
   return html`<${Modal} wide title=${isNew ? 'Add service' : `Edit ${svc.name}`} onClose=${onClose}
     footer=${html`${err && html`<div class="alert bad grow" role="alert" style="padding:8px 12px">${err}</div>`}<button class="btn" onClick=${onClose}>Cancel</button><button class="btn primary" disabled=${busy || !!dupName} onClick=${save}>${busy ? 'Saving…' : isNew ? 'Add service' : 'Save changes'}</button>`}>
@@ -1181,18 +1181,19 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
           <label class="f">Second start time (optional)<input class="input" type="time" value=${f.start2} onInput=${set('start2')} /></label>
           <label class="f">Class length (minutes)<input class="input" type="number" min="15" max="180" step="5" value=${f.minutes} onInput=${set('minutes')} /></label></div>`
         : ''}
-    </div></fieldset>
+    </div></fieldset>`}
     <fieldset><legend>Booking options</legend>
+      ${!isNew && html`<p class="hint" style="margin:0 0 10px">Families see these in the app as soon as you save. Experts on the standard price move to the new price; an expert with a price of her own keeps it (change it on the expert).${Object.keys(svc.daysByCount ?? {}).length ? ` Only ${Object.keys(svc.daysByCount).join(', ').replace(/, ([^,]*)$/, ' and $1')} classes have days of their own; any other number runs on every class day.` : ''}</p>`}
       <div class="opt-h small muted"><span>Option name</span><span>Sessions</span><span>Minutes</span><span>Price (₹)</span><span></span></div>
       ${f.options.map((o, i) => html`<div class="opt-row">
         <input class="input" aria-label="Option name" value=${o.label} maxlength="40" onInput=${(e) => setOpt(i, 'label', e.target.value)} placeholder="e.g. 1-to-1 session" />
         <input class="input" aria-label="Sessions" type="number" min="1" max="30" value=${o.sessions} onInput=${(e) => setOpt(i, 'sessions', e.target.value)} />
-        <input class="input" aria-label="Minutes per session" type="number" min="15" max="180" step="5" value=${f.isGroup ? f.minutes : o.duration} disabled=${f.isGroup} title=${f.isGroup ? 'Same as the class length' : ''} onInput=${(e) => setOpt(i, 'duration', e.target.value)} />
+        <input class="input" aria-label="Minutes per session" type="number" min="15" max="180" step="5" value=${fixedLen ? f.minutes : o.duration} disabled=${fixedLen} title=${fixedLen ? 'Same as the class length' : ''} onInput=${(e) => setOpt(i, 'duration', e.target.value)} />
         <input class="input" aria-label="Price in rupees" type="number" min="1" value=${o.price} onInput=${(e) => setOpt(i, 'price', e.target.value)} />
         <button class="btn sm" title="Remove option" aria-label="Remove option" disabled=${f.options.length === 1} onClick=${() => setF((x) => ({ ...x, options: x.options.filter((_, j) => j !== i) }))}><${Icon} name="trash-2" size=${15} /></button>
       </div>`)}
       ${f.options.length < 8 && html`<button class="btn sm" style="margin-top:8px" onClick=${() => setF((x) => ({ ...x, options: [...x.options, { label: '', sessions: 1, duration: x.options[0]?.duration ?? 45, price: '' }] }))}>+ Add option</button>`}
-    </fieldset>`}
+    </fieldset>
   <//>`;
 }
 
@@ -1689,11 +1690,23 @@ function SessionPrices({ services, catalog, prices, onChange }) {
 
 // A group class's days and times, as entered with the expert who teaches it. One timetable per class type.
 const classForm = (g) => ({ days: g?.days ?? [1], start: g?.start ?? '11:00', start2: g?.times?.[1]?.start ?? '', minutes: g ? toMin(g.end) - toMin(g.start) : 45 });
-function ClassTimes({ svc, value, onChange }) {
+// cal: the times found on the teacher's Cal.com ([{ start, days }], "Get times from Cal.com"): tap one or two to make
+// them the class's batches; a class whose days are not fixed by the number of classes takes the days they run on.
+function ClassTimes({ svc, value, onChange, cal }) {
   // onChange gets a change to make to the latest value (two quick edits never undo each other).
   const set = (k, v) => onChange((c) => ({ ...c, [k]: v }));
   const toggleDay = (d) => onChange((c) => ({ ...c, days: c.days.includes(d) ? c.days.filter((y) => y !== d) : [...c.days, d].sort() }));
+  const fixedDays = Object.keys(svc.daysByCount ?? {}).length > 0;
+  const picked = [value.start, value.start2].filter(Boolean);
+  const pick = (t) => onChange((c) => {
+    const now = [c.start, c.start2].filter(Boolean);
+    const next = now.includes(t) ? now.filter((x) => x !== t) : [...now, t].sort().slice(-2);
+    const days = fixedDays ? c.days : [...new Set(next.flatMap((x) => cal.find((y) => y.start === x)?.days ?? []))].sort();
+    return { ...c, start: next[0] ?? '', start2: next[1] ?? '', days: days.length ? days : c.days };
+  });
   return html`<div class="price-svc"><div class="strong small">${svc.name}</div>
+    ${cal?.length > 0 && html`<div style="margin:6px 0"><div class="hint" style="margin:0 0 6px">Times on her Cal.com: tap the class time (two for a morning and an evening batch).</div>
+      <div class="checks">${cal.map((x) => html`<label class=${`check ${picked.includes(x.start) ? 'on' : ''}`}><input type="checkbox" checked=${picked.includes(x.start)} onChange=${() => pick(x.start)} />${fmtTime(x.start)}<span class="muted small" style="margin-left:4px">${x.days.map((i) => DAYS[i]).join(', ')}</span></label>`)}</div></div>`}
     ${Object.keys(svc.daysByCount ?? {}).length
       ? html`<p class="hint" style="margin:6px 0">The days follow how many classes the family buys: ${Object.entries(svc.daysByCount).map(([n, d]) => `${n} classes on ${d.map((i) => DAYS[i]).join(', ')}`).join('; ')}.</p>`
       : html`<div class="checks" style="margin:6px 0">${DAYS.map((name, i) => html`<label class=${`check ${value.days.includes(i) ? 'on' : ''}`}><input type="checkbox" checked=${value.days.includes(i)} onChange=${() => toggleDay(i)} />${name}</label>`)}</div>`}
@@ -1724,6 +1737,14 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
+  // "Get times from Cal.com": the start times her Cal.com event offers in the next 4 weeks, for the class times below.
+  const [calT, setCalT] = useState(null);
+  const getCalTimes = async () => {
+    if (calendar !== 'cal' || !f.calUrl.trim()) { setCalT({ status: 'error', error: 'Choose Cal.com / Hashboard under Calendar and paste her Cal.com link first.' }); return; }
+    setCalT({ status: 'loading' });
+    try { setCalT({ status: 'ready', ...(await api(`/admin/cal-times?url=${encodeURIComponent(f.calUrl.trim())}`)) }); }
+    catch (e) { setCalT({ status: 'error', error: e.message }); }
+  };
   // Expert services and the free call; a service switched off in Services shows only while she still has it.
   const svcs = services.filter((s) => s.kind !== 'nursing' && ((s.active !== false && !s.removed) || f.services.includes(s.id)));
   // One-to-one sessions are booked at the times the expert sets in Cal.com; group classes (yoga, Garbha Samskar) run at
@@ -1815,12 +1836,18 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
       ${kind && html`<fieldset><legend>${kind === 'group' ? 'Which group class?' : 'Services'} <span class="req">*</span></legend><div class="checks">
         ${svcs.filter(ofKind).map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div>
         ${kind === 'group' && !svcs.some((s) => s.id !== 'free-consult' && isClass(s)) && html`<p class="hint" style="margin:6px 0 0">No group classes yet. Add one in Services & packages (tick "group class").</p>`}
+        ${kind === 'individual' && f.role !== 'coordinator' && paid.some(isClass) && html`<p class="hint" style="margin:6px 0 0">${paid.filter(isClass).map((s) => s.short).join(', ').replace(/, ([^,]*)$/, ' and $1')} are group classes.${' '}<button type="button" class="link" onClick=${() => chooseKind('group')}>Choose Group class</button> to add them.</p>`}
       </fieldset>`}
       <${SessionPrices} services=${picked} catalog=${catalog} prices=${f.prices}
         onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />
       ${picked.some(isClass) && html`<fieldset><legend>Class days and timings <span class="req">*</span></legend>
         <p class="hint" style="margin:0 0 6px">Families join the class at these times. Every teacher of a class shares one timetable.</p>
-        ${picked.filter(isClass).map((s) => html`<${ClassTimes} svc=${s} value=${classOf(s)} onChange=${(change) => setF((x) => ({ ...x, classes: { ...x.classes, [s.id]: change(x.classes[s.id] ?? classForm(s.group)) } }))} />`)}
+        <div class="row" style="gap:10px;align-items:center;margin:0 0 8px;flex-wrap:wrap">
+          <button type="button" class="btn sm" disabled=${calT?.status === 'loading'} onClick=${getCalTimes}><${Icon} name="calendar" size=${15} />${calT?.status === 'loading' ? 'Reading her Cal.com…' : 'Get times from Cal.com'}</button>
+          <span class="hint" style="margin:0">${calendar === 'cal' && f.calUrl.trim() ? 'Reads the class times from the Cal.com link below.' : 'Choose Cal.com / Hashboard under Calendar below and paste her Cal.com link first.'}</span>
+        </div>
+        ${calT?.status === 'error' && html`<div class="alert bad" role="alert" style="margin:0 0 8px;padding:8px 12px">${calT.error}</div>`}
+        ${picked.filter(isClass).map((s) => html`<${ClassTimes} svc=${s} value=${classOf(s)} cal=${calT?.status === 'ready' ? calT.times : null} onChange=${(change) => setF((x) => ({ ...x, classes: { ...x.classes, [s.id]: change(x.classes[s.id] ?? classForm(s.group)) } }))} />`)}
       </fieldset>`}`}
 
     ${!nurse && html`<fieldset><legend>Calendar</legend>

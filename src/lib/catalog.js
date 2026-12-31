@@ -45,10 +45,13 @@ export const sameNamed = (name, exceptId) => services.find((s) => s.id !== excep
 // Services added in the admin dashboard (MySQL), merged in place into the services, their booking options and
 // who can book them, so every screen and rule sees them like the built-in ones. An inactive one keeps its name
 // (for past bookings) but nobody can book it. Calling again replaces the previous list.
-// An entry with a built-in service's ID only renames it (name, short name, about); its rules and prices stay.
+// An entry with a built-in service's ID renames it (name, short name, about) and, when it has options, replaces its
+// booking options (sessions, minutes, prices set in the dashboard); its rules of who can book it stay.
 // removed: families can no longer book it on its own (it keeps its name for past bookings). A removed built-in
 // service still comes inside the packages that include it.
 const BUILT_IN = new Map(services.map((s) => [s.id, { name: s.name, short: s.short, about: s.about, pregnancy: rules.pregnancy[s.id], postpartum: rules.postpartum[s.id] }]));
+// The standard booking options of each built-in service, put back when the dashboard's own are gone.
+const BUILT_OPTIONS = new Map(Object.entries(packages.consultation).filter(([id]) => BUILT_IN.has(id)));
 const restoreRule = (stage, id, v) => { if (v) rules[stage][id] = v; else delete rules[stage][id]; };
 export function setCustomServices(list) {
   for (let i = services.length - 1; i >= 0; i--) {
@@ -57,6 +60,7 @@ export function setCustomServices(list) {
       const { pregnancy, postpartum, ...names } = BUILT_IN.get(id);
       Object.assign(services[i], names, { removed: false });
       if (CLASS_SERVICES.includes(id)) services[i].group = defaultClass(id);
+      if (BUILT_OPTIONS.has(id)) packages.consultation[id] = BUILT_OPTIONS.get(id);
       restoreRule('pregnancy', id, pregnancy); restoreRule('postpartum', id, postpartum);
       continue;
     }
@@ -68,6 +72,7 @@ export function setCustomServices(list) {
       Object.assign(getService(s.id), { name: s.name, short: s.short, about: s.about || BUILT_IN.get(s.id).about, removed: !!s.removed });
       if (s.removed) { delete rules.pregnancy[s.id]; delete rules.postpartum[s.id]; }
       if (CLASS_SERVICES.includes(s.id) && s.group) getService(s.id).group = withLabel(allDays(s.id, s.group)); // class times set in the dashboard
+      if (s.options?.length) packages.consultation[s.id] = s.options; // sessions and prices set in the dashboard
       continue;
     }
     services.push({ id: s.id, name: s.name, short: s.short, about: s.about, kind: 'expert', icon: s.icon || 'sparkles', custom: true, active: s.active,
@@ -287,9 +292,9 @@ export const yogaSwapOptions = (pkg) => pkg?.yogaSwap ?? [];
 export const swapFrom = (pkg) => pkg?.swapFrom ?? 'postnatal-yoga';
 export const swapWhat = (pkg) => (swapFrom(pkg) === 'postnatal-yoga' ? 'yoga classes' : `${(getService(swapFrom(pkg))?.short ?? swapFrom(pkg)).toLowerCase()} sessions`);
 
-export const expertsForService = (serviceId) => professionals.filter((p) => p.active !== false && p.services.includes(serviceId));
 // Every active expert (the team from the admin dashboard; a live app never has the built-in sample ones), in the
 // dashboard's order, and what each one offers as set there: "Lactation, Nutrition".
 export const activeExperts = () => professionals.filter((p) => p.role === 'consultant' && p.active !== false && !p.removed);
 export const expertLabel = (p) => (p.services ?? []).filter((id) => id !== 'free-consult')
   .map((id) => getService(id)?.name.replace(/ (Consultation|Guidance)$/, '')).filter(Boolean).join(', ');
+export const expertsForService = (serviceId) => professionals.filter((p) => p.active !== false && p.services.includes(serviceId));
