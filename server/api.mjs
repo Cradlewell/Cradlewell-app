@@ -2429,6 +2429,11 @@ route('POST', '/api/admin/pros', async ({ body }) => {
   const p = cleanPro(body);
   const classes = p.role === 'nurse' ? {} : cleanClasses(body.classes, p.services);
   contactFree(p, await loadPros());
+  return { id: await addPro(p, classes) };
+});
+// Adds a checked nurse or expert (cleanPro, contactFree): the next ID, at the end of the list. The app, the nurse app
+// and the experts dashboard all read this same table, so they show her at their next reload.
+async function addPro(p, classes = {}) {
   const prefix = p.role === 'nurse' ? 'CW-N-' : 'CW-E-';
   // In one transaction with the rows locked, so two people adding at the same moment get different IDs.
   await tx(async (conn) => {
@@ -2446,8 +2451,8 @@ route('POST', '/api/admin/pros', async ({ body }) => {
   });
   await saveClassTimes(classes);
   await loadPros();
-  return { id: p.id };
-});
+  return p.id;
+}
 
 route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   const pros = await loadPros();
@@ -3039,6 +3044,49 @@ route('GET', '/api/admin/nurse-requests', async () => {
       documents: files.filter((f) => f.account_id === r.id).map((f) => ({ name: f.kind === 'photo' ? 'Photo' : f.name, url: base + f.path })) };
   });
 });
+// Approve: she is added as a nurse at once, from the profile she sent in the nurse app (name, mobile, email,
+// qualification, experience, specialisation, photo), working day and night shifts with Sunday off; the care team can
+// change any of it later in Nurses. Her nurse app lets her in at its next open. A nurse here already with her mobile
+// number is linked instead of added twice. A detail the nurse form refuses (e.g. her email) is sent back to fix in the form.
+route('POST', '/api/admin/nurse-requests/:id/approve', async ({ params }) => {
+  const [[a]] = await db().query("SELECT id, phone, profile_json FROM nurse_accounts WHERE id = ? AND status = 'pending'", [params.id]).catch(() => [[null]]);
+  if (!a) throw fail(404, 'This request was already answered. Reload the page.');
+  const f = (() => { try { return JSON.parse(a.profile_json || '{}'); } catch { return {}; } })();
+  const pros = await loadPros();
+  let id = pros.find((x) => x.role === 'nurse' && mobile10(x.phone) === a.phone)?.id;
+  if (!id) {
+    const p = cleanPro({ role: 'nurse', name: f.fullName, phone: a.phone, email: f.email, qualification: f.qualification, experience: f.experience,
+      specialisations: f.specialization ? [f.specialization] : [], shiftTypes: ['day', 'night'], weeklyOff: [0], active: true });
+    contactFree(p, pros);
+    p.photo = await nursePhoto(a.id);
+    id = await addPro(p);
+  }
+  const [[other]] = await db().query('SELECT id FROM nurse_accounts WHERE nurse_id = ? AND id <> ?', [id, a.id]);
+  if (other) throw fail(409, `${pros.find((x) => x.id === id)?.name ?? 'That nurse'} already uses the nurse app with another mobile number. Dismiss this request, or change her number in Nurses first.`);
+  await db().query("UPDATE nurse_accounts SET nurse_id = ?, status = 'approved', decided_at = NOW() WHERE id = ? AND status = 'pending'", [id, a.id]);
+  await bumpVersion();
+  return { id };
+});
+// Her photo from the nurse app (kept by the nurse server), saved here as an uploaded photo. '' when there is none or
+// it cannot be read: the app then shows her initials, and the care team can upload one in Nurses.
+async function nursePhoto(accountId) {
+  try {
+    const [[f]] = await db().query("SELECT path FROM nurse_account_files WHERE account_id = ? AND kind = 'photo' ORDER BY id DESC LIMIT 1", [accountId]);
+    if (!f) return '';
+    const base = (process.env.NURSE_ADMIN_URL || 'http://localhost:5180').replace(/\/$/, '');
+    const r = await fetch(base + f.path, { signal: AbortSignal.timeout(10e3) });
+    if (!r.ok) return '';
+    const buf = Buffer.from(await r.arrayBuffer());
+    const ext = buf[0] === 0xff && buf[1] === 0xd8 ? 'jpg' : buf[0] === 0x89 && buf[1] === 0x50 ? 'png'
+      : buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP' ? 'webp' : null;
+    if (!ext || buf.length > 5 * 1024 * 1024) return '';
+    await mkdir(fromRoot('assets/uploads'), { recursive: true });
+    const path = `assets/uploads/pro-${randomBytes(6).toString('hex')}.${ext}`;
+    await writeFile(fromRoot(path), buf);
+    return path;
+  } catch { return ''; }
+}
+
 // Dismiss: her profile is not approved (her nurse app says so).
 route('DELETE', '/api/admin/nurse-requests/:id', async ({ params }) => {
   await db().query("UPDATE nurse_accounts SET status = 'rejected', decided_at = NOW() WHERE id = ? AND status = 'pending'", [params.id]);

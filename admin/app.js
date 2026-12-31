@@ -2020,7 +2020,8 @@ function NurseRequests() {
 }
 
 // New nurses who signed up in the nurse app with their own mobile number (the nurse server keeps their profiles in this
-// database). Approve opens the nurse form with her details; once saved she can use the app at her next open.
+// database). Approve adds her to the nurses at once with the details she sent, so the app shows her to families and her
+// nurse app lets her in. If a detail needs fixing (e.g. her email), the nurse form opens with her details instead.
 function ProfileRequests() {
   const state = useData('/admin/nurse-requests');
   const pros = useData('/admin/pros');
@@ -2032,6 +2033,14 @@ function ProfileRequests() {
   const day = (ms) => new Date(ms).toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
   const since = when === '' ? '' : day(Date.now() - Number(when) * 864e5);
   const rows = d.filter((r) => String(r.lastSeen).slice(0, 10) >= since && matches([r.name, r.mobile, r.email], q));
+  const approve = async (r) => {
+    if (!await ask(`Approve ${r.name || 'this nurse'}? She is added to your nurses now, families can book her, and her nurse app lets her in.`, 'Approve')) return;
+    try {
+      await api(`/admin/nurse-requests/${r.id}/approve`, { method: 'POST', body: {} });
+      toast(`${r.name || 'The nurse'} is added to Nurses.`);
+      refreshAll();
+    } catch (e) { toast(`${e.message} Check her details and save.`); setEdit({ role: 'nurse', name: r.name, phone: r.mobile, email: r.email }); }
+  };
   const dismiss = async (r) => (await ask(`Dismiss ${r.name || 'this request'}? Her nurse app will say her profile was not approved.`, 'Dismiss'))
     && act(() => api(`/admin/nurse-requests/${r.id}`, { method: 'DELETE' }), 'Request dismissed.');
   return html`
@@ -2047,7 +2056,7 @@ function ProfileRequests() {
         <td>${r.mobile}</td><td>${r.email}</td>
         <td class="small">${r.documents?.length ? r.documents.map((x) => html`<div><a class="link" href=${x.url} target="_blank" rel="noopener noreferrer">${x.name}</a></div>`) : html`<span class="muted">None</span>`}</td>
         <td style="text-align:right;white-space:nowrap">
-          <button class="btn sm primary" onClick=${() => setEdit({ role: 'nurse', name: r.name, phone: r.mobile, email: r.email })}><${Icon} name="user-check" size=${15} />Approve</button>
+          <button class="btn sm primary" onClick=${() => approve(r)}><${Icon} name="user-check" size=${15} />Approve</button>
           <button class="btn sm danger" style="margin-left:6px" onClick=${() => dismiss(r)}>Dismiss</button>
         </td>
       </tr>`)}

@@ -295,6 +295,45 @@ await step('shift timings in a package', async () => {
   check('    A timing can be deleted from the package form', gone);
 });
 
+// A nurse who signed up in the nurse app (the nurse server's nurse_accounts in this database): Approve adds her to the
+// nurses at once with the details she sent, and marks her account approved; a second Approve is refused. A request from
+// a mobile number that is already a nurse's links to her instead of adding her twice.
+await step('nurse sign-up approval', async () => {
+  const mysql = (await import('mysql2/promise')).default;
+  const { config } = await import('../server/db.mjs');
+  const c = await mysql.createConnection(config);
+  try {
+    await c.query(`CREATE TABLE IF NOT EXISTS nurse_accounts (id INT AUTO_INCREMENT PRIMARY KEY, phone CHAR(10) NOT NULL UNIQUE, nurse_id VARCHAR(20) NULL UNIQUE,
+      status VARCHAR(10) NOT NULL DEFAULT 'new', profile_json TEXT NULL, aadhaar VARCHAR(200) NULL, note VARCHAR(200) NULL, applied_change INT NULL,
+      created_at DATETIME NOT NULL, submitted_at DATETIME NULL, decided_at DATETIME NULL)`);
+    await c.query(`CREATE TABLE IF NOT EXISTS nurse_account_files (id INT AUTO_INCREMENT PRIMARY KEY, path VARCHAR(220) NOT NULL UNIQUE, account_id INT NOT NULL,
+      kind VARCHAR(10) NOT NULL, disk VARCHAR(80) NOT NULL, name VARCHAR(160) NOT NULL, type VARCHAR(120) NOT NULL, size INT NOT NULL, created_at DATETIME NOT NULL)`);
+    const profile = { fullName: 'Lakshmi Approve', email: 'lakshmi.approve@example.com', qualification: 'GNM', experience: '4', specialization: 'Newborn care' };
+    const [ins] = await c.query("INSERT INTO nurse_accounts (phone, status, profile_json, created_at, submitted_at) VALUES ('9000011122', 'pending', ?, NOW(), NOW())", [JSON.stringify(profile)]);
+    const listed = await http('/admin/nurse-requests');
+    const ok = await http(`/admin/nurse-requests/${ins.insertId}/approve`, 'POST', {});
+    const pros = (await http('/admin/pros')).pros ?? [];
+    const n = pros.find((x) => x.id === ok.id);
+    const [[acc]] = await c.query('SELECT status, nurse_id FROM nurse_accounts WHERE id = ?', [ins.insertId]);
+    check('14 Approving a nurse who signed up in the nurse app adds her to Nurses at once, with what she sent, and approves her account',
+      listed.some?.((r) => r.id === ins.insertId) && /^CW-N-\d+$/.test(ok.id ?? '') && n?.name === 'Lakshmi Approve' && n.role === 'nurse' && n.phone === '9000011122'
+        && n.email === 'lakshmi.approve@example.com' && n.qualification === 'GNM' && n.experience === 4 && n.active !== false
+        && acc.status === 'approved' && acc.nurse_id === ok.id, `${JSON.stringify(ok)} ${JSON.stringify(n)} ${JSON.stringify(acc)}`);
+    const again = await http(`/admin/nurse-requests/${ins.insertId}/approve`, 'POST', {});
+    const app = (await http('/app/state?customer=CW-C-0101')).shared?.pros ?? [];
+    check('    Families see her in the app; approving twice is refused', /already answered/.test(again.error ?? '') && app.some((x) => x.id === ok.id), `${JSON.stringify(again)} ${app.length}`);
+    // A nurse the care team added by hand (no nurse app yet) signs up with her own number: linked, not added twice.
+    const knownPhone = '9000011144';
+    const hand = await http('/admin/pros', 'POST', { role: 'nurse', name: 'Kamala Byhand', phone: knownPhone, email: 'kamala.byhand@example.com', designation: 'Newborn Nurse', shiftTypes: ['day'] });
+    const known = { id: hand.id, name: 'Kamala Byhand' };
+    const [dup] = await c.query("INSERT INTO nurse_accounts (phone, status, profile_json, created_at, submitted_at) VALUES (?, 'pending', ?, NOW(), NOW())",
+      [knownPhone, JSON.stringify({ ...profile, fullName: known.name, email: 'other.mail@example.com' })]);
+    const linked = await http(`/admin/nurse-requests/${dup.insertId}/approve`, 'POST', {});
+    const count = ((await http('/admin/pros')).pros ?? []).filter((x) => x.role === 'nurse').length;
+    check('    A request from a nurse already here is linked to her, not added twice', linked.id === known.id && count === pros.filter((x) => x.role === 'nurse').length + 1, `${JSON.stringify(linked)} ${count}`);
+  } finally { await c.end(); }
+});
+
 const errors = p.errors.filter((e) => !/favicon|Unauthorized|Conflict/.test(e)); // 401/409 come from the deliberate wrong-password and refused-removal checks
 console.log(results.join('\n'));
 console.log(`\n${results.filter((r) => r.startsWith('PASS')).length}/${results.length} passed${errors.length ? `, JS errors: ${errors.join(' | ')}` : ''}`);
