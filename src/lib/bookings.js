@@ -456,9 +456,10 @@ export function scheduleClasses(db, { bookingId, serviceId, date, start, calOpen
 
 // Last day for a class booking's classes (classValidDays, counted from its first class: day 1), or null when the
 // class has no such limit. sessions: the booking's classes of that service; first: a first class not booked yet.
+// A class the family moved counts from where it was booked, so moving the first class never stretches the time.
 function classWindow(sessions, serviceId, total, first = null) {
   const days = classValidDays(serviceId, total);
-  const start = [...sessions.filter((s) => !s.makeupFor).map((s) => s.date), ...(first ? [first] : [])].sort()[0];
+  const start = [...sessions.filter((s) => !s.makeupFor).map((s) => s.rescheduledFrom?.date ?? s.date), ...(first ? [first] : [])].sort()[0];
   return days && start ? addDays(start, days - 1) : null;
 }
 
@@ -862,7 +863,7 @@ const reschedulesUsed = (session) => session.rescheduleCount ?? (session.resched
 export const reschedulesLeft = (session) => Math.max(0, MAX_RESCHEDULES - reschedulesUsed(session));
 
 export function canReschedule(session, now) {
-  return session.mode === 'online' && !session.group && displayStatus(session, now) === 'confirmed'
+  return session.mode === 'online' && displayStatus(session, now) === 'confirmed'
     && reschedulesLeft(session) > 0 && absMin(now.date, now.time) < rescheduleDeadline(session);
 }
 // Why a session cannot be rescheduled, for the screens.
@@ -876,6 +877,24 @@ const calSeat = (cals, date) => { const c = cals?.find((x) => x.date === date); 
 // Hashboard without a link: none here (Hashboard emails it to the family).
 const calMeetUrl = (cal) => (/^https?:\/\//.test(cal.location ?? '') ? cal.location : isHashboardUid(cal.uid) ? null : `https://app.cal.com/booking/${cal.uid}`);
 const calName = (uid) => (isHashboardUid(uid) ? 'Hashboard' : 'Cal.com');
+
+function moveClass(db, s, date, time, now, { open = null, seat = null, link = null } = {}) {
+  const m = classMoveDays(db, s, now, open);
+  if (!m.dates.length) return { db, error: `There is no other ${s.title} day you can move to${m.limit ? ` before ${fmtDate(m.limit, 'short')}` : ''}. Please call us.` };
+  if (!m.dates.includes(date) || time !== m.start) return { db, error: 'That class is not open to you. Choose one of the class days shown.' };
+  const moved = { ...s, date, start: m.start, end: m.end,
+    // The new day's meeting: her Cal.com seat, else the link the others have, else the placeholder (the experts
+    // dashboard gives her that day's class meeting) when the old link was made for the old day only.
+    ...(seat ? { meetUrl: calMeetUrl(seat), calUid: seat.uid, calSeatUid: seat.seatUid }
+      : { calUid: undefined, calSeatUid: undefined, ...(link?.meetUrl ? { meetUrl: link.meetUrl, xdLink: link.xdLink || undefined }
+        : { meetUrl: s.calUid || s.xdLink ? DEMO_MEET_URL : s.meetUrl ?? DEMO_MEET_URL, xdLink: undefined }) }),
+    rescheduledFrom: s.rescheduledFrom ?? { date: s.date, start: s.start, end: s.end }, rescheduledAt: now.date, rescheduleCount: reschedulesUsed(s) + 1 };
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((x) => (x.id === s.id ? moved : x)),
+    bookings: next.bookings.map((b) => (b.id === s.bookingId && b.validUntil && date > b.validUntil ? { ...b, validUntil: date } : b)) };
+  next = note(next, n, 'rescheduled', 'Class moved', `${s.title} moved to ${fmtDate(date, 'short')}, ${fmtTime(m.start)}, with the others in that day's class.`, `/appointment/${s.id}`, now);
+  return { db: next, session: moved };
+}
 
 // The care team moves an online session (the families' limits do not apply: any time before it ends, as often as needed).
 // external: other families' sessions with this expert and the times the care team blocked.
@@ -913,13 +932,30 @@ export function adminCancelSession(db, sessionId, now) {
   return { db: next, session: s };
 }
 
+// A group class (yoga, Garbha Samskar) moves to another day of the same class: same teacher, same time, with the
+// others in that day's class. These are the days: from today up to her last day (prenatal yoga: inside her valid days,
+// classWindow; other classes: the next 60 days), not when the teacher is on leave or the family already has a session
+// then. open: the teacher's Cal.com free times (a day Cal.com does not offer, or a full class, is left out).
+export function classMoveDays(db, session, now, open = null) {
+  const s = session;
+  const cls = s?.group && classAt(planClass(s.serviceId, s.of, s.date, s.start), s.start);
+  if (!cls) return { dates: [] };
+  const mine = db.sessions.filter((x) => x.bookingId === s.bookingId && x.serviceId === s.serviceId && x.status !== 'cancelled');
+  const limit = classWindow(mine, s.serviceId, s.of), until = limit ?? addDays(now.date, 60);
+  const dates = classDates(db, now, cls, getPerson(s.proId), 60, until, s.title, now.date, open).dates.filter((d) => d !== s.date);
+  return { dates, start: cls.start, end: cls.end, until, limit };
+}
+
 // Moves one session to a new date/time with the same expert. Keeps where it was originally booked.
 // cal: the move on Cal.com (Cal.com checks the expert is free). The server moves it there only after this
 // function accepted the same change, so the 1-hour cutoff and the package end are always checked first.
-export function rescheduleSession(db, sessionId, date, time, now, cal = null) {
+// A group class (cls, set by the server): { open, seat, link }: the teacher's Cal.com free times, the family's seat in
+// the new day's class on Cal.com, and the meeting link the others in that class already have (see makeupClass).
+export function rescheduleSession(db, sessionId, date, time, now, cal = null, cls = {}) {
   const s = db.sessions.find((x) => x.id === sessionId);
   if (!s) return { db, error: 'Appointment not found.' };
   if (!canReschedule(s, now)) return { db, error: rescheduleClosedText(s) };
+  if (s.group) return moveClass(db, s, date, time, now, cls);
   if (!validDateTime(date, time)) return { db, error: 'Choose a date and time.' };
   if (absMin(date, time) <= absMin(now.date, now.time)) return { db, error: 'That time has passed. Please choose another time.' };
   const pro = getPerson(s.proId);

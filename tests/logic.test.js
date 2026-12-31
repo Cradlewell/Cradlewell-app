@@ -309,13 +309,15 @@ describe('rescheduling', () => {
     const s = db.sessions.find((x) => x.id === 'CW-S-1008');
     expect(rescheduleSession(db, s.id, '2026-12-02', '10:00', NOW).error).toContain('has passed');
   });
-  it('refuses a badly written date, a past time even on Cal.com, and moving a group yoga class', () => {
+  it('refuses a badly written date, a past time even on Cal.com, and a group class only to its own class days', () => {
     const s = db.sessions.find((x) => x.id === 'CW-S-1008');
     expect(rescheduleSession(db, s.id, '2026-12-9', '10:00', NOW).error).toContain('Choose a date');
     expect(rescheduleSession(db, s.id, '2026-12-40', '10:00', NOW).error).toContain('Choose a date');
     const cal = { uid: 'c1', date: '2026-11-01', start: '03:00', end: '03:45' };
     expect(rescheduleSession(db, s.id, '2026-11-01', '03:00', NOW, cal).error).toContain('has passed');
-    expect(canReschedule({ ...s, group: true }, NOW)).toBe(false);
+    // A group class can move now, but only to a day of its own class (see the yoga class move test).
+    const g = { ...s, group: true, serviceId: 'prenatal-yoga', of: 8 };
+    expect(rescheduleSession({ ...db, sessions: db.sessions.map((x) => (x.id === s.id ? g : x)) }, s.id, '2026-12-23', '10:00', NOW).error).toMatch(/class day|day you can move to/);
   });
 });
 
@@ -1046,6 +1048,34 @@ describe('pregnancy combination packages', () => {
     // Other services keep no such limit.
     const gs = { ...ses[4], id: 'GS-1', serviceId: 'garbha-samskar', makeup: undefined };
     expect(makeupClass({ ...one.db, sessions: [...one.db.sessions, gs] }, 'GS-1', later).skip).toBe(true);
+  });
+  it('a family moves one yoga class to another class day: same time, inside her valid days, with that day\'s class link', async () => {
+    const { rescheduleSession, classMoveDays } = await import('../src/lib/bookings.js');
+    const base = buildSeed('new');
+    // 8 classes on Tuesdays and Thursdays at 6:30 PM from Thu 10 Dec: 10, 15, 17, 22, 24, 29, 31 Dec and 5 Jan; done by 13 Jan.
+    const one = confirmConsultBooking(base, { serviceId: 'prenatal-yoga', proId: 'CW-E-004', optionId: 'pyoga-8', date: '2026-12-10', time: '18:30', sessions: [] }, { now: NOW, method: 'UPI' });
+    const ses = one.db.sessions.filter((s) => s.bookingId === one.booking.id);
+    const later = { date: '2026-12-23', time: '09:00' };
+    // From 24 Dec: only the class days she has no class on, up to 13 Jan.
+    const m = classMoveDays(one.db, ses[4], later);
+    expect(m.dates).toEqual(['2027-01-07', '2027-01-12']);
+    expect(`${m.start} ${m.limit}`).toBe('18:30 2027-01-13');
+    expect(rescheduleSession(one.db, ses[4].id, '2026-12-29', '18:30', later).error).toContain('Choose one of the class days');
+    expect(rescheduleSession(one.db, ses[4].id, '2027-01-07', '08:00', later).error).toContain('Choose one of the class days');
+    const out = rescheduleSession(one.db, ses[4].id, '2027-01-07', '18:30', later);
+    expect(`${out.session.date} ${out.session.start}-${out.session.end} ${out.session.rescheduledFrom.date} ${out.session.rescheduleCount}`).toBe('2027-01-07 18:30-19:30 2026-12-24 1');
+    expect(out.db.notifications[0].title).toBe('Class moved');
+    // Her link: the one the others in that day's class have; a link made for the old day's meeting becomes the placeholder.
+    const withLink = (patch, link) => rescheduleSession({ ...one.db, sessions: one.db.sessions.map((s) => (s.id === ses[4].id ? { ...s, ...patch } : s)) }, ses[4].id, '2027-01-07', '18:30', later, null, { link }).session;
+    expect(`${withLink({ meetUrl: 'https://zoom.us/j/1', xdLink: true }).meetUrl} ${withLink({ meetUrl: 'https://zoom.us/j/1', xdLink: true }).xdLink}`).toBe('https://meet.google.com/ undefined');
+    expect(withLink({ meetUrl: 'https://zoom.us/j/1', xdLink: true }, { meetUrl: 'https://zoom.us/j/9', xdLink: true }).meetUrl).toBe('https://zoom.us/j/9');
+    // Moving the first class later never stretches her 35 days: they still count from 10 Dec.
+    const early = { date: '2026-12-09', time: '09:00' };
+    const first = rescheduleSession(one.db, ses[0].id, '2027-01-12', '18:30', early);
+    expect(first.error).toBe(undefined);
+    expect(classMoveDays(first.db, ses[1], early).limit).toBe('2027-01-13');
+    // Not within an hour of the class.
+    expect(rescheduleSession(one.db, ses[4].id, '2027-01-07', '18:30', { date: '2026-12-24', time: '18:00' }).error).toContain('no longer be rescheduled');
   });
   it('experts on Cal.com: a family with a 10 AM session cannot book or move another expert to 10 AM', async () => {
     const { confirmConsultBooking, rescheduleSession } = await import('../src/lib/bookings.js');

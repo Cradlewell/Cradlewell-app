@@ -231,6 +231,19 @@ try {
   check('14 Marked present after all: the extra class and its Cal.com seat are cancelled', m3.find((s) => s.id === extra?.id)?.status === 'cancelled'
     && cancels.slice(x0).some((x) => x.seatUid === extra?.calSeatUid), `${JSON.stringify(m3.find((s) => s.id === extra?.id))} ${JSON.stringify(cancels.slice(x0))}`);
 
+  // She moves her 14 Jan class herself (Reschedule): only a day of her own class Cal.com still offers. Tue 22 Dec is full
+  // and 13 Jan is not a class day: refused, nothing booked. Tue 19 Jan: a seat there, and her 14 Jan seat is freed.
+  const last = mc[7], r0 = made, y0 = cancels.length;
+  const full = await act(M, 'reschedule', { sessionId: last.id, date: '2026-12-22', time: '18:30' });
+  const off = await act(M, 'reschedule', { sessionId: last.id, date: '2027-01-13', time: '18:30' });
+  const mv = await act(M, 'reschedule', { sessionId: last.id, date: '2027-01-19', time: '18:30' });
+  await sleep(300);
+  const moved = (await classesOf(M, mid)).find((s) => s.id === last.id);
+  check('15 She moves a class to another class day: refused on a full day or a day with no class; else a new Cal.com seat, and the old seat freed',
+    full.status === 409 && off.status === 409 && mv.status === 200 && moved?.date === '2027-01-19' && moved.start === '18:30' && !!moved.calSeatUid
+      && moved.calSeatUid !== last.calSeatUid && made === r0 + 1 && cancels.slice(y0).some((x) => x.seatUid === last.calSeatUid),
+    `${full.status} ${off.status} ${mv.status} ${mv.data.error ?? ''} ${JSON.stringify(moved)} made=${made - r0} ${JSON.stringify(cancels.slice(y0))}`);
+
   // Deleting a family frees only her seats.
   const e0 = cancels.length;
   const gone = await admin(`/api/admin/customers/${A.customerId}`, { method: 'DELETE' });

@@ -5,7 +5,7 @@ import { useStore } from '../../store.js';
 import { Empty, TopBar, ProLine, DateStrip, Avatar, Progress, StatusChip, joinState } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, addDays } from '../../lib/dates.js';
 import { getPerson, getService, bookingTitle, expertsForService, sessionMinutes } from '../../lib/catalog.js';
-import { displayStatus, canReschedule, rescheduleClosedText, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
+import { displayStatus, canReschedule, rescheduleClosedText, classMoveDays, expertCtx, nursingPlans, careSummary, packageProgress, sessionsToSchedule, classesToPlan, yogaTeacher, bookedBySelf, itemName, nextSwapSession, waitingOn } from '../../lib/bookings.js';
 import { NursingCareCard } from './nursing-care.js';
 import { chatContact } from '../../lib/sync.js';
 import { daySlots, dayStatus } from '../../lib/slots.js';
@@ -330,9 +330,11 @@ export function Reschedule({ id }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const s = db.sessions.find((x) => x.id === id);
-  // Booked on Cal.com: show the expert's real free times and move the booking there too.
-  const cal = useCalSlots(s?.calUid ? getPerson(s.proId) : null, now.date);
+  // Booked on Cal.com: show the expert's real free times and move the booking there too. A group class with a teacher
+  // on Cal.com: the class days Cal.com still offers.
+  const cal = useCalSlots(s?.calUid || s?.group ? getPerson(s.proId) : null, now.date, s?.group ? 60 : 21);
   if (!s) return html`<div><${TopBar} title="Reschedule" /><div class="page"><${Empty} title="Appointment not found." /></div></div>`;
+  if (s.group) return html`<${MoveClass} s=${s} cal=${cal} />`;
   const pro = getPerson(s.proId);
   const duration = toMin(s.end) - toMin(s.start);
   const lastDay = db.bookings.find((b) => b.id === s.bookingId)?.validUntil; // a package session cannot move past the package's end
@@ -377,6 +379,47 @@ export function Reschedule({ id }) {
           <div class="sticky-cta">
             <button class="btn primary block" disabled=${!date || !time || busy} onClick=${confirm}>
               ${busy ? html`<span class="spin"></span> Moving…` : date && time ? `Confirm ${fmtDate(date, 'short')} · ${fmtTime(time)}` : 'Confirm new time'}
+            </button>
+          </div>`}
+    </div>
+  </div>`;
+}
+
+// A group class (yoga, Garbha Samskar): moved to another day of the same class, at the same time, with the others
+// in that day's class (classMoveDays).
+function MoveClass({ s, cal }) {
+  const { db, now, reschedule } = useStore();
+  const [date, setDate] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const pro = getPerson(s.proId);
+  const allowed = canReschedule(s, now);
+  const m = classMoveDays(db, s, now, cal?.status === 'ready' ? cal.slots : null);
+  const confirm = () => {
+    setError(null);
+    setBusy(true);
+    reschedule(s.id, date, m.start).then((out) => { setBusy(false); if (out.error) setError(out.error); else replace(`/appointment/${s.id}/rescheduled`); });
+  };
+  return html`<div>
+    <${TopBar} title="Reschedule" />
+    <div class="page">
+      <div class="card stack-sm">
+        <${ProLine} person=${pro} sub=${s.title} />
+        <div class="small"><span class="muted">Currently:</span> <strong>${fmtDate(s.date, 'long')} · ${fmtTimeRange(s.start, s.end)}</strong></div>
+      </div>
+      ${!allowed ? html`<div class="alert bad small" role="alert"><${Icon} name="clock" size=${18} /><span>${rescheduleClosedText(s)}</span></div>`
+        : cal?.status === 'loading' ? html`<div class="row small muted" role="status"><span class="spin"></span> Loading the class days…</div>`
+        : html`
+          <div class="section-title">Choose another class day</div>
+          <p class="small muted">Same time, ${fmtTimeRange(m.start ?? s.start, m.end ?? s.end)}, with the others in that day's class.${m.limit ? ` All your classes must be done by ${fmtDate(m.limit, 'short')}.` : ''}</p>
+          ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
+          ${m.dates.length ? html`<div class="slots">
+            ${m.dates.map((d) => html`<button class=${`slot ${date === d ? 'selected' : ''}`} aria-pressed=${date === d} onClick=${() => { setDate(d); setError(null); }}>${fmtDate(d, 'weekdayShort')}, ${fmtDate(d, 'short')}</button>`)}
+          </div>` : html`<p class="muted small">There is no other class day you can move to${m.limit ? ` before ${fmtDate(m.limit, 'short')}` : ''}. Please call us.</p>`}
+          ${error && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${error}</span></div>`}
+          <div class="sticky-cta">
+            <button class="btn primary block" disabled=${!date || busy} onClick=${confirm}>
+              ${busy ? html`<span class="spin"></span> Moving…` : date ? `Move to ${fmtDate(date, 'short')} · ${fmtTime(m.start)}` : 'Choose a class day'}
             </button>
           </div>`}
     </div>

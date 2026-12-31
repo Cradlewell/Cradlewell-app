@@ -938,6 +938,7 @@ const ACTIONS = {
   },
   async reschedule(d, { sessionId, date, time }, ctx) {
     const s = d.sessions.find((x) => x.id === sessionId);
+    if (s?.group) return moveGroupClass(d, s, date, time, ctx);
     if (!s?.calUid) return rescheduleSession(d, sessionId, date, time, ctx.now, null);
     // Booked on Cal.com: the app's rules first (1 hour before, not finished, package end), then the move there.
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || !/^\d{2}:\d{2}$/.test(time ?? '')) return { error: 'Choose a date and time.' };
@@ -1798,6 +1799,38 @@ export async function makeupTick() {
   finally { makingUp = false; }
 }
 
+// The family moves one group class to another class day (rescheduleSession checks which days). A teacher on Cal.com:
+// only days Cal.com offers, a seat in the new class (kept across a database retry, given back if nothing is saved), and
+// the old seat freed once the move is saved. Else the meeting link the others in that class already have.
+async function moveGroupClass(d, s, date, time, ctx) {
+  const pro = await calEventOf(s.proId, ctx.conn);
+  if (!pro) {
+    const trial = rescheduleSession(d, s.id, date, time, ctx.now);
+    if (trial.error) return trial;
+    const link = await classLinkOf(s.proId, s.serviceId, trial.session.date, trial.session.start, d.customer.id, ctx.conn);
+    return rescheduleSession(d, s.id, date, time, ctx.now, null, { link });
+  }
+  const open = ctx.once.open ??= await calOpenTimesFor(d.customer.id, pro, ctx.now.date);
+  const trial = rescheduleSession(d, s.id, date, time, ctx.now, null, { open });
+  if (trial.error) return trial;
+  const seat = ctx.once.seat ??= await calBook(pro, d.customer.id, trial.session.date, trial.session.start, s.title, ctx.conn);
+  if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats'); delete ctx.once.seat; throw fail(409, `${pro.name}'s Cal.com event has no seats. Please call us.`); }
+  ctx.undo.push(() => calCancel(seat.uid, 'Class move not completed in the Cradlewell app', seat.seatUid));
+  if (s.calUid) ctx.after.push(() => calCancel(s.calUid, `Family moved this class to ${fmtDate(trial.session.date, 'short')} in the Cradlewell app`, s.calSeatUid));
+  return rescheduleSession(d, s.id, date, time, ctx.now, null, { open, seat });
+}
+
+// The meeting link the other families in a class (teacher, service, day, time) already have: made by the experts
+// dashboard (xdLink) or given by the expert. null when nobody else has a real one yet.
+async function classLinkOf(proId, serviceId, date, start, customerId, conn = db()) {
+  const [[o]] = await conn.query(
+    `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS meetUrl, JSON_EXTRACT(data, '$.xdLink') = CAST('true' AS JSON) AS xdLink FROM sessions
+     WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' AND customer_id <> ?
+       AND JSON_EXTRACT(data, '$.meetUrl') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) <> ? LIMIT 1`,
+    [proId, serviceId, date, start, customerId, DEMO_MEET_URL]);
+  return o ? { meetUrl: o.meetUrl, xdLink: !!Number(o.xdLink) } : null;
+}
+
 async function giveMakeup(r) {
   // A teacher on Cal.com: only a class day Cal.com still offers, and a seat in it, as when the classes were booked.
   const pro = await calEventOf(r.pro_id);
@@ -1815,12 +1848,7 @@ async function giveMakeup(r) {
   let link = null;
   if (!seat) {
     const trial = makeupClass(await loadCustomer(r.customer_id), r.id, now(), open);
-    const [[o]] = trial.session ? await db().query(
-      `SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) AS meetUrl, JSON_EXTRACT(data, '$.xdLink') = CAST('true' AS JSON) AS xdLink FROM sessions
-       WHERE pro_id = ? AND service_id = ? AND date = ? AND start = ? AND status <> 'cancelled' AND customer_id <> ?
-         AND JSON_EXTRACT(data, '$.meetUrl') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.meetUrl')) <> ? LIMIT 1`,
-      [r.pro_id, trial.session.serviceId, trial.session.date, trial.session.start, r.customer_id, DEMO_MEET_URL]) : [[]];
-    if (o) link = { meetUrl: o.meetUrl, xdLink: !!Number(o.xdLink) };
+    if (trial.session) link = await classLinkOf(r.pro_id, trial.session.serviceId, trial.session.date, trial.session.start, r.customer_id);
   }
   try {
     const out = await changeCustomer(r.customer_id, (data) => makeupClass(data, r.id, now(), open, seat, link));
