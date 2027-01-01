@@ -1883,11 +1883,13 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
           ? 'Families book from this Hashboard calendar: the days and times the expert takes sessions are set there. The Hashboard event must be free and ask no required questions. Hashboard emails the meeting link. Hashboard cannot cancel or move a booking for the app: do that in Hashboard.'
           : 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
         : 'The expert sets the days and times they take sessions in their own Cal.com or Hashboard account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>
-      ${liveCal && link?.kind !== 'hb' && html`<label class="f" style="margin-top:12px"><span>Cal.com API key <span class="muted" style="font-weight:400">(optional)</span></span>
+      ${liveCal && html`<label class="f" style="margin-top:12px"><span>${link?.kind === 'hb' ? 'Hashboard' : 'Cal.com'} API key <span class="muted" style="font-weight:400">(optional)</span></span>
         <input class="input" type="password" autocomplete="off" spellcheck="false" value=${f.calKey} disabled=${f.calKeyClear}
-          onInput=${set('calKey')} placeholder=${pro.calKeySet && !f.calKeyClear ? 'A key is saved. Paste a new one to replace it' : 'cal_live_…'} /></label>
+          onInput=${set('calKey')} placeholder=${pro.calKeySet && !f.calKeyClear ? 'A key is saved. Paste a new one to replace it' : link?.kind === 'hb' ? 'Her Hashboard API key' : 'cal_live_…'} /></label>
       ${pro.calKeySet && html`<label class="check" style="margin-top:6px"><input type="checkbox" checked=${f.calKeyClear} onChange=${(e) => setF((x) => ({ ...x, calKeyClear: e.target.checked, calKey: '' }))} /> Remove the saved key</label>`}
-      <p class="hint" style="margin:6px 0 0">From the expert's own Cal.com: Settings → Developer → API keys → New (no expiry). With it, the app books, moves and cancels their sessions as their own Cal.com account. It is checked with Cal.com when you save, kept on the server and never shown again.</p>`}`}
+      <p class="hint" style="margin:6px 0 0">${link?.kind === 'hb'
+        ? "The key Hashboard gives for the expert's Hashboard account. It is kept on the server and never shown again. Cancelling and moving Hashboard bookings from the app use it once Hashboard's API for that is connected; until then they stay on the Hashboard to-do list."
+        : "From the expert's own Cal.com: Settings → Developer → API keys → New (no expiry). With it, the app books, moves and cancels their sessions as their own Cal.com account. It is checked with Cal.com when you save, kept on the server and never shown again."}</p>`}`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

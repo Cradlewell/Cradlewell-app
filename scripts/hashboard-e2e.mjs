@@ -65,10 +65,10 @@ const login = await fetch(`${BASE}/api/admin/login`, { method: 'POST', headers: 
 const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
 const admin = (path, init = {}) => fetch(`${BASE}${path}`, { ...init, headers: { 'Content-Type': 'application/json', cookie } }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
 const proOf = async (id) => (await admin('/api/admin/pros')).data.pros.find((x) => x.id === id);
-const putLink = async (id, calUrl) => {
+const putLink = async (id, calUrl, more = {}) => {
   const p = await proOf(id);
   return admin(`/api/admin/pros/${id}`, { method: 'PUT', body: JSON.stringify({ ...p, key: p.key, phone: p.phone || '9845012349', email: p.email || 'expert@example.net',
-    workDays: p.schedule.workDays, slots: p.schedule.slots, calUrl }) });
+    workDays: p.schedule.workDays, slots: p.schedule.slots, calUrl, ...more }) });
 };
 const was = { e2: (await proOf('CW-E-002')).calUrl ?? '', e4: (await proOf('CW-E-004')).calUrl ?? '' };
 
@@ -135,6 +135,21 @@ try {
   const pay2 = await act(B, 'pay', consult('2026-12-05', '10:00'));
   check('09 A Hashboard event that takes payment on Hashboard is refused before booking', pay2.status === 409 && /takes payment/.test(pay2.data.error) && books().length === b1 && (await stored(B)).length === 0,
     `${pay2.status} ${pay2.data.error}`);
+
+  // Her Hashboard API key, typed in the expert form: kept on the server, never sent back; a Cal.com key is refused.
+  const HBKEY = 'hbk_test_secret_4821';
+  const kCal = await putLink('CW-E-002', 'https://cal.hashboard.in/hb-expert/lactation', { calKey: 'cal_live_nehatest12345' });
+  const kShort = await putLink('CW-E-002', 'https://cal.hashboard.in/hb-expert/lactation', { calKey: 'abc' });
+  const kOk = await putLink('CW-E-002', 'https://cal.hashboard.in/hb-expert/lactation', { calKey: HBKEY });
+  const kept = await proOf('CW-E-002');
+  const kSame = await putLink('CW-E-002', 'https://cal.hashboard.in/hb-expert/lactation');
+  const stillKept = (await proOf('CW-E-002')).calKeySet;
+  const kOther = await putLink('CW-E-002', 'https://cal.hashboard.in/someone-else/lactation');
+  check('10 Expert form: a Hashboard API key is saved (not a Cal.com key, not too short), kept when left empty, removed with another account',
+    kCal.status === 400 && /Hashboard/.test(kCal.data.error) && kShort.status === 400 && kOk.status === 200 && kept.calKeySet === true
+      && kSame.status === 200 && stillKept === true && kOther.status === 200 && (await proOf('CW-E-002')).calKeySet === false,
+    `${kCal.status} ${kShort.status} ${kOk.status} ${JSON.stringify(kOk.data).slice(0, 100)} ${kept.calKeySet} ${kSame.status} ${stillKept} ${kOther.status}`);
+  check('    The key is never sent back to the dashboard', !JSON.stringify(await admin('/api/admin/pros')).includes(HBKEY));
 } finally {
   await putLink('CW-E-002', was.e2);
   await putLink('CW-E-004', was.e4);

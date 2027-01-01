@@ -2383,21 +2383,25 @@ function cleanPro(b, existing) {
     p.prices = cleanPrices(b.prices, p.services);
     if (calLink(p.calUrl)?.kind === 'hb' && p.services.some(groupClass)) throw fail(400, 'Group classes need a Cal.com link: Hashboard cannot seat many families in one class.');
   }
-  // Her own Cal.com API key (her Cal.com → Settings → Developer → API keys). Only ever sent here, never back: left empty,
-  // the saved one stays; calKeyClear removes it. It belongs to the Cal.com account in her link, so it goes when the link
-  // stops being that account's (checked against Cal.com by checkCalKey before saving).
+  // Her own API key for the calendar in her link: Cal.com (her Cal.com → Settings → Developer → API keys) or Hashboard
+  // (given by Hashboard for her account). Only ever sent here, never back: left empty, the saved one stays; calKeyClear
+  // removes it. It belongs to the account in her link, so it goes when the link stops being that account's. A Cal.com key
+  // is checked against Cal.com by checkCalKey before saving; a Hashboard key is kept as given (Hashboard has no public
+  // check), for cancelling and moving her Hashboard bookings once Hashboard's API for that is connected.
   const link = calLink(p.calUrl);
   const given = String(b.calKey ?? '').trim();
-  if (given && link?.kind !== 'cal') throw fail(400, 'The API key is for a Cal.com booking link. Paste her Cal.com link first, or leave the key empty.');
-  if (given && !/^cal_(live|test)_[A-Za-z0-9]{8,200}$/.test(given)) throw fail(400, 'A Cal.com API key starts with cal_live_. Copy it again from her Cal.com: Settings → Developer → API keys.');
-  const sameAccount = existing && link?.kind === 'cal' && calLink(existing.calUrl)?.username?.toLowerCase() === link.username.toLowerCase();
+  if (given && !link) throw fail(400, 'The API key is for a Cal.com or Hashboard booking link. Paste her link first, or leave the key empty.');
+  if (given && link.kind === 'cal' && !/^cal_(live|test)_[A-Za-z0-9]{8,200}$/.test(given)) throw fail(400, 'A Cal.com API key starts with cal_live_. Copy it again from her Cal.com: Settings → Developer → API keys.');
+  if (given && link.kind === 'hb' && (/^cal_(live|test)_/.test(given) || !/^[\x21-\x7e]{8,255}$/.test(given))) throw fail(400, 'Paste the Hashboard API key for her Hashboard account (a Cal.com key does not work for Hashboard).');
+  const was = existing && calLink(existing.calUrl);
+  const sameAccount = !!(was && link && was.kind === link.kind && was.username.toLowerCase() === link.username.toLowerCase());
   p.calKey = given || (b.calKeyClear || (existing?.calKeySet && !sameAccount) ? '' : undefined);
   return p;
 }
 // A newly typed Cal.com API key must work and be the key of the Cal.com account in her booking link: a wrong key would
 // make Cal.com refuse even her free times.
 async function checkCalKey(p) {
-  if (!p.calKey) return;
+  if (!p.calKey || calLink(p.calUrl)?.kind !== 'cal') return;
   const me = await calFetch('/me', { key: p.calKey }).catch(() => null);
   if (!me) throw fail(400, 'Cal.com did not accept this API key. Copy it again from her Cal.com: Settings → Developer → API keys.');
   const link = calLink(p.calUrl);
