@@ -24,10 +24,10 @@ import rules from '../src/data/eligibility.js';
 import {
   schedulePackageSession, packageProgress, confirmConsultBooking, confirmNursingBooking, confirmPackageBooking, reserveNurse, nursingRequest,
   requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
-  bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession, makeupClass, undoMakeupClass,
+  bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession, makeupClass, undoMakeupClass, moveClassSessions,
 } from '../src/lib/bookings.js';
 import { daySlots, calTimes, slotsOn, worksOn } from '../src/lib/slots.js';
-import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, classDaysFor, MAKEUP_SERVICES, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
+import { classTimes, consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, classDaysFor, MAKEUP_SERVICES, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
 import { googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
 import { PACKAGE_TARGETS, BANNER_RATIOS, nursingTarget, withOffer } from '../src/lib/offers.js';
@@ -36,6 +36,7 @@ import { servedArea } from '../src/lib/areas.js';
 import { videoEmbed } from '../src/lib/video.js';
 import { calLink, isHashboardUid } from '../src/lib/callink.js';
 import { asksFeedback } from '../src/lib/feedback.js';
+import { weekOf, hoursOf, hoursForClassChange, slotsFromHours, classMoves } from '../src/lib/classhours.js';
 
 // Real current IST date and time, read on every call. A test server can pin it with CRADLEWELL_FIXED_CLOCK=1.
 const now = () => (process.env.CRADLEWELL_FIXED_CLOCK === '1' ? { ...DEMO_CLOCK } : realNowIST());
@@ -2434,8 +2435,9 @@ function cleanClasses(given, offered) {
 }
 async function saveClassTimes(classes) {
   const ids = Object.keys(classes);
-  if (!ids.length) return;
+  if (!ids.length) return { teachers: [], moved: 0, families: 0, onCal: 0 };
   const custom = await loadServices();
+  const before = Object.fromEntries(ids.map((id) => [id, classNow(id)]));
   for (const id of ids) {
     const g = classes[id];
     if (isBuiltIn(id)) {
@@ -2450,6 +2452,67 @@ async function saveClassTimes(classes) {
     }
   }
   await bumpVersion();
+  await loadServices();
+  const out = { teachers: [], moved: 0, families: 0, onCal: 0 };
+  for (const id of ids) {
+    const f = await followClassChange(id, before[id], classNow(id));
+    out.teachers.push(...f.teachers); out.moved += f.moved; out.families += f.families; out.onCal += f.onCal;
+  }
+  out.teachers = [...new Set(out.teachers)];
+  return out;
+}
+
+// A class's times changed here: the teachers' hours follow (followClassHours) and the classes families booked at an
+// old time that have not started move to its new time, on the same days (src/lib/bookings.js moveClassSessions;
+// each family is told). A time taken away with none in its place, or new days, leave the bookings as they are.
+// -> { teachers, moved (classes), families, onCal (classes booked through Cal.com, left to move there) }
+async function followClassChange(serviceId, before, after) {
+  const out = { teachers: await followClassHours(serviceId, before, after), moved: 0, families: 0, onCal: 0 };
+  if (!before || !after) return out;
+  await loadPros();
+  for (const m of classMoves(before, after).filter((x) => x.from && x.to)) {
+    const [rows] = await db().query(`SELECT DISTINCT customer_id FROM sessions WHERE service_id = ? AND start = ? AND status <> 'cancelled'
+      AND JSON_EXTRACT(data, '$.group') = true AND date >= ?`, [serviceId, m.from.start, now().date]);
+    for (const { customer_id: id } of rows) {
+      const r = await changeCustomer(id, (data) => moveClassSessions(data, serviceId, m.from, m.to, now()));
+      if (r.moved) { out.moved += r.moved; out.families += 1; }
+      out.onCal += r.onCal;
+    }
+  }
+  return out;
+}
+
+// A class as the app runs it now (its days and times), or null.
+const classNow = (id) => { const g = getService(id)?.group; return g ? { days: [...g.days], times: classTimes(g).map((t) => ({ start: t.start, end: t.end })) } : null; };
+const jsonOf = (v, d) => { if (v == null) return d; if (typeof v !== 'string') return v; try { return JSON.parse(v); } catch { return d; } };
+
+// A class's times changed here: each teacher of it on the Cradlewell calendar gets her weekly hours changed to match,
+// as her My times in the experts dashboard does when she moves the class (src/lib/classhours.js). Teachers on Cal.com
+// or HashCal keep their hours there. Her start times (professionals) and, when the experts dashboard is there, the
+// hours she typed (its xd_hours) both change. -> the names of the teachers whose hours changed.
+async function followClassHours(serviceId, before, after) {
+  if (!before || !after) return [];
+  const [pros] = await db().query("SELECT id, name, services, work_days, slots, day_slots, cal_url FROM professionals WHERE kind = 'expert'");
+  let typed = null; // the experts dashboard's hours, by expert; null: no experts dashboard
+  try { const [rows] = await db().query('SELECT pro_id, hours, step FROM xd_hours'); typed = new Map(rows.map((r) => [r.pro_id, { hours: jsonOf(r.hours, null), step: r.step }])); }
+  catch (e) { if (!noXdTable(e)) throw e; }
+  const out = [];
+  for (const p of pros) {
+    if (!jsonOf(p.services, []).includes(serviceId) || p.cal_url) continue;
+    const { hours, step } = hoursOf(weekOf(jsonOf(p.work_days, []), jsonOf(p.slots, []), jsonOf(p.day_slots, null)), typed?.get(p.id));
+    const next = hoursForClassChange(hours, before, after);
+    if (!next) continue;
+    const week = Object.fromEntries(Object.keys(next).map((d) => [d, slotsFromHours(next[d], step)]));
+    const workDays = Object.keys(week).map(Number).filter((d) => week[d].length);
+    if (!workDays.length) continue;
+    await db().query('UPDATE professionals SET work_days = ?, slots = ?, day_slots = ? WHERE id = ?',
+      [JSON.stringify(workDays), JSON.stringify([...new Set(workDays.flatMap((d) => week[d]))].sort()), JSON.stringify(week), p.id]);
+    if (typed) await db().query(`INSERT INTO xd_hours (pro_id, hours, step, updated_at) VALUES (?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE hours = VALUES(hours), step = VALUES(step), updated_at = VALUES(updated_at)`, [p.id, JSON.stringify(next), step, Date.now()]);
+    out.push(p.name);
+  }
+  if (out.length) { await bumpVersion(); await loadPros(); }
+  return out;
 }
 // A nurse is recognised in the app by her email and mobile number, so no two nurses may share either:
 // the second one could never sign in as herself.
@@ -2516,9 +2579,9 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   if ((existing.active !== false && p.active === false) || contactChanged) await db().query('DELETE FROM nurse_devices WHERE nurse_id = ?', [params.id]);
   await bumpVersion();
   if (existing.photo !== p.photo) await removeUpload(existing.photo); // the old photo is no longer used
-  await saveClassTimes(classes);
+  const followed = await saveClassTimes(classes);
   await loadPros();
-  return { id: params.id };
+  return { id: params.id, ...followed };
 });
 
 // --- the experts dashboard (its own site, same database): who may sign in there ---
@@ -2679,6 +2742,7 @@ route('PUT', '/api/admin/services/:id', async ({ params, body }) => {
     if (classes && !group && CLASS_REQUIRED.includes(params.id)) throw fail(400, `${n.name} classes need a day and time: packages book them.`);
     const before = packageData.consultation[params.id] ?? [];
     const options = body.options === undefined ? null : cleanOptions(body.options, params.id, before);
+    const classBefore = classNow(params.id);
     await tx(async (conn) => {
       await conn.query(`INSERT INTO custom_services (id, name, short, about, postpartum, options, group_class) VALUES (?, ?, ?, ?, '[]', ?, ?)
         ON DUPLICATE KEY UPDATE name = VALUES(name), short = VALUES(short), about = VALUES(about), group_class = VALUES(group_class)${options ? ', options = VALUES(options)' : ''}`,
@@ -2686,20 +2750,25 @@ route('PUT', '/api/admin/services/:id', async ({ params, body }) => {
       if (options) await followPrices(conn, params.id, before, options);
       await bumpVersion(conn);
     });
+    await loadServices();
+    const followed = await followClassChange(params.id, classBefore, classNow(params.id));
     await loadPros();
-    return { id: params.id };
+    return { id: params.id, ...followed };
   }
   const existing = custom.find((s) => s.id === params.id);
   if (!existing) throw fail(404, 'There is no such service.');
   const clean = cleanService(body, existing);
   const row = serviceRow(clean);
+  const classBefore = classNow(params.id);
   await tx(async (conn) => {
     await conn.query(`UPDATE custom_services SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
     await followPrices(conn, params.id, existing.options ?? [], clean.options);
     await bumpVersion(conn);
   });
+  await loadServices();
+  const followed = await followClassChange(params.id, classBefore, classNow(params.id));
   await loadPros();
-  return { id: params.id };
+  return { id: params.id, ...followed };
 });
 
 // Removes a service: families can no longer book it on its own. It is kept (removed = 1), so past bookings keep its

@@ -9,6 +9,14 @@ import { NURSE_TOPICS } from '../src/lib/feedback.js';
 import { videoEmbed } from '../src/lib/video.js';
 import { calLink } from '../src/lib/callink.js';
 
+// A class time changed: whose weekly hours were changed to match and how many booked classes moved (server
+// followClassChange).
+const hoursFollowed = (o) => [
+  o?.teachers?.length ? ` ${o.teachers.join(', ')}'s hours were changed to match the new class times.` : '',
+  o?.moved ? ` ${o.moved} booked ${o.moved === 1 ? 'class' : 'classes'} of ${o.families} ${o.families === 1 ? 'family' : 'families'} moved to the new time; they were told in the app.` : '',
+  o?.onCal ? ` ${o.onCal} ${o.onCal === 1 ? 'class was' : 'classes were'} booked through Cal.com: move ${o.onCal === 1 ? 'it' : 'them'} there.` : '',
+].join('');
+
 // ---------- small helpers ----------
 const rupees = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -1150,8 +1158,8 @@ function ServiceForm({ svc, all, babyAges, onClose }) {
       pregnancy: f.preg ? [Number(f.from), Number(f.to)] : null, options: f.options,
       group };
     try {
-      if (isNew) await api('/admin/services', { method: 'POST', body }); else await api(`/admin/services/${svc.id}`, { method: 'PUT', body });
-      toast(isNew ? `${f.name} added. Now tick it on the experts who offer it.` : 'Saved. The app updates within a few seconds.');
+      const out = isNew ? await api('/admin/services', { method: 'POST', body }) : await api(`/admin/services/${svc.id}`, { method: 'PUT', body });
+      toast(isNew ? `${f.name} added. Now tick it on the experts who offer it.` : `Saved. The app updates within a few seconds.${hoursFollowed(out)}`);
       refreshAll(); onClose();
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -1801,8 +1809,8 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
       // Class days and times of every group class she teaches (saved to that class's timetable).
       const classes = Object.fromEntries(picked.filter(isClass).map((s) => { const c = classOf(s); return [s.id, { ...c, minutes: Number(c.minutes) }]; }));
       const body = { ...f, classes, experience: Number(f.experience) || 0, key: pro.key, ...(calendar === 'own' && { calUrl: '' }), ...(nurse && { shiftTypes: ['day', 'night'], weeklyOff: [0], calUrl: '' }) }; // key: the profile as it was opened (see server)
-      if (isNew) await api('/admin/pros', { method: 'POST', body }); else await api(`/admin/pros/${pro.id}`, { method: 'PUT', body });
-      toast(isNew ? `${f.name} added. They now appear in the app.` : 'Saved. The app updates within a few seconds.');
+      const out = isNew ? await api('/admin/pros', { method: 'POST', body }) : await api(`/admin/pros/${pro.id}`, { method: 'PUT', body });
+      toast(isNew ? `${f.name} added. They now appear in the app.` : `Saved. The app updates within a few seconds.${hoursFollowed(out)}`);
       refreshAll(); onClose();
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };

@@ -919,6 +919,21 @@ export function adminMoveSession(db, sessionId, date, time, now, external = []) 
   return { db: next, session: moved };
 }
 
+// The care team changed a group class's time in the admin dashboard (from {start, end} to {start, end}): this family's
+// classes at the old time that have not started move to the new time, on the same days, and the family is told.
+// Classes booked through the teacher's Cal.com stay (moved there). -> { db, moved, onCal } (how many of each).
+export function moveClassSessions(db, serviceId, from, to, now) {
+  const due = (s) => s.group && s.serviceId === serviceId && s.start === from.start && s.status !== 'cancelled'
+    && absMin(s.date, s.start) > absMin(now.date, now.time);
+  const list = db.sessions.filter((s) => due(s) && !s.calUid), onCal = db.sessions.filter((s) => due(s) && s.calUid).length;
+  if (!list.length) return { db, moved: 0, onCal };
+  const ids = new Set(list.map((s) => s.id));
+  let [next, n] = bump(db);
+  next = { ...next, sessions: next.sessions.map((s) => (ids.has(s.id) ? { ...s, start: to.start, end: to.end } : s)) };
+  next = note(next, n, 'rescheduled', 'Class time changed', `Your ${list[0].title.replace(/ class$/i, '')} ${list.length > 1 ? 'classes now start' : 'class now starts'} at ${fmtTime(to.start)} instead of ${fmtTime(from.start)}, on the same ${list.length > 1 ? 'days' : 'day'}.`, '/bookings', now);
+  return { db: next, moved: list.length, onCal };
+}
+
 // The care team cancels an online session. In a package, the session can be booked again.
 export function adminCancelSession(db, sessionId, now) {
   const s = db.sessions.find((x) => x.id === sessionId);
