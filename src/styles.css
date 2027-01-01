@@ -732,13 +732,47 @@ button.visit { cursor: pointer; }
 .legal a { color: var(--primary); font-weight: 600; }
 
 /* ---------- Sign in / Create account ---------- */
-/* Same lavender and corner wave as the splash, fading to white behind the form. */
-.app.auth-app { background: #fff; padding-bottom: 0; } /* no bottom menu here, so no space for it */
+/* Light brand blue fading to lavender, with the splash's corner waves (top left, bottom right). */
+.app.auth-app { background: #EAF0FF; padding-bottom: 0; } /* no bottom menu here, so no space for it */
 .auth { position: relative; overflow: hidden; padding: 26px var(--gutter) 30px; display: flex; flex-direction: column; gap: 16px; min-height: 100dvh;
-  background: linear-gradient(180deg, #ECE9FC 0%, #F6F5FE 200px, #FFFFFF 380px); }
-.auth::before { content: ""; position: absolute; width: 620px; height: 420px; left: -330px; top: -300px; border-radius: 50%; pointer-events: none;
-  background: linear-gradient(160deg, #D8CFFA, #E6E2FC); border: 1.5px solid rgba(255, 255, 255, .8); transform: rotate(-12deg); }
+  background: radial-gradient(60% 40% at 50% 45%, rgba(255, 255, 255, .7) 0%, rgba(255, 255, 255, 0) 70%), linear-gradient(160deg, #EAF0FF 0%, #E8ECFD 45%, #ECE8FD 100%); }
 .auth > * { position: relative; }
+.auth > .auth-wave { position: absolute; border-radius: 50%; pointer-events: none; }
+.auth-wave.w1 { width: 620px; height: 420px; left: -330px; top: -250px; background: rgba(120, 140, 240, .10); border: 1.5px solid rgba(255, 255, 255, .9); transform: rotate(-12deg); }
+.auth-wave.w2 { width: 560px; height: 360px; left: -260px; top: -230px; background: rgba(120, 140, 240, .07); border: 1px solid rgba(255, 255, 255, .7); transform: rotate(-18deg); }
+.auth-wave.w3 { width: 640px; height: 420px; right: -360px; bottom: -270px; background: rgba(110, 100, 240, .09); border: 1.5px solid rgba(255, 255, 255, .9); transform: rotate(-12deg); }
+.auth-wave.w4 { width: 560px; height: 360px; right: -300px; bottom: -250px; background: rgba(110, 100, 240, .06); border: 1px solid rgba(255, 255, 255, .7); transform: rotate(-18deg); }
+/* Sign in and the code step: everything together in the middle of the screen, centred. */
+.auth-mid { justify-content: center; }
+.auth-mid > .auth-back { position: absolute; left: var(--gutter); top: 26px; z-index: 1; background: #fff; }
+.auth-center { display: flex; flex-direction: column; gap: 18px; width: 100%; max-width: 420px; margin: 0 auto; }
+.auth-mark { width: 76px; height: 76px; border-radius: 22px; background: #fff; display: grid; place-items: center; margin: 0 auto 2px;
+  box-shadow: 0 1px 2px rgba(31, 41, 75, .05), 0 12px 28px -10px rgba(88, 120, 223, .35); }
+.auth-mark img { width: 46px; height: auto; display: block; }
+.auth-mid h1 { text-align: center; margin: 0; font-size: 27px; }
+.auth-mid h1 span { color: var(--primary); }
+.auth-mid .sub { text-align: center; margin-top: 8px; }
+.auth-mid h1, .auth-mid .sub { text-wrap: balance; }
+.auth-mid .sub b { white-space: nowrap; color: var(--text); }
+.auth-mid .auth-in { background: #fff; border-color: #DCE1F2; height: 56px; border-radius: 16px; }
+.auth-mid .auth-in:focus-within { border-color: var(--primary); box-shadow: 0 0 0 4px #E4E9F7; }
+.auth-mid .auth-in.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
+.auth-mid .auth-in input::placeholder { color: #A3A7B7; }
+.auth-flag { display: inline-flex; align-items: center; gap: 6px; }
+.auth-flag i { width: 20px; height: 14px; border-radius: 2px; background: linear-gradient(#FF9933 0 33%, #fff 33% 66%, #138808 66%); box-shadow: 0 0 0 1px #E3E5ED; }
+.auth-mid .auth-btn { min-height: 56px; border-radius: 16px; font-size: 17px; gap: 8px; }
+.auth-mid .auth-small { margin-top: -4px; }
+.auth-mid .auth-foot { margin-top: 0; padding-top: 0; }
+/* The code: six boxes drawn over one real input (so SMS autofill and paste still work). */
+.otp-boxes { position: relative; display: flex; gap: 10px; }
+.otp-box { flex: 1; height: 58px; border-radius: 14px; border: 1.5px solid #DCE1F2; background: #fff; display: grid; place-items: center;
+  font-size: 24px; font-weight: 700; color: var(--primary-dark); transition: border-color .15s, box-shadow .15s; }
+.otp-boxes:focus-within .otp-box.now { border-color: var(--primary); box-shadow: 0 0 0 4px #E4E9F7; }
+.otp-boxes:focus-within .otp-box.now:empty::after { content: ""; width: 2px; height: 26px; background: var(--primary); animation: otp-caret 1s steps(1) infinite; }
+.otp-boxes.bad .otp-box { border-color: var(--bad); }
+.otp-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; font-size: 16px; color: transparent; caret-color: transparent; background: transparent; }
+@keyframes otp-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .otp-boxes:focus-within .otp-box.now:empty::after { animation: none; } }
 .auth .logo { font-size: 24px; }
 .auth .logo img { width: 38px; }
 .auth h1 { font-size: 26px; line-height: 1.2; margin: 6px 0 0; font-weight: 700; letter-spacing: -0.01em; }
@@ -770,37 +804,35 @@ button.visit { cursor: pointer; }
 .auth-in.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 .auth-small.left { text-align: left; margin-top: -4px; }
 
-/* ---------- Splash (3 s when the app opens; see ui/splash.js) ---------- */
+/* ---------- Splash (2 s when the app opens; see ui/splash.js) ---------- */
 /* Brand colours from the Cradlewell logo: blue #6488FF to violet #5F4EFF, with the logo in white.
-   Icon settles in (0–0.9 s), name and tagline rise below it, "Loading with care" turns, then it fades out at 2.65–3 s. */
+   Logo and name (0–1 s), then "Loading with care" joins them (1–2 s), then it fades out at 1.7–2 s. */
 .splash { position: fixed; inset: 0; z-index: 1000; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #fff;
   background: radial-gradient(60% 40% at 50% 45%, rgba(255, 255, 255, .16) 0%, rgba(255, 255, 255, 0) 70%),
     linear-gradient(160deg, #6A93FF 0%, #6488FF 40%, #5F6BFF 70%, #5F4EFF 100%);
-  animation: splash-out .35s ease 2.65s forwards; }
+  animation: splash-out .3s ease 1.7s forwards; }
 .splash .wave { position: absolute; border-radius: 50%; pointer-events: none; }
-.splash .w1 { width: 620px; height: 420px; left: -330px; top: -250px; background: rgba(255, 255, 255, .10); border: 1.5px solid rgba(255, 255, 255, .35); transform: rotate(-12deg); animation: splash-drift 3s ease-out both; }
+.splash .w1 { width: 620px; height: 420px; left: -330px; top: -250px; background: rgba(255, 255, 255, .10); border: 1.5px solid rgba(255, 255, 255, .35); transform: rotate(-12deg); animation: splash-drift 2s ease-out both; }
 .splash .w2 { width: 560px; height: 360px; left: -260px; top: -230px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .25); transform: rotate(-18deg); }
-.splash .w3 { width: 640px; height: 420px; right: -360px; bottom: -270px; background: rgba(255, 255, 255, .08); border: 1.5px solid rgba(255, 255, 255, .35); transform: rotate(-12deg); animation: splash-drift 3s ease-out both; }
+.splash .w3 { width: 640px; height: 420px; right: -360px; bottom: -270px; background: rgba(255, 255, 255, .08); border: 1.5px solid rgba(255, 255, 255, .35); transform: rotate(-12deg); animation: splash-drift 2s ease-out both; }
 .splash .w4 { width: 560px; height: 360px; right: -300px; bottom: -250px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .25); transform: rotate(-18deg); }
-.splash-icon { width: 112px; position: relative; animation: splash-pop .9s var(--ease) .05s both; }
-.splash-word { margin-top: 16px; position: relative; text-align: center; animation: splash-rise .8s var(--ease) .5s both; }
+/* The logo sits still in the exact middle, where the phone's own start-up screen (mobile/app.json) draws it, so the two
+   screens look like one; the name and tagline rise in under it. */
+.splash-icon { width: 112px; position: relative; }
+.splash-word { position: absolute; left: 0; right: 0; top: calc(50% + 57px + 16px); text-align: center; animation: splash-rise .6s var(--ease) .05s both; }
 .splash-word .name { font-size: 46px; line-height: 1.05; font-weight: 400; letter-spacing: -0.035em; color: #fff; }
 .splash-word .name b { font-weight: 700; }
 .splash-word .tag { margin-top: 8px; font-size: 11.5px; font-weight: 500; letter-spacing: .24em; text-transform: uppercase; color: rgba(255, 255, 255, .85); }
-.splash-loading { position: absolute; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; color: rgba(255, 255, 255, .92); font-size: 16px; font-weight: 500; animation: splash-fade .5s ease .9s both; }
+.splash-loading { position: absolute; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 12px; color: rgba(255, 255, 255, .92); font-size: 16px; font-weight: 500; animation: splash-fade .4s ease 1s both; }
 .splash .spin { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, .3); border-top-color: #fff; animation: splash-turn .9s linear infinite; }
-@keyframes splash-pop { from { opacity: 0; transform: scale(.75); } to { opacity: 1; transform: none; } }
 @keyframes splash-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 @keyframes splash-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes splash-turn { to { transform: rotate(360deg); } }
 @keyframes splash-drift { from { opacity: 0; translate: 0 -20px; } to { opacity: 1; translate: 0 0; } }
 @keyframes splash-out { to { opacity: 0; visibility: hidden; pointer-events: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .splash-icon, .splash-word, .splash .w1, .splash .w3 { animation: splash-fade .4s ease both; }
+  .splash-word, .splash .w1, .splash .w3 { animation: splash-fade .4s ease both; }
 }
-.auth-code { height: 60px; border-radius: var(--radius); border: 1.5px solid #D9DCE6; background: #fff; text-align: center; font: inherit; font-size: 28px; font-weight: 700; letter-spacing: .5em; padding-left: .5em; color: var(--primary-dark); outline: 0; }
-.auth-code:focus { border-color: var(--primary); box-shadow: 0 0 0 3px #E4E9F7; }
-.auth-code.bad { border-color: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
 .auth-linkbtn { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: var(--primary-dark); cursor: pointer; }
 
 

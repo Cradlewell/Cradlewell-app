@@ -2,7 +2,6 @@
 // is signed in). Someone new adds their name and email once. See server/accounts.mjs.
 import { html, useState, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
-import { Logo } from './home.js';
 import { LegalDoc } from './profile.js';
 import { TERMS, PRIVACY, REFUNDS } from '../../data/legal.js';
 import { otpStart, otpVerify, otpSignup } from '../../lib/sync.js';
@@ -40,6 +39,12 @@ function useLegal() {
   return { link, sheet };
 }
 const Terms = ({ link }) => html`<p class="auth-small">By continuing you agree to our ${link('terms', 'Terms')} and ${link('privacy', 'Privacy Policy')}.</p>`;
+// The splash's soft corner waves behind every sign-in screen, and the logo tile at the top of the centred ones.
+const Waves = () => html`<div class="auth-wave w1" aria-hidden="true"></div><div class="auth-wave w2" aria-hidden="true"></div>
+  <div class="auth-wave w3" aria-hidden="true"></div><div class="auth-wave w4" aria-hidden="true"></div>`;
+const Mark = () => html`<div class="auth-mark"><img src="assets/brand/logo-icon.webp" alt="Cradlewell" /></div>`;
+const Arrow = () => html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>`;
+const Flag = () => html`<span class="auth-flag"><i aria-hidden="true"></i>+91</span>`;
 const Err = ({ msg }) => msg && html`<div class="auth-err" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>${msg}</span></div>`;
 
 // Which field a server message is about (so it shows under that field).
@@ -89,13 +94,16 @@ function SignIn() {
       onVerify=${async (code) => { const out = await otpVerify(apiBase, { mobile: sentTo, code }); if (out.needsProfile) setSignupToken(out.signupToken); else done(out); }}
       onResend=${() => otpStart(apiBase, { mobile: sentTo })} onBack=${() => setSentTo(null)} backLabel="Change mobile number" />`;
   }
-  return html`<form class="auth" onSubmit=${run} novalidate>
-    <${Logo} />
-    <div><h1>Welcome to Cradlewell</h1><p class="sub">Sign in or create an account with your mobile number.</p></div>
-    <${Err} msg=${general} />
-    <${Field} label="Mobile number" prefix="+91" error=${errFor('mobile')}><input value=${mobile} onInput=${(e) => { setMobile(e.target.value); clear('mobile'); }} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required aria-invalid=${!!errFor('mobile')} /><//>
-    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending the code…' : 'Send OTP'}</button>
-    <${Terms} link=${legal.link} />
+  return html`<form class="auth auth-mid" onSubmit=${run} novalidate>
+    <${Waves} />
+    <div class="auth-center">
+      <${Mark} />
+      <div><h1>Welcome to <span>Cradlewell</span></h1><p class="sub">Sign in or create an account with your mobile number.</p></div>
+      <${Err} msg=${general} />
+      <${Field} label="Mobile number" prefix=${html`<${Flag} />`} error=${errFor('mobile')}><input value=${mobile} onInput=${(e) => { setMobile(e.target.value); clear('mobile'); }} type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="10-digit mobile number" required aria-invalid=${!!errFor('mobile')} /><//>
+      <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Sending the code…' : html`Send OTP <${Arrow} />`}</button>
+      <${Terms} link=${legal.link} />
+    </div>
     ${legal.sheet}
   </form>`;
 }
@@ -114,6 +122,7 @@ function NewAccount({ mobile, signupToken, onDone, onBack }) {
   const put = (k, v) => { setF({ ...f, [k]: v }); clear(k); };
   const inv = (k) => !!errFor(k);
   return html`<form class="auth" onSubmit=${run} novalidate>
+    <${Waves} />
     <button type="button" class="auth-back" aria-label="Back" onClick=${onBack}><${Icon} name="chevron-left" size=${20} /></button>
     <div><h1>Tell us about you</h1><p class="sub">+91 ${mobile} is confirmed. Add your name and email to create your account.</p></div>
     <${Field} label="Full name" icon="user" error=${errFor('name')}><input value=${f.name} onInput=${(e) => put('name', e.target.value)} autocomplete="name" required aria-invalid=${inv('name')} /><//>
@@ -138,19 +147,26 @@ function CodeStep({ mobile, title, button, onVerify, onResend, onBack, backLabel
     await onVerify(code);
   });
   const resend = useSubmit(async () => { await onResend(); setWait(30); setCode(''); toast('A new code has been sent.'); });
-  return html`<form class="auth" onSubmit=${run} novalidate>
+  const now = Math.min(code.length, 5); // the box the next digit goes in
+  return html`<form class="auth auth-mid" onSubmit=${run} novalidate>
+    <${Waves} />
     <button type="button" class="auth-back" aria-label="Back" onClick=${onBack}><${Icon} name="chevron-left" size=${20} /></button>
-    <div><h1>${title}</h1><p class="sub">We sent a 6-digit code by SMS to <b>+91 ${mobile}</b>. It expires in 10 minutes.</p></div>
-    <label class="auth-f"><${Label} text="Code" />
-      <input class=${`auth-code${errFor('code') ? ' bad' : ''}`} value=${code} inputmode="numeric" autocomplete="one-time-code" maxlength="6" required
-        aria-invalid=${!!errFor('code')} onInput=${(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); clear('code'); }} />
-      <${FieldErr} msg=${errFor('code')} /></label>
-    <${Err} msg=${general || resend.general} />
-    <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Checking…' : button}</button>
-    <p class="auth-small">Didn't get it? Check the number, or wait a moment.
-      ${wait > 0 ? html` You can ask for a new code in <b>0:${String(wait).padStart(2, '0')}</b>.`
-        : html` <button type="button" class="auth-linkbtn" disabled=${resend.busy} onClick=${resend.run}>Send a new code</button>`}</p>
-    <div class="auth-foot"><button type="button" class="auth-linkbtn" onClick=${onBack}>${backLabel}</button></div>
+    <div class="auth-center">
+      <${Mark} />
+      <div><h1>${title}</h1><p class="sub">We sent a 6-digit code by SMS to <b>+91 ${mobile}</b>. It expires in 10 minutes.</p></div>
+      <div class="auth-f">
+        <div class=${`otp-boxes${errFor('code') ? ' bad' : ''}`}>
+          ${[0, 1, 2, 3, 4, 5].map((i) => html`<span class=${`otp-box${i === now ? ' now' : ''}`} aria-hidden="true">${code[i] || ''}</span>`)}
+          <input class="otp-input" value=${code} inputmode="numeric" autocomplete="one-time-code" maxlength="6" required aria-label="6-digit code"
+            aria-invalid=${!!errFor('code')} onInput=${(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); clear('code'); }} />
+        </div>
+        <${FieldErr} msg=${errFor('code')} /></div>
+      <${Err} msg=${general || resend.general} />
+      <button class="btn primary block auth-btn" disabled=${busy}>${busy ? 'Checking…' : button}</button>
+      <p class="auth-small">${wait > 0 ? html`You can ask for a new code in <b>0:${String(wait).padStart(2, '0')}</b>.`
+        : html`Didn't get it? <button type="button" class="auth-linkbtn" disabled=${resend.busy} onClick=${resend.run}>Send a new code</button>`}</p>
+      <div class="auth-foot"><button type="button" class="auth-linkbtn" onClick=${onBack}>${backLabel}</button></div>
+    </div>
   </form>`;
 }
 

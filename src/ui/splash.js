@@ -1,8 +1,9 @@
-// Splash screen shown for 3 seconds each time the app opens (web and phone app), over the first screen.
+// Splash screen shown for 2 seconds each time the app opens (web and phone app), over the first screen:
+// the logo and name for 1 second, then "Loading with care" joins them for 1 second.
 // The logo files are in assets/brand/ (swap them for the original logo files for a sharper logo).
 import { html, useState, useEffect } from './core.js';
 
-const SPLASH_MS = 3000;
+const SPLASH_MS = 2000;
 
 export function Splash() {
   const [on, setOn] = useState(true);
