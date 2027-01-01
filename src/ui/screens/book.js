@@ -143,7 +143,12 @@ export function BookExpert() {
 
 // Services an expert offers for a care stage (from the catalogue rules), so new experts added in the dashboard sort themselves.
 // Package-only services (childbirth education) are not listed: the expert shows them only inside a package.
-const stageServices = (p, stage) => p.services.filter((id) => id !== 'free-consult' && rules[stage]?.[id]);
+// Pregnancy: only the services ticked for her in the dashboard ("Shown in the app's Pregnancy tab"), if any are.
+const stageServices = (p, stage) => {
+  const ids = p.services.filter((id) => id !== 'free-consult' && rules[stage]?.[id]);
+  const shown = stage === 'pregnancy' ? ids.filter((id) => p.pregnancyShown?.includes(id)) : [];
+  return shown.length ? shown : ids;
+};
 const EXPERT_FILTERS = [['pregnancy', 'Pregnancy', 'heart'], ['postpartum', 'Postpartum', 'baby']];
 
 // Every active expert, including ones the care team adds in the dashboard. Tap to see the profile and book.

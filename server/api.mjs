@@ -2340,7 +2340,7 @@ const daysByCount = (id) => Object.fromEntries((packageData.consultation[id] ?? 
 route('GET', '/api/admin/pros', async () => {
   const pros = (await loadPros()).map((p) => ({ ...p, key: proKey(p) }));
   const [leaves] = await db().query('SELECT * FROM leaves ORDER BY from_date');
-  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services: services.map((s) => ({ ...s, daysByCount: daysByCount(s.id) })), consultation: packageData.consultation, now: now() };
+  return { pros, leaves: leaves.map((l) => ({ id: l.id, proId: l.pro_id, from: l.from_date, to: l.to_date, reason: l.reason, kind: l.kind })), services: services.map((s) => ({ ...s, daysByCount: daysByCount(s.id), forPregnancy: !!rules.pregnancy[s.id] })), consultation: packageData.consultation, now: now() };
 });
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -2381,6 +2381,9 @@ function cleanPro(b, existing) {
     if (!p.schedule.workDays.length) throw fail(400, 'Choose at least one working day.');
     if (!p.schedule.slots.length || !p.schedule.slots.every((s) => TIME.test(s))) throw fail(400, 'Add slot start times like 10:00, 14:30.');
     p.prices = cleanPrices(b.prices, p.services);
+    // What families see for her in the app's Pregnancy tab (empty: all her pregnancy services). She still takes the
+    // others, e.g. inside pregnancy packages.
+    p.pregnancyShown = [...new Set(list(b.pregnancyShown))].filter((id) => p.services.includes(id));
     if (calLink(p.calUrl)?.kind === 'hb' && p.services.some(groupClass)) throw fail(400, 'Group classes need a Cal.com link: Hashboard cannot seat many families in one class.');
   }
   // Her own API key for the calendar in her link: Cal.com (her Cal.com → Settings → Developer → API keys) or Hashboard

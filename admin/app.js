@@ -1749,7 +1749,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '', videoUrl: pro.videoUrl ?? '',
     calKey: '', calKeyClear: false, // her Cal.com API key: typed only, never shown (the server keeps it and sends back only whether one is saved)
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
-    services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
+    services: pro.services ?? [], pregnancyShown: pro.pregnancyShown ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
   // Where families book the expert: the Cradlewell calendar (the expert sets days, times and leave on the experts
   // dashboard, which also makes the meeting links in the expert's own Google or Zoom) or Cal.com (their Cal.com link).
@@ -1786,6 +1786,14 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
   const ofKind = (s) => fits(kind, s);
   const chooseKind = (k) => { setKind(k); setErr(null); setF((x) => ({ ...x, services: x.services.filter((id) => { const s = svcs.find((y) => y.id === id); return s && fits(k, s); }) })); };
   const picked = svcs.filter((s) => f.services.includes(s.id));
+  // Her pregnancy services, and which of them families see for her in the app's Pregnancy tab (none saved: all).
+  const pregPicked = picked.filter((s) => s.forPregnancy && s.id !== 'free-consult');
+  const pregShown = (id) => !f.pregnancyShown.some((x) => pregPicked.some((s) => s.id === x)) || f.pregnancyShown.includes(id);
+  const togglePregShown = (id) => {
+    const next = pregPicked.map((s) => s.id).filter((x) => (x === id ? !pregShown(x) : pregShown(x)));
+    // At least one stays ticked: unticking the last one redraws it ticked.
+    setF((x) => ({ ...x, pregnancyShown: !next.length ? [...x.pregnancyShown] : next.length === pregPicked.length ? [] : next }));
+  };
   const classOf = (s) => f.classes[s.id] ?? classForm(s.group);
   const needsCal = !nurse && calendar === 'cal' && picked.some((s) => !isClass(s));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
@@ -1860,6 +1868,10 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
         ${svcs.filter(ofKind).map((s) => html`<label class=${`check ${f.services.includes(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${f.services.includes(s.id)} onChange=${() => toggle('services', s.id)} />${s.short}</label>`)}</div>
         ${kind === 'group' && !svcs.some((s) => s.id !== 'free-consult' && isClass(s)) && html`<p class="hint" style="margin:6px 0 0">No group classes yet. Add one in Services & packages (tick "group class").</p>`}
         ${kind === 'individual' && f.role !== 'coordinator' && paid.some(isClass) && html`<p class="hint" style="margin:6px 0 0">${paid.filter(isClass).map((s) => s.short).join(', ').replace(/, ([^,]*)$/, ' and $1')} are group classes.${' '}<button type="button" class="link" onClick=${() => chooseKind('group')}>Choose Group class</button> to add them.</p>`}
+      </fieldset>`}
+      ${kind && pregPicked.length > 1 && html`<fieldset><legend>Shown in the app's Pregnancy tab</legend>
+        <p class="hint" style="margin:0 0 6px">Families who tap her in the Pregnancy tab see and book only the ticked services. She still takes the others, for example inside pregnancy packages. After birth, all her services show as before.</p>
+        <div class="checks">${pregPicked.map((s) => html`<label class=${`check ${pregShown(s.id) ? 'on' : ''}`}><input type="checkbox" checked=${pregShown(s.id)} onChange=${() => togglePregShown(s.id)} />${s.short}</label>`)}</div>
       </fieldset>`}
       <${SessionPrices} services=${picked} catalog=${catalog} prices=${f.prices}
         onChange=${(id, v) => setF((x) => ({ ...x, prices: { ...x.prices, [id]: v } }))} />
