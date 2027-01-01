@@ -6,7 +6,7 @@ export default [
   { "id": "lactation-prep", "name": "Lactation Preparation", "short": "Lactation Prep", "kind": "expert", "icon": "Milk" },
   { "id": "mental-wellness", "name": "Mental Wellness Consultation", "short": "Mental Wellness", "kind": "expert", "icon": "Brain" },
   { "id": "prenatal-yoga", "name": "Prenatal Yoga", "short": "Prenatal Yoga", "kind": "expert", "icon": "Flower2" },
-  { "id": "postnatal-yoga", "name": "Postnatal Yoga", "short": "Postnatal Yoga", "kind": "expert", "icon": "Flower2", "note": "Subject to a recovery assessment by the instructor." },
+  { "id": "postnatal-yoga", "name": "Postnatal Yoga", "short": "Postnatal Yoga", "kind": "expert", "icon": "Flower2" },
   { "id": "nutrition", "name": "Nutrition Consultation", "short": "Nutrition", "kind": "expert", "icon": "Apple" },
   { "id": "garbha-samskar", "name": "Garbha Samskar", "short": "Garbha Samskar", "kind": "expert", "icon": "Music" },
   { "id": "birth-prep", "name": "Childbirth Education", "short": "Childbirth Education", "kind": "expert", "icon": "BookOpen" },

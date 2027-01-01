@@ -99,7 +99,6 @@ const PAGES = [
   ['/nurse-list', 'Nurses', 'users', 'nurses'],
   ['/experts', 'Expert calendar', 'calendar-clock', 'experts'],
   ['/expert-list', 'Experts', 'graduation-cap', 'experts'],
-  ['/expert-changes', 'Expert changes', 'repeat', 'experts'],
   ['/nurse-requests', 'Nurse requests', 'clipboard-list'],
   ['/missed-pins', 'Missed PINs', 'key-round'],
   ['/services', 'Services & packages', 'stethoscope'],
@@ -171,7 +170,7 @@ function App() {
   const group = page[3];
   const members = group ? PAGES.filter((x) => x[3] === group) : [];
   const nav = PAGES.filter((x, i) => !x[3] || PAGES.findIndex((y) => y[3] === x[3]) === i); // a group shows once, linking to its first page
-  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/expert-changes': ExpertChanges, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
+  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
@@ -1070,33 +1069,6 @@ function ExpertsList() {
       </tr>`)}
       ${rows.length === 0 && html`<tr><td colspan="7" class="empty">${all.length ? 'No expert matches your search.' : 'No experts yet. Add one.'}</td></tr>`}</tbody></table></div>`}
     ${edit && html`<${ProForm} pro=${edit} leaves=${d?.leaves ?? []} services=${d?.services ?? []} catalog=${d?.consultation ?? {}} onClose=${() => setEdit(null)} />`}`;
-}
-
-// ---------- Expert changes: sessions experts moved, cancelled or added on the experts dashboard ----------
-// The experts dashboard changes the app's sessions but does not tell the family or change Cal.com: do that, then Mark done.
-const CHANGE_WHAT = { change: 'Moved or changed', cancel: 'Cancelled', add: 'Added' };
-const slotText = (x) => (x ? `${fmtDate(x.date, 'short')}, ${fmtTimeRange(x.start, x.end)}` : '—');
-function ExpertChanges() {
-  const state = useData('/admin/experts-dashboard');
-  const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
-  if (!d.ready) return html`<div class="card empty">The experts dashboard is not set up on this server yet.</div>`;
-  const done = async (x) => {
-    try { await api('/admin/experts-dashboard/changes/done', { method: 'POST', body: { id: x.id } }); toast('Marked done.'); refreshAll(); } catch (e) { toast(e.message); }
-  };
-  const open = d.changes.filter((x) => x.status === 'open'); const closed = d.changes.filter((x) => x.status !== 'open');
-  const when = (ms) => new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
-  const table = (rows, isOpen) => html`<div class="card table-wrap"><table>
-    <thead><tr><th>When</th><th>Expert</th><th>What</th><th>Session</th><th>Was</th><th>Now</th><th></th></tr></thead>
-    <tbody>${rows.map((x) => html`<tr>
-      <td class="small">${when(x.at)}</td><td>${x.expert}</td><td class="small">${CHANGE_WHAT[x.action] ?? x.action}</td>
-      <td><div class="strong">${x.title}</div><div class="small muted">${x.client || `${x.people} ${x.people === 1 ? 'person' : 'people'}`}${x.kind === 'group' ? ' · group class' : ''}</div></td>
-      <td class="small">${slotText(x.before)}</td>
-      <td class="small">${x.action === 'cancel' ? html`<span class="chip bad">Cancelled</span>` : slotText(x.after)}${x.before && x.after && x.before.meetUrl !== x.after.meetUrl ? html`<div class="muted">New link: ${x.after.meetUrl || 'none'}</div>` : ''}</td>
-      <td>${isOpen ? html`<button class="btn sm" onClick=${() => done(x)}>Mark done</button>` : html`<span class="chip ok">Done</span>`}</td></tr>`)}</tbody></table></div>`;
-  return html`<p class="hint" style="margin:0 0 12px">Sessions experts moved, cancelled or added on the experts dashboard. Tell the family (and change Cal.com if needed), then Mark done.</p>
-    ${open.length ? table(open, true) : html`<div class="card empty">Nothing waiting.</div>`}
-    ${closed.length > 0 && html`<h2 class="section-title" style="margin:20px 0 10px">Done in the last 30 days</h2>${table(closed, false)}`}`;
 }
 
 // ---------- Services: the built-in ones and the ones the care team adds ----------

@@ -2521,19 +2521,14 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   return { id: params.id };
 });
 
-// --- the experts dashboard (its own site, same database): who may sign in there, and what experts changed ---
-// Its tables (xd_access, xd_changes, xd_push_subs) are made by the experts dashboard. Not there yet: ready false.
+// --- the experts dashboard (its own site, same database): who may sign in there ---
+// Its tables (xd_access, xd_push_subs) are made by the experts dashboard. Not there yet: ready false.
 const noXdTable = (e) => e?.code === 'ER_NO_SUCH_TABLE';
 route('GET', '/api/admin/experts-dashboard', async () => {
   try {
     const [blocked] = await db().query('SELECT pro_id FROM xd_access WHERE enabled = 0');
-    // Sessions experts moved, cancelled or added: the open ones, and those done in the last 30 days, newest first.
-    const [rows] = await db().query(`SELECT x.*, p.name AS expert FROM xd_changes x LEFT JOIN professionals p ON p.id = x.pro_id
-      WHERE x.status = 'open' OR x.done_at > ? ORDER BY x.status = 'open' DESC, x.done_at DESC LIMIT 300`, [Date.now() - 30 * 864e5]);
-    const json = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
-    return { ready: true, blocked: blocked.map((r) => r.pro_id), changes: rows.map((r) => ({ id: r.id, expert: r.expert ?? r.pro_id, action: r.action, title: r.title,
-      kind: r.kind, people: r.people, client: r.client, before: json(r.before_json), after: json(r.after_json), at: Number(r.done_at), status: r.status })) };
-  } catch (e) { if (noXdTable(e)) return { ready: false, blocked: [], changes: [] }; throw e; }
+    return { ready: true, blocked: blocked.map((r) => r.pro_id) };
+  } catch (e) { if (noXdTable(e)) return { ready: false, blocked: [] }; throw e; }
 });
 // Block: the expert is signed out of the experts dashboard at once (token_ver goes up) and cannot sign in until
 // unblocked; their browser reminders stop. Making them inactive here stops them too.
@@ -2546,12 +2541,6 @@ route('POST', '/api/admin/experts-dashboard/access', async ({ body }) => {
         updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`, [proId, enabled ? 1 : 0, enabled ? 0 : 1, 'admin dashboard', Date.now()]);
   } catch (e) { if (noXdTable(e)) throw fail(409, 'The experts dashboard is not set up on this server yet.'); throw e; }
   if (!enabled) await db().query('DELETE FROM xd_push_subs WHERE pro_id = ?', [proId]).catch(() => {});
-  return { ok: true };
-});
-route('POST', '/api/admin/experts-dashboard/changes/done', async ({ body }) => {
-  const [r] = await db().query(`UPDATE xd_changes SET status = 'done', handled_by = 'admin dashboard', handled_at = ? WHERE id = ? AND status = 'open'`, [Date.now(), Number(body.id) || 0])
-    .catch((e) => { if (noXdTable(e)) throw fail(404, 'Already done.'); throw e; });
-  if (!r.affectedRows) throw fail(404, 'Already done.');
   return { ok: true };
 });
 

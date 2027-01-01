@@ -1135,11 +1135,12 @@ describe('pregnancy combination packages', () => {
     const out = scheduleYogaClasses(db, { bookingId: 'CW-B-PY', serviceId: 'prenatal-yoga', date: '2026-12-09', start: '18:30', calOpen, classCals }, NOW);
     expect(out.sessions.map((s) => `${s.calUid}/${s.calSeatUid}`).join(',')).toBe('class-2026-12-09/seat-0,class-2026-12-16/seat-1,class-2026-12-21/seat-2');
     expect(out.sessions.every((s) => s.meetUrl === 'https://meet.google.com/abc-defg-hij')).toBe(true);
-    // A single booking of 4 postnatal yoga classes: Tuesdays and Thursdays, skipping a day Cal.com does not offer (Thu 10).
-    const open2 = { '2026-12-08': ['07:00'], '2026-12-15': ['07:00'], '2026-12-17': ['07:00'], '2026-12-22': ['07:00'] };
-    const one = confirmConsultBooking(base, { serviceId: 'postnatal-yoga', proId: 'CW-E-004', optionId: 'nyoga-4', date: '2026-12-08', time: '07:00', sessions: [], calOpen: open2 }, { now: NOW, method: 'UPI' });
+    // A single booking of 8 postnatal yoga classes: Tuesdays and Thursdays, skipping a day Cal.com does not offer (Thu 10).
+    const eight = ['2026-12-08', '2026-12-15', '2026-12-17', '2026-12-22', '2026-12-24', '2026-12-29', '2026-12-31', '2027-01-05'];
+    const open2 = Object.fromEntries(eight.map((d) => [d, ['07:00']]));
+    const one = confirmConsultBooking(base, { serviceId: 'postnatal-yoga', proId: 'CW-E-004', optionId: 'nyoga-8', date: '2026-12-08', time: '07:00', sessions: [], calOpen: open2 }, { now: NOW, method: 'UPI' });
     expect(one.error).toBe(undefined);
-    expect(one.db.sessions.filter((s) => s.bookingId === one.booking.id).map((s) => s.date).join(',')).toBe('2026-12-08,2026-12-15,2026-12-17,2026-12-22');
+    expect(one.db.sessions.filter((s) => s.bookingId === one.booking.id).map((s) => s.date).join(',')).toBe(eight.join(','));
   });
 });
 

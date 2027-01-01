@@ -13,11 +13,13 @@ export function useStartConsult() {
   return (pro, preset = {}) => {
     const stage = draft.stage ?? db.customer.careStage;
     const open = pro.services.filter((id) => { const s = getService(id); return s && !s.removed && s.active !== false; }); // removed services are not booked on their own
-    const serviceId = preset.serviceId
-      ?? (draft.serviceId && open.includes(draft.serviceId) ? draft.serviceId : null)
+    const kept = draft.serviceId && open.includes(draft.serviceId) ? draft.serviceId : null;
+    const serviceId = preset.serviceId ?? kept
       ?? open.find((id) => stage && isEligible(id, stage))
       ?? open[0] ?? pro.services[0];
-    setDraft({ kind: 'consult', serviceId, proId: pro.id, optionId: null, date: preset.date ?? null, time: preset.time ?? null, sessions: [] });
+    // serviceFixed: the family already chose this service (no Prenatal / Postnatal switch on the options screen).
+    const serviceFixed = !!preset.serviceId || (!!kept && !!draft.serviceFixed);
+    setDraft({ kind: 'consult', serviceId, serviceFixed, proId: pro.id, optionId: null, date: preset.date ?? null, time: preset.time ?? null, sessions: [] });
     navigate('/book/options');
   };
 }

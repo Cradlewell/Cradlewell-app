@@ -163,7 +163,9 @@ function OurExperts() {
       ${experts.map((p) => {
         // With a stage chosen, show what the expert offers for that stage.
         const d = stageServices(p, filter).map((id) => getService(id)?.name.replace(/ (Consultation|Guidance)$/, '')).join(', ');
-        return html`<button class="team-item" onClick=${() => navigate(`/pro/${p.id}`)} aria-label=${`${p.name}, ${p.designation}: view profile`}>
+        // The stage chosen above picks the service booked from her profile (postpartum: postnatal yoga, not prenatal).
+        const open = () => { const ids = stageServices(p, filter); setDraft({ kind: 'consult', serviceId: ids[0] ?? null, serviceFixed: ids.length === 1 }); navigate(`/pro/${p.id}`); };
+        return html`<button class="team-item" onClick=${open} aria-label=${`${p.name}, ${p.designation}: view profile`}>
           <${Avatar} person=${p} size=${72} />
           <span class="n">${p.name}</span>
           <span class="d">${d}</span>
@@ -200,7 +202,7 @@ export function ServiceRouter({ id }) {
 
 // ---------- Step 4: expert selection ----------
 export function ExpertList({ serviceId }) {
-  const { db, now } = useStore();
+  const { db, now, setDraft } = useStore();
   const startConsult = useStartConsult();
   const service = getService(serviceId);
   const options = consultOptions(serviceId);
@@ -208,6 +210,8 @@ export function ExpertList({ serviceId }) {
   const fee = (p) => html`<${OfferPrice} target=${serviceId} price=${Math.min(...consultOptions(serviceId, p).map((o) => o.price))} from />`;
   const ctx = expertCtx(db, now);
   const cls = groupClass(serviceId); // a group class: the next class, not the next free time
+  // Her profile, for this service: its Book Session books this service, not her first one.
+  const viewProfile = (p) => { setDraft({ kind: 'consult', serviceId, serviceFixed: true }); navigate(`/pro/${p.id}`); };
   const nextClass = (p) => classTimes(cls).map((t) => ({ date: classDates(db, now, classAt(cls, t.start), p, 1, addDays(now.date, 60), service.name).dates[0], time: t.start }))
     .filter((x) => x.date).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0] ?? null;
   const experts = expertsForService(serviceId);
@@ -235,7 +239,7 @@ export function ExpertList({ serviceId }) {
 
   const card = ({ p, next, cal, wait, text }, isLater) => html`<article class="card stack">
     <div class="row top">
-      <${Avatar} person=${p} size=${64} onClick=${() => navigate(`/pro/${p.id}`)} />
+      <${Avatar} person=${p} size=${64} onClick=${() => viewProfile(p)} />
       <div class="grow stack-sm" style="gap:2px">
         <span class="strong">${p.name}</span>
         <span class="small">${p.designation}</span>
@@ -251,7 +255,7 @@ export function ExpertList({ serviceId }) {
       <dd style=${wait ? 'color:var(--muted)' : isLater ? 'color:var(--warn)' : 'color:var(--ok)'}>${text}</dd>`}
     </dl>
     <div class="btn-row">
-      <button class="btn secondary sm" onClick=${() => navigate(`/pro/${p.id}`)}>View Profile</button>
+      <button class="btn secondary sm" onClick=${() => viewProfile(p)}>View Profile</button>
       <button class="btn primary sm" disabled=${!next && !cal && !wait} onClick=${() => startConsult(p, { serviceId })}>Book Session</button>
     </div>
   </article>`;
@@ -279,6 +283,10 @@ export function ConsultOptions() {
   const options = consultOptions(draft.serviceId, pro);
   const oneByOne = !groupClass(draft.serviceId); // private sessions: the first now, the others one at a time
   const pick = (o) => setDraft({ optionId: o.id, sessions: [] });
+  // An expert who teaches more than one service (prenatal and postnatal yoga), opened without a service chosen (Home):
+  // the family picks which one here. A service chosen before (its expert list, Pregnancy / Postpartum) is kept as it is.
+  const mine = pro.services.filter((id) => { const s = getService(id); return s && !s.removed && s.active !== false && id !== 'free-consult'; });
+  const pickService = (id) => setDraft({ serviceId: id, optionId: null, date: null, time: null, sessions: [] });
   // A group class at fixed times: each option shows its class length and days (prenatal yoga: the days follow the
   // number of classes). A class whose times come from the teacher's Cal.com shows its length only.
   const cls = (o) => !calTimedClass(draft.serviceId, pro) && classForCount(groupClass(draft.serviceId), draft.serviceId, o.sessions);
@@ -286,6 +294,7 @@ export function ConsultOptions() {
     <${TopBar} title="Choose an option" />
     <div class="page">
       <div class="card"><${ProLine} person=${pro} sub=${service.name} /></div>
+      ${!draft.serviceFixed && mine.length > 1 && mine.includes(draft.serviceId) && html`<div class="chips" role="radiogroup" aria-label="Service">${mine.map((id) => html`<button role="radio" aria-checked=${id === draft.serviceId} class=${`chip-btn ${id === draft.serviceId ? 'on' : ''}`} onClick=${() => pickService(id)}>${getService(id).name}</button>`)}</div>`}
       ${service.note && html`<div class="alert info small"><${Icon} name="info" size=${18} />${service.note}</div>`}
       ${(service.removed || service.active === false) && html`<div class="alert warn small" role="alert"><${Icon} name="info" size=${18} />${service.name} can no longer be booked on its own. Please choose another service.</div>`}
       <div class="stack-sm" role="radiogroup">
@@ -374,7 +383,6 @@ function ClassDates({ pro, service, option, cls: all }) {
   const times = classTimes(all);
   // On the days for the number of classes bought (prenatal yoga: 8 on Tuesdays and Thursdays, ...).
   const cls = classForCount(classAt(all, times.some((t) => t.start === draft.time) ? draft.time : undefined), service.id, option.sessions);
-  const days = classForCount(all, service.id, option.sessions);
   // A teacher with Cal.com: only class days her Cal.com still offers at the class time (the server checks the same).
   const cal = useCalSlots(pro, now.date, 200);
   const open = cal ? (cal.status === 'ready' ? cal.slots : {}) : null;
@@ -389,9 +397,7 @@ function ClassDates({ pro, service, option, cls: all }) {
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
         ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="card stack">
-        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · ${days.label}</span></div>
-        <p class="small muted" style="margin:0">A live online class with other mothers at a fixed time. Everyone booked joins the same class.</p>
-        ${times.length > 1 && html`<div class="f small strong" style="margin-top:4px">Class time</div>
+        ${times.length > 0 && html`<div class="f small strong" style="margin-top:4px">Class time</div>
           <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === cls.start} class=${`chip-btn ${t.start === cls.start ? 'on' : ''}`} onClick=${() => setDraft({ time: t.start, date: null })}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>`}
         ${firsts.length > 1 && html`<div class="f small strong" style="margin-top:4px">${option.sessions > 1 ? 'Start from' : 'Choose your class'}</div>
           <div class="chips" role="radiogroup" aria-label="First class">${firsts.map((x) => html`<button role="radio" aria-checked=${x === first} class=${`chip-btn ${x === first ? 'on' : ''}`} onClick=${() => setDraft({ date: x })}>${fmtDate(x, 'short')}</button>`)}</div>`}
@@ -423,8 +429,6 @@ function CalClassDates({ pro, service, option, cal }) {
       ${cal.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading ${pro.name.split(' ')[0]}'s live calendar…</div>`}
       ${cal.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="card stack">
-        <div class="row" style="gap:8px"><${Icon} name="users" size=${18} /><span class="strong">Group class · once a week</span></div>
-        <p class="small muted" style="margin:0">A live online class with other mothers. Choose your first class; the next ones are on the same day and time each week.</p>
         ${cal.status === 'ready' && !starts.length && html`<div class="alert bad small" role="alert">There are not enough ${service.name} classes coming up. Please call us.</div>`}
         ${days.length > 0 && html`<div class="f small strong" style="margin-top:4px">${option.sessions > 1 ? 'Start from' : 'Choose your class'}</div>
           <div class="chips" role="radiogroup" aria-label="First class">${days.map((x) => html`<button role="radio" aria-checked=${x === date} class=${`chip-btn ${x === date ? 'on' : ''}`} onClick=${() => setDraft({ date: x, time: null })}>${fmtDate(x, 'short')}</button>`)}</div>`}

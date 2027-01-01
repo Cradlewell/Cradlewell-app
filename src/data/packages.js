@@ -15,9 +15,9 @@ export default {
       { "id": "pyoga-20", "label": "20 sessions", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 45 }
     ],
     "postnatal-yoga": [
-      { "id": "nyoga-single", "label": "1 session", "sessions": 1, "duration": 45, "price": 300 },
-      { "id": "nyoga-4", "label": "4 sessions", "sessions": 4, "duration": 45, "price": 1200, "frequencyDays": 7, "validityDays": 45 },
-      { "id": "nyoga-12", "label": "12 sessions", "sessions": 12, "duration": 45, "price": 3600, "frequencyDays": 7, "validityDays": 120 }
+      { "id": "nyoga-8", "label": "8 sessions", "sessions": 8, "duration": 45, "price": 4200, "frequencyDays": 7, "validityDays": 35 },
+      { "id": "nyoga-12", "label": "12 sessions", "sessions": 12, "duration": 45, "price": 5400, "frequencyDays": 7, "validityDays": 40 },
+      { "id": "nyoga-20", "label": "20 sessions", "sessions": 20, "duration": 45, "price": 6400, "frequencyDays": 7, "validityDays": 45 }
     ],
     "mental-wellness": [
       { "id": "mw-single", "label": "1-to-1 session", "sessions": 1, "duration": 45, "price": 4500 },

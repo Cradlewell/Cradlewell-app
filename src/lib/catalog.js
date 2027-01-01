@@ -221,8 +221,9 @@ const DAYS_BY_COUNT = { 'prenatal-yoga': YOGA_DAYS, 'postnatal-yoga': { 1: [2, 4
 export const classDaysFor = (serviceId, sessions) => DAYS_BY_COUNT[serviceId]?.[sessions] ?? null;
 export const classDaysLabel = (days) => dayLabel(days);
 // Days (counted from the first class, which is day 1) in which every class must be done, extra classes for missed
-// ones included: prenatal yoga 8 classes in 35 days, 12 in 40, 20 in 45. No extra class after that.
-const VALID_BY_COUNT = { 'prenatal-yoga': { 8: 35, 12: 40, 20: 45 } };
+// ones included: prenatal and postnatal yoga 8 classes in 35 days, 12 in 40, 20 in 45. No extra class after that.
+const YOGA_VALID = { 8: 35, 12: 40, 20: 45 };
+const VALID_BY_COUNT = { 'prenatal-yoga': YOGA_VALID, 'postnatal-yoga': YOGA_VALID };
 export const classValidDays = (serviceId, sessions) => VALID_BY_COUNT[serviceId]?.[sessions] ?? null;
 export const MAKEUP_SERVICES = Object.keys(VALID_BY_COUNT);
 // The class for a number of classes bought: on that number's days (above), else on the class's own days.
