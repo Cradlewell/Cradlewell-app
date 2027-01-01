@@ -2,11 +2,11 @@
 // The whole demo (screens, data, photos, font) is bundled into webapp.js, so the app works on its own:
 // no PC web server and no browser needed. npm run app rebuilds it on every save (or run npm run build:mobile in the parent folder).
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Image, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, BackHandler, Easing, Image, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 // Keeps every screen (the payment page too) clear of the status bar and the phone's own bottom buttons:
 // newer Android phones draw apps behind them, and React Native's SafeAreaView only does this on iPhone.
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
@@ -70,19 +70,41 @@ async function pushToken() {
 }
 
 // Session links that may open inside the app (with camera and microphone): video-call sites only, over https.
-// The phone's start-up screen (app.json; Android always shows one) is the page's splash without its words: same blue,
-// same white logo, same size and place. The app draws that same picture itself (Startup) as soon as it runs and then
-// closes the phone's one (about half a second after a tap on the icon; never longer than 8 seconds). The page's own
-// splash takes over once it has loaded.
+// The splash, drawn by the app itself so it never waits for the page (which loads behind it):
+// - the phone's own start-up screen (app.json: brand blue, white logo; Android always shows one) for a moment,
+// - then the app's splash over the whole screen: the brand gradient, the same logo in the same place, "Cradlewell /
+//   Your comfort is our care" rising in under it, then "Loading with care",
+// - then, once the page is ready (and the splash has had its time), it fades straight into the page's first screen.
+// The pictures are the website's splash (src/ui/splash.js), which the page does not show inside the app.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 const hideStartup = () => SplashScreen.hideAsync().catch(() => {});
 setTimeout(hideStartup, 8000);
-const SPLASH_MS = 2000; // the page's own splash (src/ui/splash.js): logo and name 1 s, then "Loading with care" 1 s
-const Startup = () => (
-  <View style={styles.startup}>
-    <Image source={require('./assets/splash-logo.png')} style={styles.startupLogo} fadeDuration={0} onLoad={hideStartup} onError={hideStartup} />
-  </View>
-);
+const WORD_AT = 300; // ms after the app's splash appears: the name rises in (the phone's screen showed the logo just before)
+const LOADING_AT = 1300; // "Loading with care"
+const SPLASH_MIN = 2300; // the splash stays at least this long, then as long as the page still needs
+function Startup({ opacity }) {
+  const insets = useSafeAreaInsets();
+  const bg = useRef(new Animated.Value(0)).current;
+  const word = useRef(new Animated.Value(0)).current;
+  const loading = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(bg, { toValue: 1, duration: 250, useNativeDriver: true }).start();
+    Animated.timing(word, { toValue: 1, duration: 600, delay: WORD_AT, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+    Animated.timing(loading, { toValue: 1, duration: 400, delay: LOADING_AT, useNativeDriver: true }).start();
+  }, []);
+  return (
+    <Animated.View style={[styles.startup, { opacity }]} pointerEvents="none">
+      <Animated.Image source={require('./assets/splash-bg.jpg')} style={[styles.startupBg, { opacity: bg }]} resizeMode="cover" fadeDuration={0} />
+      <Image source={require('./assets/splash-logo.png')} style={styles.startupLogo} fadeDuration={0} onLoad={hideStartup} onError={hideStartup} />
+      <Animated.Image source={require('./assets/splash-word.png')} fadeDuration={0}
+        style={[styles.startupWord, { opacity: word, transform: [{ translateY: word.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]} />
+      <Animated.View style={[styles.startupLoading, { bottom: 92 + insets.bottom, opacity: loading }]}>
+        <ActivityIndicator color="#FFFFFF" size={28} />
+        <Text style={styles.startupLoadingText}>Loading with care</Text>
+      </Animated.View>
+    </Animated.View>
+  );
+}
 
 const MEETING_HOSTS = /^https:\/\/(meet\.google\.com|([\w-]+\.)?cal\.com|([\w-]+\.)?cal\.video)(\/|$)/i;
 
@@ -91,12 +113,23 @@ export default function App() {
   const [meeting, setMeeting] = useState(null); // { url, back }: Join session, shown inside the app
   // The saved sign-in: undefined while it is being read (the page waits), then the saved text or null.
   const [signIn, setSignIn] = useState(undefined);
-  // True while the blue start-up screens show (the phone's, then the page's own 2-second splash): the top bar is blue too.
+  // True while the splash shows: the top bar is blue too.
   const [starting, setStarting] = useState(true);
-  const pageLoaded = () => {
-    setTimeout(hideStartup, 250); // let the page draw its splash first
-    setTimeout(() => setStarting(false), SPLASH_MS);
+  // The splash (Startup) on top of everything until the page is ready and the splash has had its time (12 s at most).
+  const [cover, setCover] = useState(true);
+  const fade = useRef(new Animated.Value(1)).current;
+  const shownAt = useRef(Date.now());
+  const uncover = useRef(false);
+  const dropCover = () => {
+    if (uncover.current) return;
+    uncover.current = true;
+    hideStartup();
+    setStarting(false);
+    Animated.timing(fade, { toValue: 0, duration: 300, useNativeDriver: true }).start(() => setCover(false));
   };
+  useEffect(() => { const t = setTimeout(dropCover, 12000); return () => clearTimeout(t); }, []);
+  // The page has loaded: give it a moment to draw its first screen, and the splash the rest of its time.
+  const pageLoaded = () => setTimeout(dropCover, Math.max(300, SPLASH_MIN - (Date.now() - shownAt.current)));
   useEffect(() => {
     SecureStore.getItemAsync(SIGN_IN_KEY).then((v) => setSignIn(v ?? null), () => setSignIn(null));
   }, []);
@@ -223,9 +256,7 @@ export default function App() {
     <SafeAreaProvider>
     <SafeAreaView style={[styles.safe, starting && styles.blue]}>
       <StatusBar barStyle={starting ? 'light-content' : 'dark-content'} backgroundColor={starting ? '#6488FF' : '#FFFFFF'} />
-      {signIn === undefined ? (
-        <Startup />
-      ) : (
+      {signIn !== undefined && (
       <WebView
         ref={web}
         source={{ html: APP_HTML, baseUrl: BASE_URL }}
@@ -244,8 +275,6 @@ export default function App() {
         onRenderProcessGone={() => web.current?.reload()}
         onContentProcessDidTerminate={() => web.current?.reload()}
         onLoadEnd={pageLoaded}
-        startInLoadingState
-        renderLoading={() => <Startup />}
         bounces={false}
         overScrollMode="never"
         textZoom={100}
@@ -277,19 +306,24 @@ export default function App() {
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
+    {cover && <Startup opacity={fade} />}
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#FFFFFF' },
-  web: { flex: 1, backgroundColor: '#F9FAFC' },
+  web: { flex: 1, backgroundColor: '#6488FF' }, // blue behind the page while it starts (it draws its blue splash first)
   bar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#E3E6EF' },
   barTitle: { flex: 1, fontSize: 16, fontWeight: '600', color: '#242833' },
   close: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10, backgroundColor: '#EBEEF7' },
   closeText: { color: '#5878DF', fontWeight: '600' },
   startup: { ...StyleSheet.absoluteFillObject, backgroundColor: '#6488FF', alignItems: 'center', justifyContent: 'center' }, // same blue as the start-up screen and the page's splash
-  startupLogo: { width: 112, height: 113 }, // same size as the page's splash logo
+  startupBg: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  startupLogo: { width: 112, height: 113 }, // same size and place as the website's splash logo
+  startupWord: { position: 'absolute', top: '50%', marginTop: 67, width: 240, height: 80 }, // the name, just under the logo
+  startupLoading: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 12 },
+  startupLoadingText: { color: 'rgba(255,255,255,0.92)', fontSize: 16, fontWeight: '500' },
   blue: { flex: 1, backgroundColor: '#6488FF' },
   loading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F9FAFC' },
 });

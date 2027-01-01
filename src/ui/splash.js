@@ -5,8 +5,11 @@ import { html, useState, useEffect } from './core.js';
 
 const SPLASH_MS = 2000;
 
+// The phone app draws this same splash itself (mobile/App.js), without waiting for the page, so the page shows none.
+const IN_APP = typeof window.CRADLEWELL_RELEASE === 'boolean'; // set by the phone app only
+
 export function Splash() {
-  const [on, setOn] = useState(true);
+  const [on, setOn] = useState(!IN_APP);
   useEffect(() => { const t = setTimeout(() => setOn(false), SPLASH_MS); return () => clearTimeout(t); }, []);
   if (!on) return null;
   return html`<div class="splash" role="img" aria-label="Cradlewell — Your comfort is our care">

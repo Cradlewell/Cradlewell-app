@@ -743,7 +743,7 @@ button.visit { cursor: pointer; }
 .auth-wave.w3 { width: 640px; height: 420px; right: -360px; bottom: -270px; background: rgba(110, 100, 240, .09); border: 1.5px solid rgba(255, 255, 255, .9); transform: rotate(-12deg); }
 .auth-wave.w4 { width: 560px; height: 360px; right: -300px; bottom: -250px; background: rgba(110, 100, 240, .06); border: 1px solid rgba(255, 255, 255, .7); transform: rotate(-18deg); }
 /* Sign in and the code step: everything together in the middle of the screen, centred. */
-.auth-mid { justify-content: center; }
+.auth-mid { justify-content: center; padding-bottom: calc(30px + 8dvh); } /* a little above the exact middle */
 .auth-mid > .auth-back { position: absolute; left: var(--gutter); top: 26px; z-index: 1; background: #fff; }
 .auth-center { display: flex; flex-direction: column; gap: 18px; width: 100%; max-width: 420px; margin: 0 auto; }
 .auth-mark { width: 76px; height: 76px; border-radius: 22px; background: #fff; display: grid; place-items: center; margin: 0 auto 2px;
