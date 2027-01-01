@@ -348,6 +348,9 @@ async function open() {
   if (!await hasColumn(p, 'payments', 'time')) await p.query("ALTER TABLE payments ADD COLUMN time VARCHAR(5) NULL COMMENT 'HH:MM paid'");
   // Each day its own start times, set by the expert in the experts dashboard (My times): {"0": [], "1": ["09:00"], ...}.
   if (!await hasColumn(p, 'professionals', 'day_slots')) await p.query("ALTER TABLE professionals ADD COLUMN day_slots JSON NULL COMMENT 'expert only: start times per weekday (0 Sunday); null: slots on every working day'");
+  // Specific dates, set by the expert in the experts dashboard (My times): {"2027-01-10": ["10:00"], "2027-01-11": []}.
+  // A date listed uses its own times instead of its weekday's ([]: not available that day).
+  if (!await hasColumn(p, 'professionals', 'date_slots')) await p.query("ALTER TABLE professionals ADD COLUMN date_slots JSON NULL COMMENT 'expert only: start times on specific dates ([] not available); other dates use day_slots'");
   // A nurse's own ID typed by the care team (e.g. a staff number), shown in the dashboard. The system ID (CW-N-…) stays
   // the link for bookings, shifts and chat.
   if (!await hasColumn(p, 'professionals', 'staff_id')) await p.query("ALTER TABLE professionals ADD COLUMN staff_id VARCHAR(30) NULL COMMENT 'nurse or expert ID typed by the care team'");
@@ -642,7 +645,7 @@ export function rowToPro(r, leaves = []) {
     return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };
   }
   return {
-    ...base, staffId: r.staff_id || '', calKeySet: !!r.cal_key, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots, daySlots: r.day_slots ?? null }, prices: r.prices ?? {},
+    ...base, staffId: r.staff_id || '', calKeySet: !!r.cal_key, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots, daySlots: r.day_slots ?? null, dateSlots: r.date_slots ?? null }, prices: r.prices ?? {},
     leave: leaves.filter((l) => l.pro_id === r.id).map((l) => ({ id: l.id, from: l.from_date, to: l.to_date, reason: l.reason })),
   };
 }

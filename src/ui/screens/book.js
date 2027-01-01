@@ -342,9 +342,9 @@ export function SlotPicker() {
     setDraft({ date, time, sessions: [] });
     navigate('/book/review');
   };
-  // loading / unknown (live calendar not here yet): a plain day, not "Fully booked". An expert on Cal.com or Hashboard:
-  // only her free days stand out; the others are plain (the live calendar does not say whether she is booked or off).
-  const calStatus = (d) => { const s = statusOf(d); return ['past', 'available', 'loading', 'unknown'].includes(s) ? s : cal ? 'past' : s === 'full' ? 'booked' : 'off'; };
+  // Only her free days stand out; every other day is plain and cannot be picked (booked, off or on leave alike).
+  // loading / unknown (live calendar not here yet): a plain day too.
+  const calStatus = (d) => { const s = statusOf(d); return ['available', 'loading', 'unknown'].includes(s) ? s : 'past'; };
 
   return html`<div>
     <${TopBar} title="Select date & time" />
@@ -358,8 +358,8 @@ export function SlotPicker() {
       </div>
       ${showCal
         ? html`<div class="card"><${MonthCalendar} initialMonth=${(date ?? now.date).slice(0, 7)} selectedDates=${date ? [date] : []} statusOf=${calStatus} onPick=${pickDate}
-            legend=${cal ? [['available', 'Available']] : [['available', 'Available'], ['booked', 'Fully booked'], ['off', 'Leave / not working']]} /></div>`
-        : html`<${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${pickDate} statusOf=${statusOf} onlyOpen=${!!cal} />`}
+            legend=${[['available', 'Available']]} /></div>`
+        : html`<${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${pickDate} statusOf=${statusOf} />`}
       ${isPackage && html`<div class="alert info small"><${Icon} name="info" size=${18} /><span>Choose your first session. You book the other ${option.sessions - 1} one at a time in My Bookings, each after the one before.</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
         ${slots.some((s) => s.available) ? html`<div class="slots">

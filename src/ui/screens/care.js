@@ -375,7 +375,7 @@ function CalClassSchedule({ id, serviceId }) {
       ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       <div class="alert info small"><${Icon} name="calendar-clock" size=${18} /><span>One class a week. Choose your first class; the next ones are on the same day and time each week. Everyone booked joins the same class.</span></div>
       <div class="section-title">Choose your first class</div>
-      <${DateStrip} start=${now.date} days=${60} selected=${date} onSelect=${(d) => { setDate(d); setStart(null); setError(null); }} statusOf=${statusOf} onlyOpen />
+      <${DateStrip} start=${now.date} days=${60} selected=${date} onSelect=${(d) => { setDate(d); setStart(null); setError(null); }} statusOf=${statusOf} />
       ${times.length > 0 && html`<div class="section-title">Class time</div>
         <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t === picked} class=${`chip-btn ${t === picked ? 'on' : ''}`} onClick=${() => { setStart(t.start); setError(null); }}>${fmtTime(t.start)}</button>`)}</div>`}
       ${!date && html`<p class="muted small">Pick a day for your first class.</p>`}
@@ -428,7 +428,7 @@ function FixedClassSchedule({ id, serviceId }) {
         <div class="chips" role="radiogroup" aria-label="Class time">${times.map((t) => html`<button role="radio" aria-checked=${t.start === start} class=${`chip-btn ${t.start === start ? 'on' : ''}`} onClick=${() => { setStart(t.start); setError(null); }}>${fmtTimeRange(t.start, t.end)}</button>`)}</div>
         <p class="tiny muted" style="margin:0">All your classes are at the time you choose.</p>`}
       <div class="section-title">Choose your first class</div>
-      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setError(null); }} statusOf=${statusOf} onlyOpen=${!!cal} />
+      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setError(null); }} statusOf=${statusOf} />
       ${!date && html`<p class="muted small">Pick a class day. The next classes follow on the next class days.</p>`}
       ${picked && !picked.error && html`<div class="card stack-sm yoga-plan">
         <div class="strong">Your ${picked.dates.length} classes · ${fmtTimeRange(cls.start, cls.end)}</div>

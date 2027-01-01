@@ -26,11 +26,21 @@ export const calTimes = (cal, date, duration, sessions) => (cal.slots[date] ?? [
   return { time, available: !clash, reason: clash ? 'You have another session' : null };
 });
 
-// The start times on this date: the day's own times (set in the experts dashboard), else the same times every day.
+// A date the expert set on its own in the experts dashboard (My times, Specific dates): its start times, [] when they
+// are not available that day; undefined for every other date.
+const onDate = (pro, date) => (Array.isArray(pro.schedule.dateSlots?.[date]) ? pro.schedule.dateSlots[date] : undefined);
+
+// The start times on this date: the date's own times, else the weekday's own times (set in the experts dashboard),
+// else the same times every day.
 export const slotsOn = (pro, date) => {
+  const set = onDate(pro, date);
+  if (set) return set;
   const own = pro.schedule.daySlots?.[dow(date)];
   return Array.isArray(own) && own.length ? own : pro.schedule.slots;
 };
+
+// Whether they work on this date: a date set on its own decides by itself (a Sunday added, a weekday taken off).
+export const worksOn = (pro, date) => (onDate(pro, date) ? onDate(pro, date).length > 0 : pro.schedule.workDays.includes(dow(date)));
 
 export function onLeave(pro, date) {
   return (pro.leave || []).some((l) => date >= l.from && date <= l.to);
@@ -42,7 +52,7 @@ export function slotState(pro, date, time, duration, ctx) {
   if (diffDays(ctx.now.date, date) < 0) return 'Past date';
   if (date === ctx.now.date && start <= toMin(ctx.now.time)) return 'Time has passed';
   if (onLeave(pro, date)) return 'On leave';
-  if (!pro.schedule.workDays.includes(dow(date))) return 'Not a working day';
+  if (!worksOn(pro, date)) return 'Not a working day';
   if (!slotsOn(pro, date).includes(time)) return 'Outside working hours';
   if (inGroupClass(pro, date, start, end)) return 'Booked';
   const proBusy = [
@@ -65,7 +75,7 @@ export function daySlots(pro, date, duration, ctx) {
 export function dayStatus(pro, date, duration, ctx) {
   if (diffDays(ctx.now.date, date) < 0) return 'past';
   if (onLeave(pro, date)) return 'leave';
-  if (!pro.schedule.workDays.includes(dow(date))) return 'off';
+  if (!worksOn(pro, date)) return 'off';
   return daySlots(pro, date, duration, ctx).some((s) => s.available) ? 'available' : 'full';
 }
 

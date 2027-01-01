@@ -306,7 +306,7 @@ export function ScheduleSession({ bookingId, serviceId, done }) {
         </div>`}
       ${experts.length === 1 && html`<div class="card"><${ProLine} person=${pro} sub=${pro.designation} /></div>`}
       <div class="section-title">Choose a date</div>
-      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} onlyOpen=${!!cal} />
+      <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }} statusOf=${statusOf} />
       ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
       ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
       ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>
@@ -366,7 +366,7 @@ export function Reschedule({ id }) {
         : html`
           <div class="section-title">Choose a new date</div>
           <${DateStrip} start=${now.date} days=${21} selected=${date} onSelect=${(d) => { setDate(d); setTime(null); setError(null); }}
-            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, ctx.sessions) : dayStatus(pro, d, duration, ctx))} onlyOpen=${!!cal} />
+            statusOf=${(d) => (lastDay && d > lastDay ? 'off' : cal ? calDayStatus(cal, d, now.date, duration, ctx.sessions) : dayStatus(pro, d, duration, ctx))} />
           ${cal?.status === 'loading' && html`<div class="row small muted" role="status"><span class="spin"></span> Loading the live calendar…</div>`}
           ${cal?.status === 'error' && html`<div class="alert bad small" role="alert"><${Icon} name="triangle-alert" size=${18} /><span>Could not load the live calendar. ${cal.error}</span></div>`}
           ${date && html`<div class="section-title">${fmtDate(date, 'long')}</div>

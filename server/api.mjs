@@ -26,7 +26,7 @@ import {
   requestReplacement, swapYoga, scheduleClasses, rescheduleSession, submitEnquiry, shiftOption, nursingDatesError,
   bookRescueNights, bookSelfShifts, adminMoveSession, adminCancelSession, makeupClass, undoMakeupClass,
 } from '../src/lib/bookings.js';
-import { daySlots, calTimes, slotsOn } from '../src/lib/slots.js';
+import { daySlots, calTimes, slotsOn, worksOn } from '../src/lib/slots.js';
 import { consultOptions, sessionMinutes, getNursingPackage, nursingPackages, bookingTitle, groupClass, isBuiltIn, sameNamed, getService, CLASS_SERVICES, CLASS_REQUIRED, classDaysFor, MAKEUP_SERVICES, isBuiltInPackage, pregnancyChoices, pregnancyPrice, pregnancySelection, expertIncludes } from '../src/lib/catalog.js';
 import { googleParts } from '../src/lib/place.js';
 import { invoiceDocument } from '../src/lib/invoice.js';
@@ -3283,7 +3283,7 @@ route('GET', '/api/admin/experts/calendar', async ({ query }) => {
       days: dates.map((d) => {
         const leave = (e.leave ?? []).find((l) => d >= l.from && d <= l.to);
         if (leave) return { status: 'leave', reason: leave.reason, leaveId: leave.id };
-        if (!e.schedule.workDays.includes(dow(d))) return { status: 'off' };
+        if (!worksOn(e, d)) return { status: 'off' };
         const mine = sess.filter((s) => s.pro_id === e.id && s.date === d);
         const open = slotsOn(e, d);
         const slots = open.map((time) => {

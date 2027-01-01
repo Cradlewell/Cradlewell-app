@@ -9,7 +9,7 @@ import {
   nurseLimitReached, nursingPlans, careSummary, extensionStart, requestReplacement, pendingReplacement, shiftOver, currentNotifications, readNotifications,
   sessionsToSchedule, schedulePackageSession,
 } from '../src/lib/bookings.js';
-import { daySlots, nextAvailableSlot } from '../src/lib/slots.js';
+import { daySlots, dayStatus, nextAvailableSlot } from '../src/lib/slots.js';
 import { getConsultOption } from '../src/lib/catalog.js';
 import packageData from '../src/data/packages.js';
 // Prices are read from the catalogue (src/data/packages.js), so changing a price never breaks these tests.
@@ -220,6 +220,16 @@ describe('consultations', () => {
     expect(daySlots(own, '2026-12-05', 45, expertCtx(db, NOW)).map((s) => s.time)).toEqual(meera.schedule.slots);
     expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).find((s) => s.time === '13:00').available).toBe(true);
     expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).some((s) => s.time === '09:00')).toBe(false);
+  });
+  it('specific dates (experts dashboard): a date\'s own times first; none: not available that day; a day off can be added', () => {
+    // 2026-12-04 is a Friday, 2026-12-06 a Sunday (Meera does not work Sundays).
+    const own = { ...meera, schedule: { ...meera.schedule, daySlots: { 5: ['13:00', '18:00'] }, dateSlots: { '2026-12-04': ['10:00'], '2026-12-05': [], '2026-12-06': ['11:00'] } } };
+    expect(daySlots(own, '2026-12-04', 45, expertCtx(db, NOW)).map((s) => s.time)).toEqual(['10:00']);
+    expect(daySlots(own, '2026-12-05', 45, expertCtx(db, NOW))).toEqual([]);
+    expect(dayStatus(own, '2026-12-05', 45, expertCtx(db, NOW))).toBe('off');
+    expect(daySlots(own, '2026-12-06', 45, expertCtx(db, NOW)).filter((s) => s.available).map((s) => s.time)).toEqual(['11:00']);
+    expect(dayStatus(own, '2026-12-06', 45, expertCtx(db, NOW))).toBe('available');
+    expect(daySlots(own, '2026-12-11', 45, expertCtx(db, NOW)).map((s) => s.time)).toEqual(['13:00', '18:00']); // the next Friday: weekly
   });
   it('a pack of sessions is one booking: the first session now, each next one after the one before', () => {
     const out = confirmConsultBooking(db, { serviceId: 'lactation', proId: 'CW-E-002', optionId: 'lac-3', date: '2026-12-04', time: '09:00' }, { now: NOW, method: 'UPI' });

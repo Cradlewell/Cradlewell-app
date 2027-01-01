@@ -114,14 +114,15 @@ export function Pills({ items }) {
 }
 
 // Horizontal date selector. statusOf(date) -> 'available' | 'full' | 'leave' | 'off' | 'past' | 'loading' | 'unknown'
-// onlyOpen: show only the days with a free time (experts on Cal.com or Hashboard), plus the days still loading.
-export function DateStrip({ start, days = 14, selected, onSelect, statusOf, onlyOpen = false }) {
+// Only the days with a free time are shown (plus the days still loading): a day the expert is booked, off or on leave
+// is left out, not shown greyed.
+export function DateStrip({ start, days = 14, selected, onSelect, statusOf }) {
   const all = Array.from({ length: days }, (_, i) => addDays(start, i)).map((d) => [d, statusOf(d)]);
-  const dates = onlyOpen ? all.filter(([, st]) => st === 'available' || st === 'loading') : all;
+  const dates = all.filter(([, st]) => st === 'available' || st === 'loading');
   // loading: an expert's live calendar is still coming; unknown: it could not be loaded.
   const label = { available: '', full: 'Full', leave: 'Leave', off: 'Off', past: '', loading: '…', unknown: '' };
   const said = { ...label, loading: 'loading', unknown: 'times not loaded' };
-  if (!dates.length && all.some(([, st]) => st === 'full')) return html`<p class="muted small">No free times in the next ${Math.round(days / 7)} weeks.</p>`;
+  if (!dates.length && !all.some(([, st]) => st === 'unknown')) return html`<p class="muted small">No free times in the next ${Math.round(days / 7)} weeks.</p>`;
   return html`<div class="hscroll" role="listbox" aria-label="Choose a date">
     ${dates.map(([d, st]) => {
       const disabled = st !== 'available';
