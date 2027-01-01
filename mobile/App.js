@@ -2,13 +2,17 @@
 // The whole demo (screens, data, photos, font) is bundled into webapp.js, so the app works on its own:
 // no PC web server and no browser needed. npm run app rebuilds it on every save (or run npm run build:mobile in the parent folder).
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Linking, Modal, Platform, Pressable, SafeAreaView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Linking, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
+// Keeps every screen (the payment page too) clear of the status bar and the phone's own bottom buttons:
+// newer Android phones draw apps behind them, and React Native's SafeAreaView only does this on iPhone.
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
+import * as SplashScreen from 'expo-splash-screen';
 import APP_HTML from './webapp';
 
 // Where the Cradlewell server is.
@@ -66,6 +70,12 @@ async function pushToken() {
 }
 
 // Session links that may open inside the app (with camera and microphone): video-call sites only, over https.
+// The phone's start-up screen (white logo on blue, app.json) stays until the page has loaded, so the app opens
+// straight onto the page's own blue splash. Never longer than 8 seconds.
+SplashScreen.preventAutoHideAsync().catch(() => {});
+const hideStartup = () => SplashScreen.hideAsync().catch(() => {});
+setTimeout(hideStartup, 8000);
+
 const MEETING_HOSTS = /^https:\/\/(meet\.google\.com|([\w-]+\.)?cal\.com|([\w-]+\.)?cal\.video)(\/|$)/i;
 
 export default function App() {
@@ -73,6 +83,12 @@ export default function App() {
   const [meeting, setMeeting] = useState(null); // { url, back }: Join session, shown inside the app
   // The saved sign-in: undefined while it is being read (the page waits), then the saved text or null.
   const [signIn, setSignIn] = useState(undefined);
+  // True while the blue start-up screens show (the phone's, then the page's own 3-second splash): the top bar is blue too.
+  const [starting, setStarting] = useState(true);
+  const pageLoaded = () => {
+    setTimeout(hideStartup, 250); // let the page draw its splash first
+    setTimeout(() => setStarting(false), 3000);
+  };
   useEffect(() => {
     SecureStore.getItemAsync(SIGN_IN_KEY).then((v) => setSignIn(v ?? null), () => setSignIn(null));
   }, []);
@@ -196,10 +212,11 @@ export default function App() {
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
+    <SafeAreaProvider>
+    <SafeAreaView style={[styles.safe, starting && styles.blue]}>
+      <StatusBar barStyle={starting ? 'light-content' : 'dark-content'} backgroundColor={starting ? '#6488FF' : '#FFFFFF'} />
       {signIn === undefined ? (
-        <View style={styles.loading}><ActivityIndicator size="large" color="#5878DF" /></View>
+        <View style={[styles.startup, styles.blue]} />
       ) : (
       <WebView
         ref={web}
@@ -218,10 +235,9 @@ export default function App() {
         onMessage={onMessage}
         onRenderProcessGone={() => web.current?.reload()}
         onContentProcessDidTerminate={() => web.current?.reload()}
+        onLoadEnd={pageLoaded}
         startInLoadingState
-        renderLoading={() => (
-          <View style={styles.loading}><ActivityIndicator size="large" color="#5878DF" /></View>
-        )}
+        renderLoading={() => <View style={styles.startup} />}
         bounces={false}
         overScrollMode="never"
         textZoom={100}
@@ -253,15 +269,18 @@ export default function App() {
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#FFFFFF', paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0 },
+  safe: { flex: 1, backgroundColor: '#FFFFFF' },
   web: { flex: 1, backgroundColor: '#F9FAFC' },
   bar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#E3E6EF' },
   barTitle: { flex: 1, fontSize: 16, fontWeight: '600', color: '#242833' },
   close: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10, backgroundColor: '#EBEEF7' },
   closeText: { color: '#5878DF', fontWeight: '600' },
+  startup: { ...StyleSheet.absoluteFillObject, backgroundColor: '#6488FF' }, // same blue as the start-up screen and the page's splash
+  blue: { flex: 1, backgroundColor: '#6488FF' },
   loading: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F9FAFC' },
 });

@@ -828,7 +828,7 @@ async function payOnce(d, { draft = {}, method = 'UPI' }, ctx) {
     // Not paid yet (Razorpay is on and no payment came with this request): refused here, so Cal.com is never booked for it.
     if (ctx.unpaid && trial.booking.amount > 0) return { error: 'Please complete the payment first.' };
     const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, plain.date, plain.time, trial.db.sessions.at(-1).title, ctx.conn);
-    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
+    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app', undefined, pro));
     return confirmConsultBooking(d, { ...plain, cal }, { ...ctx, method: m });
 }
 
@@ -908,7 +908,7 @@ const ACTIONS = {
     const trial = schedulePackageSession(d, input, ctx.now, [], { byCustomer: true, cal: pending });
     if (trial.error) return trial;
     const cal = ctx.once.booked ??= await calBook(pro, d.customer.id, input.date, input.start, trial.session.title, ctx.conn);
-    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app'));
+    ctx.undo.push(() => calCancel(cal.uid, 'Booking not completed in the Cradlewell app', undefined, pro));
     return schedulePackageSession(d, { ...input, date: cal.date, start: cal.start }, ctx.now, [], { byCustomer: true, cal });
   },
   // Yoga classes already booked on Cal.com: the family's seat in each is cancelled there once the swap is saved.
@@ -917,7 +917,7 @@ const ACTIONS = {
     if (r.error) return r;
     const was = new Map(d.sessions.map((s) => [s.id, s.status]));
     for (const s of r.db.sessions) {
-      if (s.status === 'cancelled' && was.get(s.id) !== 'cancelled' && s.calUid) ctx.after.push(() => calCancel(s.calUid, 'Yoga classes swapped in the Cradlewell app', s.calSeatUid));
+      if (s.status === 'cancelled' && was.get(s.id) !== 'cancelled' && s.calUid) ctx.after.push(() => calCancel(s.calUid, 'Yoga classes swapped in the Cradlewell app', s.calSeatUid, s.proId));
     }
     return r;
   },
@@ -955,8 +955,9 @@ const ACTIONS = {
         { proId: s.proId, customerId: d.customer.id, date: s.date, start: s.start }));
       return rescheduleSession(d, sessionId, moved.date, moved.start, ctx.now, moved);
     }
-    const moved = ctx.once.moved ??= await calMove(s.calUid, date, time);
-    ctx.undo.push(() => calMove(moved.uid, s.date, s.start).catch((e) => console.log('Cal.com move back failed:', e.message)));
+    const calPro = ctx.once.calPro ??= await calEventOf(s.proId, ctx.conn);
+    const moved = ctx.once.moved ??= await calMove(s.calUid, date, time, calPro);
+    ctx.undo.push(() => calMove(moved.uid, s.date, s.start, calPro).catch((e) => console.log('Cal.com move back failed:', e.message)));
     return rescheduleSession(d, sessionId, moved.date, moved.start, ctx.now, moved);
   },
   // At most 10 open enquiries a family, each a few short text fields (the form's hospital, discharge date and notes).
@@ -1350,9 +1351,11 @@ const IST = 'Asia/Kolkata';
 // conn: the caller's transaction, when there is one: a second pool connection taken while it holds its locks could wait
 // for ever when every connection is busy the same way.
 async function calEventOf(proId, conn = db()) {
-  const [[r]] = await conn.query('SELECT id, name, cal_url FROM professionals WHERE id = ?', [String(proId ?? '')]);
+  const [[r]] = await conn.query('SELECT id, name, cal_url, cal_key FROM professionals WHERE id = ?', [String(proId ?? '')]);
   const link = calLink(r?.cal_url);
-  return link ? { id: r.id, name: r.name, kind: link.kind, username: link.username, slug: link.slug } : null;
+  if (!link) return null;
+  // key: her own Cal.com API key, if one was saved in the dashboard. Not enumerable, so it is never written into a reply.
+  return Object.defineProperty({ id: r.id, name: r.name, kind: link.kind, username: link.username, slug: link.slug }, 'key', { value: link.kind === 'cal' ? r.cal_key || null : null });
 }
 async function calExpert(proId) {
   const pro = await calEventOf(proId);
@@ -1362,13 +1365,14 @@ async function calExpert(proId) {
 
 // Test servers only (CRADLEWELL_MAIL_TEST=1): CRADLEWELL_CAL_TEST_URL points Cal.com calls at a local stand-in.
 const calApi = () => (process.env.CRADLEWELL_MAIL_TEST === '1' && process.env.CRADLEWELL_CAL_TEST_URL) || CAL_API;
-async function calFetch(path, { method = 'GET', body, version } = {}) {
+async function calFetch(path, { method = 'GET', body, version = '2024-08-13', key } = {}) {
   let r;
   try {
-    // CAL_API_KEY (Cal.com → Settings → Developer → API keys): with it, bookings are made, moved and cancelled as the
-    // Cradlewell account, and Cal.com can be set to refuse changes made without it.
-    const key = process.env.CAL_API_KEY;
-    r = await fetch(`${calApi()}${path}`, { method, headers: { 'cal-api-version': version, 'Content-Type': 'application/json', ...(key && { Authorization: `Bearer ${key}` }) },
+    // key: the expert's own Cal.com API key (saved with her in the dashboard), else CAL_API_KEY (one Cradlewell key).
+    // With her key, her bookings are made, moved and cancelled as her own Cal.com account, and Cal.com can be set to
+    // refuse changes made without it.
+    const auth = key || process.env.CAL_API_KEY;
+    r = await fetch(`${calApi()}${path}`, { method, headers: { 'cal-api-version': version, 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${auth}` }) },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
   } catch { throw fail(502, 'Could not reach Cal.com. Check the internet connection and try again.'); }
   const data = await r.json().catch(() => ({}));
@@ -1401,10 +1405,13 @@ async function calAttendee(customerId, conn = db()) {
 }
 
 // seatUid: a seat in a group class: only that family's seat is cancelled, never the class for everyone.
-function calCancel(uid, reason, seatUid) {
+// who: the expert (from calEventOf) or her ID, so her own Cal.com API key is used.
+function calCancel(uid, reason, seatUid, who) {
   if (isHashboardUid(uid)) { hbCancel(uid, reason); return; }
-  calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', body: seatUid ? { seatUid, cancellationReason: reason } : { cancellationReason: reason } })
-    .catch((e) => console.log('Cal.com cancel failed:', e.message));
+  (async () => {
+    const key = typeof who === 'string' ? (await calEventOf(who))?.key : who?.key;
+    await calFetch(`/bookings/${encodeURIComponent(uid)}/cancel`, { method: 'POST', version: '2026-02-25', key, body: seatUid ? { seatUid, cancellationReason: reason } : { cancellationReason: reason } });
+  })().catch((e) => console.log('Cal.com cancel failed:', e.message));
 }
 
 const calBookingOut = (b) => {
@@ -1417,7 +1424,7 @@ const calBookingOut = (b) => {
 async function calOpenTimes(pro, from, days) {
   if (pro.kind === 'hb') return hbOpenTimes(pro, from, days);
   const qs = new URLSearchParams({ eventTypeSlug: pro.slug, username: pro.username, start: from, end: addDays(from, days), timeZone: IST });
-  const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04' });
+  const data = await calFetch(`/slots?${qs}`, { version: '2024-09-04', key: pro.key });
   const slots = {};
   for (const list of Object.values(data ?? {})) for (const x of list) { const p = istParts(x.start); (slots[p.date] ??= []).push(p.time); }
   return slots;
@@ -1454,14 +1461,14 @@ async function calSeats(pro, customerId, sessions, ctx) {
   try {
     for (const s of sessions.slice(done.length)) {
       const c = await calBook(pro, customerId, s.date, s.start, s.title, ctx.conn);
-      if (!c.seatUid) { calCancel(c.uid, 'Group class booked without seats'); throw fail(409, `${pro.name}'s Cal.com event has no seats, so only one family could join a class. Please call us.`); }
+      if (!c.seatUid) { calCancel(c.uid, 'Group class booked without seats', undefined, pro); throw fail(409, `${pro.name}'s Cal.com event has no seats, so only one family could join a class. Please call us.`); }
       done.push(c);
     }
   } catch (e) {
-    for (const c of done.splice(0)) calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid);
+    for (const c of done.splice(0)) calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid, pro);
     throw e;
   }
-  for (const c of done) ctx.undo.push(() => calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid));
+  for (const c of done) ctx.undo.push(() => calCancel(c.uid, 'Booking not completed in the Cradlewell app', c.seatUid, pro));
   return done;
 }
 
@@ -1469,7 +1476,7 @@ async function calSeats(pro, customerId, sessions, ctx) {
 // so nothing unpaid is ever on the expert's calendar. Cal.com emails the customer and the expert.
 async function calBook(pro, customerId, date, time, title, conn) {
   if (pro.kind === 'hb') return hbBook(pro, customerId, date, time, conn);
-  const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', body: {
+  const b = await calFetch('/bookings', { method: 'POST', version: '2026-02-25', key: pro.key, body: {
     eventTypeSlug: pro.slug, username: pro.username, start: istToUtc(date, time),
     attendee: await calAttendee(customerId, conn),
     metadata: { cradlewellCustomer: customerId, service: String(title).slice(0, 200) },
@@ -1478,8 +1485,8 @@ async function calBook(pro, customerId, date, time, title, conn) {
 }
 
 // Moves a Cal.com booking. Called only from the reschedule action, after the app's rules passed.
-async function calMove(uid, date, time) {
-  return calBookingOut(await calFetch(`/bookings/${encodeURIComponent(uid)}/reschedule`, { method: 'POST', version: '2026-02-25',
+async function calMove(uid, date, time, pro) {
+  return calBookingOut(await calFetch(`/bookings/${encodeURIComponent(uid)}/reschedule`, { method: 'POST', version: '2026-02-25', key: pro?.key,
     body: { start: istToUtc(date, time), reschedulingReason: 'Rescheduled in the Cradlewell app' } }));
 }
 
@@ -1828,9 +1835,9 @@ async function moveGroupClass(d, s, date, time, ctx) {
   const trial = rescheduleSession(d, s.id, date, time, ctx.now, null, { open });
   if (trial.error) return trial;
   const seat = ctx.once.seat ??= await calBook(pro, d.customer.id, trial.session.date, trial.session.start, s.title, ctx.conn);
-  if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats'); delete ctx.once.seat; throw fail(409, `${pro.name}'s Cal.com event has no seats. Please call us.`); }
-  ctx.undo.push(() => calCancel(seat.uid, 'Class move not completed in the Cradlewell app', seat.seatUid));
-  if (s.calUid) ctx.after.push(() => calCancel(s.calUid, `Family moved this class to ${fmtDate(trial.session.date, 'short')} in the Cradlewell app`, s.calSeatUid));
+  if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats', undefined, pro); delete ctx.once.seat; throw fail(409, `${pro.name}'s Cal.com event has no seats. Please call us.`); }
+  ctx.undo.push(() => calCancel(seat.uid, 'Class move not completed in the Cradlewell app', seat.seatUid, pro));
+  if (s.calUid) ctx.after.push(() => calCancel(s.calUid, `Family moved this class to ${fmtDate(trial.session.date, 'short')} in the Cradlewell app`, s.calSeatUid, pro));
   return rescheduleSession(d, s.id, date, time, ctx.now, null, { open, seat });
 }
 
@@ -1855,7 +1862,7 @@ async function giveMakeup(r) {
     const trial = makeupClass(await loadCustomer(r.customer_id), r.id, now(), open);
     if (trial.session) {
       seat = await calBook(pro, r.customer_id, trial.session.date, trial.session.start, trial.session.title);
-      if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats'); throw new Error(`${pro.name}'s Cal.com event has no seats.`); }
+      if (!seat.seatUid) { calCancel(seat.uid, 'Group class booked without seats', undefined, pro); throw new Error(`${pro.name}'s Cal.com event has no seats.`); }
     }
   }
   // The meeting link the others in that class already have (made by the experts dashboard, or given by the expert).
@@ -1868,14 +1875,14 @@ async function giveMakeup(r) {
     const out = await changeCustomer(r.customer_id, (data) => makeupClass(data, r.id, now(), open, seat, link));
     if (out.session) console.log(`Extra class ${out.session.id} on ${out.session.date} for missed class ${r.id}.`);
   } catch (e) {
-    if (seat) calCancel(seat.uid, 'Extra class not saved in the Cradlewell app', seat.seatUid);
+    if (seat) calCancel(seat.uid, 'Extra class not saved in the Cradlewell app', seat.seatUid, pro);
     throw e;
   }
 }
 
 async function takeBackMakeup(r) {
   const out = await changeCustomer(r.customer_id, (data) => undoMakeupClass(data, r.id, now()));
-  if (out.session?.calUid) calCancel(out.session.calUid, 'Extra class not needed: the class was attended', out.session.calSeatUid);
+  if (out.session?.calUid) calCancel(out.session.calUid, 'Extra class not needed: the class was attended', out.session.calSeatUid, out.session.proId);
 }
 
 // ===== Admin: overview ===========================================================================
@@ -2087,7 +2094,7 @@ route('POST', '/api/admin/packages/:id/sessions', async ({ params, body }) => {
     });
     return { ok: true, session: out.session };
   } catch (e) {
-    if (cal) calCancel(cal.uid, 'Booking not completed in the Cradlewell dashboard');
+    if (cal) calCancel(cal.uid, 'Booking not completed in the Cradlewell dashboard', undefined, calPro);
     throw e;
   }
 });
@@ -2202,7 +2209,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
   const [[c]] = await db().query('SELECT id, mobile FROM customers WHERE id = ?', [id]);
   if (!c) throw fail(404, 'Account not found.');
   const t = now();
-  const [cal] = await db().query(`SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS uid, JSON_UNQUOTE(JSON_EXTRACT(data, '$.calSeatUid')) AS seat FROM sessions
+  const [cal] = await db().query(`SELECT pro_id, JSON_UNQUOTE(JSON_EXTRACT(data, '$.calUid')) AS uid, JSON_UNQUOTE(JSON_EXTRACT(data, '$.calSeatUid')) AS seat FROM sessions
     WHERE customer_id = ? AND status = 'confirmed' AND date >= ? AND JSON_EXTRACT(data, '$.calUid') IS NOT NULL`, [id, t.date]);
   await tx(async (conn) => {
     const [bk] = await conn.query('SELECT id FROM bookings WHERE customer_id = ?', [id]);
@@ -2226,7 +2233,7 @@ route('DELETE', '/api/admin/customers/:id', async ({ params }) => {
     await conn.query('DELETE FROM customers WHERE id = ?', [id]);
     await bumpVersion(conn);
   });
-  for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted', s.seat && s.seat !== 'null' ? s.seat : undefined);
+  for (const s of cal) if (s.uid && s.uid !== 'null') calCancel(s.uid, 'The family account was deleted', s.seat && s.seat !== 'null' ? s.seat : undefined, s.pro_id);
   return { ok: true };
 });
 
@@ -2375,7 +2382,25 @@ function cleanPro(b, existing) {
     p.prices = cleanPrices(b.prices, p.services);
     if (calLink(p.calUrl)?.kind === 'hb' && p.services.some(groupClass)) throw fail(400, 'Group classes need a Cal.com link: Hashboard cannot seat many families in one class.');
   }
+  // Her own Cal.com API key (her Cal.com → Settings → Developer → API keys). Only ever sent here, never back: left empty,
+  // the saved one stays; calKeyClear removes it. It belongs to the Cal.com account in her link, so it goes when the link
+  // stops being that account's (checked against Cal.com by checkCalKey before saving).
+  const link = calLink(p.calUrl);
+  const given = String(b.calKey ?? '').trim();
+  if (given && link?.kind !== 'cal') throw fail(400, 'The API key is for a Cal.com booking link. Paste her Cal.com link first, or leave the key empty.');
+  if (given && !/^cal_(live|test)_[A-Za-z0-9]{8,200}$/.test(given)) throw fail(400, 'A Cal.com API key starts with cal_live_. Copy it again from her Cal.com: Settings → Developer → API keys.');
+  const sameAccount = existing && link?.kind === 'cal' && calLink(existing.calUrl)?.username?.toLowerCase() === link.username.toLowerCase();
+  p.calKey = given || (b.calKeyClear || (existing?.calKeySet && !sameAccount) ? '' : undefined);
   return p;
+}
+// A newly typed Cal.com API key must work and be the key of the Cal.com account in her booking link: a wrong key would
+// make Cal.com refuse even her free times.
+async function checkCalKey(p) {
+  if (!p.calKey) return;
+  const me = await calFetch('/me', { key: p.calKey }).catch(() => null);
+  if (!me) throw fail(400, 'Cal.com did not accept this API key. Copy it again from her Cal.com: Settings → Developer → API keys.');
+  const link = calLink(p.calUrl);
+  if (String(me.username ?? '').toLowerCase() !== link.username.toLowerCase()) throw fail(400, `This API key is for the Cal.com account "${me.username}", not "${link.username}" in her booking link.`);
 }
 // An expert's own prices for the options of the services she offers, in whole rupees: the care team enters every one
 // when adding or editing her, and families pay those (never the standard catalogue price). Free options (the free
@@ -2443,6 +2468,7 @@ route('POST', '/api/admin/pros', async ({ body }) => {
   const p = cleanPro(body);
   const classes = p.role === 'nurse' ? {} : cleanClasses(body.classes, p.services);
   contactFree(p, await loadPros());
+  await checkCalKey(p);
   return { id: await addPro(p, classes) };
 });
 // Adds a checked nurse or expert (cleanPro, contactFree): the next ID, at the end of the list. The app, the nurse app
@@ -2477,6 +2503,7 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   const classes = p.role === 'nurse' ? {} : cleanClasses(body.classes, p.services);
   contactFree(p, pros);
   await stillCovered(p);
+  await checkCalKey(p);
   const row = proToRow(p);
   delete row.id;
   await db().query(`UPDATE professionals SET ${Object.keys(row).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, [...Object.values(row), params.id]);
@@ -2492,6 +2519,40 @@ route('PUT', '/api/admin/pros/:id', async ({ params, body }) => {
   await saveClassTimes(classes);
   await loadPros();
   return { id: params.id };
+});
+
+// --- the experts dashboard (its own site, same database): who may sign in there, and what experts changed ---
+// Its tables (xd_access, xd_changes, xd_push_subs) are made by the experts dashboard. Not there yet: ready false.
+const noXdTable = (e) => e?.code === 'ER_NO_SUCH_TABLE';
+route('GET', '/api/admin/experts-dashboard', async () => {
+  try {
+    const [blocked] = await db().query('SELECT pro_id FROM xd_access WHERE enabled = 0');
+    // Sessions experts moved, cancelled or added: the open ones, and those done in the last 30 days, newest first.
+    const [rows] = await db().query(`SELECT x.*, p.name AS expert FROM xd_changes x LEFT JOIN professionals p ON p.id = x.pro_id
+      WHERE x.status = 'open' OR x.done_at > ? ORDER BY x.status = 'open' DESC, x.done_at DESC LIMIT 300`, [Date.now() - 30 * 864e5]);
+    const json = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
+    return { ready: true, blocked: blocked.map((r) => r.pro_id), changes: rows.map((r) => ({ id: r.id, expert: r.expert ?? r.pro_id, action: r.action, title: r.title,
+      kind: r.kind, people: r.people, client: r.client, before: json(r.before_json), after: json(r.after_json), at: Number(r.done_at), status: r.status })) };
+  } catch (e) { if (noXdTable(e)) return { ready: false, blocked: [], changes: [] }; throw e; }
+});
+// Block: the expert is signed out of the experts dashboard at once (token_ver goes up) and cannot sign in until
+// unblocked; their browser reminders stop. Making them inactive here stops them too.
+route('POST', '/api/admin/experts-dashboard/access', async ({ body }) => {
+  const proId = String(body.proId ?? ''); const enabled = !!body.enabled;
+  if (!(await loadPros()).some((p) => p.id === proId && p.role !== 'nurse')) throw fail(404, 'Expert not found.');
+  try {
+    await db().query(`INSERT INTO xd_access (pro_id, enabled, token_ver, updated_by, updated_at) VALUES (?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE token_ver = IF(VALUES(enabled) = 0, token_ver + 1, token_ver), enabled = VALUES(enabled),
+        updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)`, [proId, enabled ? 1 : 0, enabled ? 0 : 1, 'admin dashboard', Date.now()]);
+  } catch (e) { if (noXdTable(e)) throw fail(409, 'The experts dashboard is not set up on this server yet.'); throw e; }
+  if (!enabled) await db().query('DELETE FROM xd_push_subs WHERE pro_id = ?', [proId]).catch(() => {});
+  return { ok: true };
+});
+route('POST', '/api/admin/experts-dashboard/changes/done', async ({ body }) => {
+  const [r] = await db().query(`UPDATE xd_changes SET status = 'done', handled_by = 'admin dashboard', handled_at = ? WHERE id = ? AND status = 'open'`, [Date.now(), Number(body.id) || 0])
+    .catch((e) => { if (noXdTable(e)) throw fail(404, 'Already done.'); throw e; });
+  if (!r.affectedRows) throw fail(404, 'Already done.');
+  return { ok: true };
 });
 
 // --- expert services: the built-in ones and the ones added in the dashboard ---

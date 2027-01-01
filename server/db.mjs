@@ -367,6 +367,7 @@ async function open() {
     if (!await hasColumn(p, 'offers', c)) await p.query(`ALTER TABLE offers ADD COLUMN ${c} ${def}`);
   }
   // A nurse's intro video link (YouTube, Vimeo, Google Drive or a video file), played on her profile in the app (src/lib/video.js).
+  if (!await hasColumn(p, 'professionals', 'cal_key')) await p.query("ALTER TABLE professionals ADD COLUMN cal_key VARCHAR(255) NULL COMMENT 'expert only: her own Cal.com API key, used for her Cal.com bookings (secret: never sent to any browser)'");
   if (!await hasColumn(p, 'professionals', 'video_url')) await p.query("ALTER TABLE professionals ADD COLUMN video_url VARCHAR(255) NULL COMMENT 'intro video link, played in the app'");
   // An expert's own session prices, set in the dashboard (empty: the standard prices).
   if (!await hasColumn(p, 'professionals', 'prices')) await p.query("ALTER TABLE professionals ADD COLUMN prices JSON NULL COMMENT 'expert only: {optionId: rupees} where this expert charges other than the standard price'");
@@ -605,6 +606,8 @@ export function proToRow(p, i = 0) {
     skills: nurse ? J(p.skills ?? ['newborn-nursing']) : null, shift_types: nurse ? J(p.shiftTypes) : null,
     weekly_off: nurse ? J(p.weeklyOff ?? [0]) : null, staff_id: p.staffId || null,
     prices: nurse ? null : JSON.stringify(p.prices ?? {}),
+    // Her Cal.com API key: written only when given ('' removes it); left out, the saved one stays.
+    ...(typeof p.calKey === 'string' && { cal_key: p.calKey || null }),
     sort_order: p.sortOrder ?? i,
     sample: p.sample ? 1 : 0,
   };
@@ -639,7 +642,7 @@ export function rowToPro(r, leaves = []) {
     return { ...base, skills: r.skills, shiftTypes: r.shift_types, weeklyOff: r.weekly_off, staffId: r.staff_id || '' };
   }
   return {
-    ...base, staffId: r.staff_id || '', mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots, daySlots: r.day_slots ?? null }, prices: r.prices ?? {},
+    ...base, staffId: r.staff_id || '', calKeySet: !!r.cal_key, mode: r.mode, services: r.services, schedule: { workDays: r.work_days, slots: r.slots, daySlots: r.day_slots ?? null }, prices: r.prices ?? {},
     leave: leaves.filter((l) => l.pro_id === r.id).map((l) => ({ id: l.id, from: l.from_date, to: l.to_date, reason: l.reason })),
   };
 }

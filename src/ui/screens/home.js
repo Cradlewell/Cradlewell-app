@@ -2,7 +2,7 @@ import { html, useState, useRef, useEffect, Icon, navigate } from '../core.js';
 import { useStore } from '../../store.js';
 import { Empty, TopBar, Avatar, StatusChip, JoinButton, joinLink } from '../components.js';
 import { fmtDate, fmtTime, fmtTimeRange, toMin, fromMin, addDays, absMin, pinOpensAbs, shiftEndAbs } from '../../lib/dates.js';
-import { getPerson, getService, activeExperts, expertLabel } from '../../lib/catalog.js';
+import { getPerson, getService, expertLabel } from '../../lib/catalog.js';
 import { displayStatus, canReschedule, currentNotifications, shortNotification, reschedulesLeft, rescheduleClosedText } from '../../lib/bookings.js';
 import { RESCHEDULE_CUTOFF_MIN, JOIN_WINDOW_MIN, PIN_OPENS_BEFORE_MIN } from '../../config.js';
 import { setBookingsTab, ScheduleCards, toPlan } from './bookings.js';
@@ -146,26 +146,7 @@ function NurseVisits({ db, now }) {
   </section>`;
 }
 
-// New customers (nothing booked yet): our experts, and how Cradlewell works.
-// Every expert added in the admin dashboard, labelled with the services set there. Tapping one opens Book an Expert.
-function MeetExperts() {
-  const people = activeExperts().map((p) => [p, expertLabel(p)]);
-  if (!people.length) return null;
-  return html`<section class="stack-sm">
-    <div class="section-head">
-      <h2 class="section-title">Meet our experts</h2>
-      <button class="link-btn small" onClick=${() => navigate('/book-expert')}>View all</button>
-    </div>
-    <div class="meet-experts">
-      ${people.map(([p, label]) => html`<button class="meet-expert" onClick=${() => navigate('/book-expert')} aria-label=${`${p.name}, ${label}`}>
-        <${Avatar} person=${p} size=${72} />
-        <span class="strong">${p.name}</span>
-        <span class="tiny muted">${label}</span>
-      </button>`)}
-    </div>
-  </section>`;
-}
-
+// New customers (nothing booked yet): how Cradlewell works.
 const HOW_STEPS = [
   ['Choose a service', 'Nurse at home, or an online expert.'],
   ['Pick a date or a nurse', 'See who is free and book in minutes.'],
@@ -375,7 +356,7 @@ export function Home() {
 
       <${NurseVisits} db=${db} now=${now} />
       <${ExpertSessions} db=${db} now=${now} />
-      ${newFamily && html`<${MeetExperts} /><${HowItWorks} />`}
+      ${newFamily && html`<${HowItWorks} />`}
     </div>
   </div>`;
 }

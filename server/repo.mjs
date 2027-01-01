@@ -241,7 +241,7 @@ export async function sharedFor(customerId, from) {
   const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   return {
     // The team without their private phone, email and nurse ID, and leave without its reason (e.g. "Medical").
-    pros: pros.map(({ phone, email, staffId: _s, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
+    pros: pros.map(({ phone, email, staffId: _s, calKeySet: _k, ...p }) => (p.leave ? { ...p, leave: p.leave.map(({ from, to }) => ({ from, to, reason: 'Away' })) } : p)),
     services: customServices,
     packages: packageEdits,
     offers: allOffers.filter((o) => o.active && o.to >= from), // switched-off and ended offers stay in the dashboard

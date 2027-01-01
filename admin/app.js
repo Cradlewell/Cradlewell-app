@@ -99,6 +99,7 @@ const PAGES = [
   ['/nurse-list', 'Nurses', 'users', 'nurses'],
   ['/experts', 'Expert calendar', 'calendar-clock', 'experts'],
   ['/expert-list', 'Experts', 'graduation-cap', 'experts'],
+  ['/expert-changes', 'Expert changes', 'repeat', 'experts'],
   ['/nurse-requests', 'Nurse requests', 'clipboard-list'],
   ['/missed-pins', 'Missed PINs', 'key-round'],
   ['/services', 'Services & packages', 'stethoscope'],
@@ -170,7 +171,7 @@ function App() {
   const group = page[3];
   const members = group ? PAGES.filter((x) => x[3] === group) : [];
   const nav = PAGES.filter((x, i) => !x[3] || PAGES.findIndex((y) => y[3] === x[3]) === i); // a group shows once, linking to its first page
-  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
+  const View = { '/': Overview, '/reports': Reports, '/nurses': NurseBoard, '/experts': Experts, '/services': Catalog, '/payments': Payments, '/attendance': Attendance, '/families': Families, '/paid-customers': PaidCustomers, '/nurse-list': Nurses, '/expert-list': ExpertsList, '/expert-changes': ExpertChanges, '/nurse-requests': NurseRequests, '/missed-pins': MissedPins, '/travel': TravelAllowance, '/nurse-app': NurseApp }[page[0]];
   return html`<div class="shell">
     <aside class="side">
       <div class="brand"><img src="/assets/brand/logo-icon.webp" alt="" /><b><strong>Cradle</strong>well</b><span>Admin</span></div>
@@ -1026,8 +1027,21 @@ function ExpertsList() {
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState(null);
   const state = useData('/admin/pros');
+  const xd = useData('/admin/experts-dashboard').data; // who is blocked from the experts dashboard
   const d = state.data;
   const all = (d?.pros ?? []).filter((p) => p.role !== 'nurse');
+  // The experts dashboard (the experts' own site): every active expert with an email can sign in, unless blocked here.
+  const setAccess = async (p, enabled) => {
+    if (!enabled && !await ask(`Block ${p.name} from the experts dashboard? They are signed out at once and cannot sign in until you unblock them.`, 'Block')) return;
+    try { await api('/admin/experts-dashboard/access', { method: 'POST', body: { proId: p.id, enabled } }); toast(enabled ? `${p.name} can sign in again.` : `${p.name} is blocked and signed out.`); refreshAll(); }
+    catch (e) { toast(e.message); }
+  };
+  const signIn = (p) => {
+    if (!xd?.ready) return html`<span class="muted">—</span>`;
+    if (xd.blocked.includes(p.id)) return html`<div class="row"><span class="chip bad">Blocked</span><button class="btn sm" onClick=${(e) => { e.stopPropagation(); setAccess(p, true); }}>Unblock</button></div>`;
+    if (!p.active || !p.email) return html`<span class="small muted">${p.active ? 'No email' : 'Inactive'}</span>`;
+    return html`<div class="row"><span class="chip ok">Can sign in</span><button class="btn sm" onClick=${(e) => { e.stopPropagation(); setAccess(p, false); }}>Block</button></div>`;
+  };
   const svcName = Object.fromEntries((d?.services ?? []).map((s) => [s.id, s.name]));
   const rows = all.filter((p) => matches([p.name, p.designation, p.phone, p.email], q));
   const remove = async (p) => {
@@ -1045,16 +1059,44 @@ function ExpertsList() {
       <button class="btn primary" style="margin-left:auto" onClick=${() => setEdit({ role: 'consultant' })}><${Icon} name="user-plus" size=${16} />Add expert</button>
     </div>
     ${!d ? html`<${Loading} state=${state} />` : html`<div class="card table-wrap"><table>
-      <thead><tr><th>Name</th><th>Services</th><th>Phone number</th><th>Email</th><th>Experience</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Services</th><th>Phone number</th><th>Email</th><th>Experience</th><th>Experts dashboard</th><th></th></tr></thead>
       <tbody>${rows.map((p) => html`<tr class="click" onClick=${() => setEdit(p)} tabindex="0" onKeyDown=${(e) => e.key === 'Enter' && setEdit(p)}>
         <td><div class="row"><${Avatar} person=${p} size=${32} /><div><div class="strong">${p.name}${!p.active && html` <span class="chip">Inactive</span>`}</div><div class="small muted">${p.designation}</div></div></div></td>
         <td class="small">${(() => { const names = (p.services ?? []).map((id) => svcName[id]).filter(Boolean); return names.length ? names.map((n) => html`<div>${n}</div>`) : html`<span class="muted">None</span>`; })()}</td>
         <td class="small">${p.phone || '—'}</td><td class="small">${p.email || '—'}</td>
         <td>${p.experience} yr${p.experience === 1 ? '' : 's'}</td>
+        <td>${signIn(p)}</td>
         <td><button class="btn sm danger" onClick=${(e) => { e.stopPropagation(); remove(p); }}><${Icon} name="trash-2" size=${15} />Delete</button></td>
       </tr>`)}
-      ${rows.length === 0 && html`<tr><td colspan="6" class="empty">${all.length ? 'No expert matches your search.' : 'No experts yet. Add one.'}</td></tr>`}</tbody></table></div>`}
+      ${rows.length === 0 && html`<tr><td colspan="7" class="empty">${all.length ? 'No expert matches your search.' : 'No experts yet. Add one.'}</td></tr>`}</tbody></table></div>`}
     ${edit && html`<${ProForm} pro=${edit} leaves=${d?.leaves ?? []} services=${d?.services ?? []} catalog=${d?.consultation ?? {}} onClose=${() => setEdit(null)} />`}`;
+}
+
+// ---------- Expert changes: sessions experts moved, cancelled or added on the experts dashboard ----------
+// The experts dashboard changes the app's sessions but does not tell the family or change Cal.com: do that, then Mark done.
+const CHANGE_WHAT = { change: 'Moved or changed', cancel: 'Cancelled', add: 'Added' };
+const slotText = (x) => (x ? `${fmtDate(x.date, 'short')}, ${fmtTimeRange(x.start, x.end)}` : '—');
+function ExpertChanges() {
+  const state = useData('/admin/experts-dashboard');
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  if (!d.ready) return html`<div class="card empty">The experts dashboard is not set up on this server yet.</div>`;
+  const done = async (x) => {
+    try { await api('/admin/experts-dashboard/changes/done', { method: 'POST', body: { id: x.id } }); toast('Marked done.'); refreshAll(); } catch (e) { toast(e.message); }
+  };
+  const open = d.changes.filter((x) => x.status === 'open'); const closed = d.changes.filter((x) => x.status !== 'open');
+  const when = (ms) => new Date(ms).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  const table = (rows, isOpen) => html`<div class="card table-wrap"><table>
+    <thead><tr><th>When</th><th>Expert</th><th>What</th><th>Session</th><th>Was</th><th>Now</th><th></th></tr></thead>
+    <tbody>${rows.map((x) => html`<tr>
+      <td class="small">${when(x.at)}</td><td>${x.expert}</td><td class="small">${CHANGE_WHAT[x.action] ?? x.action}</td>
+      <td><div class="strong">${x.title}</div><div class="small muted">${x.client || `${x.people} ${x.people === 1 ? 'person' : 'people'}`}${x.kind === 'group' ? ' · group class' : ''}</div></td>
+      <td class="small">${slotText(x.before)}</td>
+      <td class="small">${x.action === 'cancel' ? html`<span class="chip bad">Cancelled</span>` : slotText(x.after)}${x.before && x.after && x.before.meetUrl !== x.after.meetUrl ? html`<div class="muted">New link: ${x.after.meetUrl || 'none'}</div>` : ''}</td>
+      <td>${isOpen ? html`<button class="btn sm" onClick=${() => done(x)}>Mark done</button>` : html`<span class="chip ok">Done</span>`}</td></tr>`)}</tbody></table></div>`;
+  return html`<p class="hint" style="margin:0 0 12px">Sessions experts moved, cancelled or added on the experts dashboard. Tell the family (and change Cal.com if needed), then Mark done.</p>
+    ${open.length ? table(open, true) : html`<div class="card empty">Nothing waiting.</div>`}
+    ${closed.length > 0 && html`<h2 class="section-title" style="margin:20px 0 10px">Done in the last 30 days</h2>${table(closed, false)}`}`;
 }
 
 // ---------- Services: the built-in ones and the ones the care team adds ----------
@@ -1725,6 +1767,7 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
     languages: (pro.languages ?? ['English']).join(', '), specialisations: (pro.specialisations ?? []).join(', '),
     education: (pro.education ?? []).join(', '), certifications: (pro.certifications ?? []).join(', '), about: pro.about ?? '',
     verified: pro.verified ?? false, active: pro.active ?? true, calUrl: pro.calUrl ?? '', videoUrl: pro.videoUrl ?? '',
+    calKey: '', calKeyClear: false, // her Cal.com API key: typed only, never shown (the server keeps it and sends back only whether one is saved)
     shiftTypes: pro.shiftTypes ?? ['day'], weeklyOff: pro.weeklyOff ?? [0], staffId: pro.staffId ?? '',
     services: pro.services ?? [], prices: { ...(pro.prices ?? {}) }, classes: {}, workDays: pro.schedule?.workDays ?? [1, 2, 3, 4, 5, 6], slots: (pro.schedule?.slots ?? ['10:00', '11:00', '15:00']).join(', '),
   }));
@@ -1859,7 +1902,12 @@ function ProForm({ pro, leaves, services, catalog, onClose }) {
         ? link?.kind === 'hb'
           ? 'Families book from this Hashboard calendar: the days and times the expert takes sessions are set there. The Hashboard event must be free and ask no required questions. Hashboard emails the meeting link. Hashboard cannot cancel or move a booking for the app: do that in Hashboard.'
           : 'Families book from this Cal.com calendar: the days and times the expert takes sessions, days off and leave are all set there. Sessions are online video calls.'
-        : 'The expert sets the days and times they take sessions in their own Cal.com or Hashboard account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>`}
+        : 'The expert sets the days and times they take sessions in their own Cal.com or Hashboard account. Paste their booking link here: families then see only those times. Sessions are online video calls.'}</p>
+      ${liveCal && link?.kind !== 'hb' && html`<label class="f" style="margin-top:12px"><span>Cal.com API key <span class="muted" style="font-weight:400">(optional)</span></span>
+        <input class="input" type="password" autocomplete="off" spellcheck="false" value=${f.calKey} disabled=${f.calKeyClear}
+          onInput=${set('calKey')} placeholder=${pro.calKeySet && !f.calKeyClear ? 'A key is saved. Paste a new one to replace it' : 'cal_live_…'} /></label>
+      ${pro.calKeySet && html`<label class="check" style="margin-top:6px"><input type="checkbox" checked=${f.calKeyClear} onChange=${(e) => setF((x) => ({ ...x, calKeyClear: e.target.checked, calKey: '' }))} /> Remove the saved key</label>`}
+      <p class="hint" style="margin:6px 0 0">From the expert's own Cal.com: Settings → Developer → API keys → New (no expiry). With it, the app books, moves and cancels their sessions as their own Cal.com account. It is checked with Cal.com when you save, kept on the server and never shown again.</p>`}`}
     </fieldset>`}
 
     ${!isNew && !liveCal && !nurse && html`<${LeaveEditor} pro=${pro} leaves=${myLeaves} />`}

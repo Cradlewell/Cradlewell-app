@@ -19,12 +19,21 @@ const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toI
 const utc = (date, time) => new Date(`${date}T${time}:00+05:30`).toISOString();
 const ist = (iso) => new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 16);
 let mode = 'seats'; let failOn = 0; let made = 0; let delay = 0; const cancels = []; const seatsOf = new Map();
+// The teacher's own Cal.com API keys (test values): whose account each one is. auths: the key each slots lookup carried.
+const KEYS = { cal_live_nehatest12345: 'neha-test', cal_live_othertest1234: 'someone-else' };
+const auths = [];
 const calStub = createServer(async (req, res) => {
   let body = ''; for await (const c of req) body += c;
   const j = body ? JSON.parse(body) : {};
   const out = (code, x) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(x)); };
   const u = new URL(req.url, 'http://x');
+  const auth = req.headers.authorization ?? null;
+  if (req.method === 'GET' && u.pathname === '/v2/me') {
+    const who = KEYS[String(auth).replace(/^Bearer /, '')];
+    return who ? out(200, { status: 'success', data: { id: 1, username: who } }) : out(401, { status: 'error', error: { message: 'Invalid API key' } });
+  }
   if (req.method === 'GET' && u.pathname === '/v2/slots') {
+    auths.push(auth);
     const data = {};
     for (let d = u.searchParams.get('start'); d <= u.searchParams.get('end'); d = addDays(d, 1)) {
       const day = new Date(`${d}T00:00:00Z`).getUTCDay();
@@ -45,7 +54,7 @@ const calStub = createServer(async (req, res) => {
     return out(200, { status: 'success', data: { uid, start: j.start, end, status: 'accepted', location: 'https://meet.google.com/yog-acla-ss1', ...(mode === 'seats' && { seatUid }) } });
   }
   let m;
-  if (req.method === 'POST' && (m = /^\/v2\/bookings\/([^/]+)\/cancel$/.exec(u.pathname))) { cancels.push({ uid: decodeURIComponent(m[1]), seatUid: j.seatUid ?? null }); return out(200, { status: 'success', data: {} }); }
+  if (req.method === 'POST' && (m = /^\/v2\/bookings\/([^/]+)\/cancel$/.exec(u.pathname))) { cancels.push({ uid: decodeURIComponent(m[1]), seatUid: j.seatUid ?? null, auth }); return out(200, { status: 'success', data: {} }); }
   out(404, { status: 'error', error: { message: 'not found' } });
 });
 await new Promise((r) => calStub.listen(5197, r));
@@ -78,8 +87,8 @@ const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0];
 const admin = (path, init = {}) => fetch(`${BASE}${path}`, { ...init, headers: { 'Content-Type': 'application/json', cookie } }).then(async (r) => ({ status: r.status, data: await r.json().catch(() => ({})) }));
 const proNow = async () => (await admin('/api/admin/pros')).data.pros.find((x) => x.id === 'CW-E-004');
 const pro = await proNow();
-const putCal = async (calUrl) => admin('/api/admin/pros/CW-E-004', { method: 'PUT', body: JSON.stringify({ ...pro, key: (await proNow()).key,
-  phone: pro.phone || '9845012349', email: pro.email || 'neha@example.net', workDays: pro.schedule.workDays, slots: pro.schedule.slots, calUrl }) });
+const putCal = async (calUrl, extra = {}) => admin('/api/admin/pros/CW-E-004', { method: 'PUT', body: JSON.stringify({ ...pro, key: (await proNow()).key,
+  phone: pro.phone || '9845012349', email: pro.email || 'neha@example.net', workDays: pro.schedule.workDays, slots: pro.schedule.slots, calUrl, ...extra }) });
 
 try {
   const set = await putCal('https://cal.com/neha-test/yoga');
@@ -254,6 +263,24 @@ try {
     ct.status === 200 && ct.data.times.map((x) => x.start).join() === '07:00,08:00,18:30' && at('07:00') === '2,5' && at('18:30') === '1,2,3,4,5'
       && hbT.status === 409 && /Hashboard/.test(hbT.data.error) && noT.status === 400, `${ct.status} ${JSON.stringify(ct.data)} ${hbT.status} ${hbT.data.error} ${noT.status}`);
 
+  // The teacher's own Cal.com API key, typed in the expert form: checked with Cal.com, kept on the server, never sent back.
+  const NEHA = 'cal_live_nehatest12345';
+  const kBad = await putCal('https://cal.com/neha-test/yoga', { calKey: 'not-a-key' });
+  const kOther = await putCal('https://cal.com/neha-test/yoga', { calKey: 'cal_live_othertest1234' });
+  const kWrong = await putCal('https://cal.com/neha-test/yoga', { calKey: 'cal_live_unknown99999' });
+  const kHb = await putCal('https://cal.hashboard.in/neha-test/yoga', { calKey: NEHA });
+  const kOk = await putCal('https://cal.com/neha-test/yoga', { calKey: NEHA });
+  const adminPros = await admin('/api/admin/pros');
+  const familyState = await call(`/api/app/state?customer=${B.customerId}`, { token: B.token });
+  check('17 Expert form: a Cal.com API key is checked (format, accepted by Cal.com, same account as the link, not for Hashboard) and saved',
+    kBad.status === 400 && kOther.status === 400 && /someone-else/.test(kOther.data.error) && kWrong.status === 400 && kHb.status === 400 && kOk.status === 200
+      && (await proNow()).calKeySet === true, `${kBad.status} ${kOther.status} ${kOther.data.error} ${kWrong.status} ${kHb.status} ${kOk.status} ${JSON.stringify(kOk.data).slice(0, 120)}`);
+  check('    The key is never sent back: not to the dashboard, not to families', !JSON.stringify(adminPros.data).includes('nehatest')
+    && familyState.status === 200 && !JSON.stringify(familyState.data).includes('nehatest') && !JSON.stringify(familyState.data).includes('calKeySet'));
+  const a0 = auths.length;
+  const sl = await call('/api/app/cal/slots?pro=CW-E-004&start=2026-12-21&end=2026-12-22', { token: B.token });
+  check('    Her Cal.com free times are read with her own key', sl.status === 200 && auths.length > a0 && auths.slice(a0).every((x) => x === `Bearer ${NEHA}`), `${sl.status} ${auths.slice(a0)}`);
+
   // Deleting a family frees only her seats.
   const e0 = cancels.length;
   const gone = await admin(`/api/admin/customers/${A.customerId}`, { method: 'DELETE' });
@@ -261,6 +288,9 @@ try {
   const freed = cancels.slice(e0);
   check('07 Deleting a family cancels only her seats, never the class for the others', gone.status === 200 && freed.length === 8 && freed.every((x) => ca.some((s) => s.calSeatUid === x.seatUid)),
     `${gone.status} ${JSON.stringify(freed.slice(0, 2))} n=${freed.length}`);
+  check('    Those seats are cancelled with the teacher\'s own Cal.com key', freed.length === 8 && freed.every((x) => x.auth === `Bearer ${NEHA}`), JSON.stringify(freed[0]));
+  const relinked = await putCal('https://cal.com/someone-else/yoga');
+  check('18 Her link changed to another Cal.com account: the saved key is removed', relinked.status === 200 && (await proNow()).calKeySet === false, `${relinked.status} ${relinked.data.error ?? ''}`);
 } catch (e) {
   check('(stopped early)', false, e.stack.split('\n').slice(0, 2).join(' '));
 } finally {

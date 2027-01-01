@@ -29,9 +29,6 @@
         "android.permission.ACCESS_FINE_LOCATION"
       ]
     },
-    "splash": {
-      "backgroundColor": "#6488FF"
-    },
     "plugins": [
       [
         "expo-location",
@@ -47,7 +44,16 @@
           "defaultChannel": "default"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#6488FF",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain"
+        }
+      ]
     ],
     "extra": {
       "apiUrl": "https://admin.cradlewell.com",
