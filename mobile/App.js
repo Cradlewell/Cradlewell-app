@@ -6,7 +6,7 @@ import { ActivityIndicator, Animated, BackHandler, Easing, Image, Linking, Modal
 import { WebView } from 'react-native-webview';
 // Keeps every screen (the payment page too) clear of the status bar and the phone's own bottom buttons:
 // newer Android phones draw apps behind them, and React Native's SafeAreaView only does this on iPhone.
-import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
 import * as Print from 'expo-print';
 import * as Location from 'expo-location';
@@ -79,9 +79,10 @@ async function pushToken() {
 SplashScreen.preventAutoHideAsync().catch(() => {});
 const hideStartup = () => SplashScreen.hideAsync().catch(() => {});
 setTimeout(hideStartup, 8000);
-const WORD_AT = 300; // ms after the app's splash appears: the name rises in (the phone's screen showed the logo just before)
-const LOADING_AT = 1300; // "Loading with care"
-const SPLASH_MIN = 2300; // the splash stays at least this long, then as long as the page still needs
+// The logo alone: the phone's own start-up screen (about 0.3 s). Then, as soon as the app's splash is up:
+const WORD_AT = 0; // the name rises in under the logo
+const LOADING_AT = 500; // "Loading with care"
+const SPLASH_MIN = 1500; // this screen stays 1.5 s, or as long as the page still needs
 function Startup({ opacity }) {
   const insets = useSafeAreaInsets();
   const bg = useRef(new Animated.Value(0)).current;
@@ -89,15 +90,16 @@ function Startup({ opacity }) {
   const loading = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(bg, { toValue: 1, duration: 250, useNativeDriver: true }).start();
-    Animated.timing(word, { toValue: 1, duration: 600, delay: WORD_AT, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+    Animated.timing(word, { toValue: 1, duration: 450, delay: WORD_AT, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
     Animated.timing(loading, { toValue: 1, duration: 400, delay: LOADING_AT, useNativeDriver: true }).start();
   }, []);
   return (
     <Animated.View style={[styles.startup, { opacity }]} pointerEvents="none">
       <Animated.Image source={require('./assets/splash-bg.jpg')} style={[styles.startupBg, { opacity: bg }]} resizeMode="cover" fadeDuration={0} />
-      <Image source={require('./assets/splash-logo.png')} style={styles.startupLogo} fadeDuration={0} onLoad={hideStartup} onError={hideStartup} />
       <Animated.Image source={require('./assets/splash-word.png')} fadeDuration={0}
         style={[styles.startupWord, { opacity: word, transform: [{ translateY: word.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }] }]} />
+      {/* The logo last, so it is always drawn on top, in the exact place of the phone's start-up screen. */}
+      <Image source={require('./assets/splash-logo.png')} style={styles.startupLogo} fadeDuration={0} onLoad={hideStartup} onError={hideStartup} />
       <Animated.View style={[styles.startupLoading, { bottom: 92 + insets.bottom, opacity: loading }]}>
         <ActivityIndicator color="#FFFFFF" size={28} />
         <Text style={styles.startupLoadingText}>Loading with care</Text>
@@ -253,7 +255,7 @@ export default function App() {
   };
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
     <SafeAreaView style={[styles.safe, starting && styles.blue]}>
       <StatusBar barStyle={starting ? 'light-content' : 'dark-content'} backgroundColor={starting ? '#6488FF' : '#FFFFFF'} />
       {signIn !== undefined && (
@@ -320,8 +322,9 @@ const styles = StyleSheet.create({
   closeText: { color: '#5878DF', fontWeight: '600' },
   startup: { ...StyleSheet.absoluteFillObject, backgroundColor: '#6488FF', alignItems: 'center', justifyContent: 'center' }, // same blue as the start-up screen and the page's splash
   startupBg: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  startupLogo: { width: 112, height: 113 }, // same size and place as the website's splash logo
-  startupWord: { position: 'absolute', top: '50%', marginTop: 67, width: 240, height: 80 }, // the name, just under the logo
+  // The logo in the exact middle of the screen (where the phone's start-up screen draws it), 112 x 113 like the website's.
+  startupLogo: { position: 'absolute', top: '50%', left: '50%', width: 112, height: 113, marginTop: -56.5, marginLeft: -56, zIndex: 2, elevation: 2 },
+  startupWord: { position: 'absolute', top: '50%', marginTop: 57, width: 240, height: 80, zIndex: 1 }, // the name, 13 dp under the logo
   startupLoading: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 12 },
   startupLoadingText: { color: 'rgba(255,255,255,0.92)', fontSize: 16, fontWeight: '500' },
   blue: { flex: 1, backgroundColor: '#6488FF' },
