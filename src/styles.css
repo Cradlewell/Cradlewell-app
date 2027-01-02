@@ -118,6 +118,12 @@ h1, h2, h3, h4, p { margin: 0; }
 .bottom-nav button:active .nav-ic { transform: scale(0.92); }
 .bottom-nav button.active { color: var(--primary-dark); font-weight: 600; }
 .bottom-nav button.active .nav-ic { background: var(--lavender); color: var(--primary); }
+/* Inside the phone app, which already keeps the page above the phone's own bottom buttons (main.js .in-app): the bottom
+   bar and what sits on it leave no second space for them. Only pages with the bottom bar; flows and payment keep theirs. */
+.in-app .bottom-nav { height: var(--nav-h); padding-bottom: 0; }
+.in-app .app.with-nav { padding-bottom: calc(var(--nav-h) + 16px); }
+.in-app .app.with-nav .sticky-cta, .in-app .app.with-nav .chat-input { bottom: var(--nav-h); }
+.in-app .app.with-nav .chat-page { min-height: calc(100dvh - var(--nav-h) - 16px); }
 
 /* ---------- Cards & lists ---------- */
 .card { background: var(--card); border: 1px solid rgba(227, 229, 237, 0.85); border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow); }

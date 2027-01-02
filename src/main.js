@@ -20,6 +20,10 @@ import { fmtDate, fmtDateRuns } from './lib/dates.js';
 import { sendStep } from './lib/sync.js';
 import { getService, getNursingPackage, getPregnancyPackage } from './lib/catalog.js';
 
+// Inside the phone app (it sets CRADLEWELL_RELEASE before the page loads): the app already keeps the page above the
+// phone's own bottom buttons (mobile/App.js SafeAreaView), so the bottom bar does not add that space again (styles.css .in-app).
+if (typeof window.CRADLEWELL_RELEASE === 'boolean') document.documentElement.classList.add('in-app');
+
 const yearDate = (d) => `${fmtDate(d, 'short')} ${d.slice(0, 4)}`; // 21 Dec 2026
 
 const ROUTES = [
